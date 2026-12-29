@@ -1,0 +1,130 @@
+# T6 画像规则与风险阈值配置（config/profile_rules.yaml）
+#
+# 口径约定：
+#   - 金额单位：元；比率/系数：小数（0~1）；时间：月。
+#   - 所有阈值与数值只能来自本文件；代码（ria/report/**）不硬编码阈值。
+#   - 规则是确定性的：同一画像 + 同一参数 → 同一结果（同样顺序、同样 before/after）。
+#   - 每条规则在报告/UI 里都要能解释「为什么这样调整」（before → after + 理由 + 本文件配置项路径）。
+#   - 画像规则只调整「建议参数」，供 T1 重新计算；本模块不重新计算财务数字。
+
+version: 1
+
+rules:
+  # ---------------- 预算 ----------------
+  budget:
+    # 建议保留的现金储备 / 总预算 的比例（现金流保留提醒）
+    cash_reserve_ratio: 0.15
+    # 超预算时的降本方向（超预算预警的说明文字，供报告/UI 展示）
+    over_budget_directions:
+      - 缩小面积（如 40㎡ → 30㎡，同步降低装修、押金与部分设备投入）
+      - 换店型（商场店 → 社区店/街边店，降低租金与物业成本）
+      - 压装修（在满足品牌形象前提下降低装修单价与非必要项）
+      - 谈租金（争取免租期、下调押金月数或阶梯租金）
+
+  # ---------------- 经验 ----------------
+  experience:
+    first_time:
+      # 首次开店：更保守的爬坡假设（更长爬坡期 + 更低的首月达成率）
+      ramp_months: 3
+      ramp_start_ratio: 0.5
+      # 捕获率保守化提示系数（仅作规则化提示，不直接修改财务参数）
+      capture_rate_advisory_ratio: 0.9
+      severity: info
+      warnings:
+        - 首次开店：已按更保守的爬坡假设给出建议参数；建议先按调整后的参数重新测算再决策。
+        - 首次开店：请特别核实日客流、租金与装修报价，并在预算中预留更充足的现金储备。
+    experienced:
+      # 有开店经验：沿用现有参数，不追加保守假设；报告精简解释但保留完整明细
+      severity: info
+
+  # ---------------- 在店程度 ----------------
+  involvement:
+    full_time:
+      # 本人全职在店：店长/管理成本按 0 计（若参数中已填列则归零）
+      monthly_manager_cost_target: 0.0
+      severity: info
+    part_time:
+      # 兼职在店：按店长月薪参考 × 比例计入管理成本
+      manager_monthly_salary: 6000.0
+      manager_cost_ratio: 0.6
+      severity: medium
+    managed:
+      # 托管经营：按店长/托管月薪参考 × 比例计入管理成本
+      manager_monthly_salary: 6000.0
+      manager_cost_ratio: 1.0
+      severity: medium
+
+  # ---------------- 风险偏好 ----------------
+  risk_preference:
+    conservative:
+      # 保守：悲观情景进一步走弱（客流系数更低、食材率上浮更多），结论锚定悲观情景
+      pessimistic_traffic_multiplier: 0.75
+      pessimistic_material_delta: 0.03
+      severity: medium
+      warnings:
+        - 保守风险偏好：结论以悲观情景为锚，回本阈值更严格；请优先完成核实清单再决策。
+    balanced:
+      # 均衡：不改动情景参数，但报告必须展示悲观情景与最坏现金需求
+      display_pessimistic: true
+      severity: info
+    aggressive:
+      # 进取：不改动情景参数，但报告必须展示悲观情景与最坏现金需求
+      display_pessimistic: true
+      severity: info
+
+# ---------------- 风险规则阈值（risks.evaluate_risks 与画像规则共用） ----------------
+risks:
+  # 回本周期风险阈值（月）：超过即视为高风险（保守 24 / 均衡 36 / 进取 48）
+  payback_threshold_months:
+    conservative: 24
+    balanced: 36
+    aggressive: 48
+    default: 36
+  # 回本超过阈值时的严重级（按风险偏好）
+  payback_exceeded_severity:
+    conservative: high
+    balanced: medium
+    aggressive: medium
+    default: medium
+  # 超预算比例 ≥ 该值 → 预算超支严重级提升为 high
+  budget_over_high_ratio: 0.20
+  # 租金占营收比警戒线（月租金 ÷ 月营收）
+  rent_ratio:
+    medium: 0.15
+    high: 0.20
+  # 竞争密度 / 数量警戒线（同类点位）
+  competition:
+    density_medium_per_km2: 6.0
+    density_high_per_km2: 12.0
+    count_medium: 20
+    count_high: 40
+  # 建议流动资金 ≥ 固定月成本 × 月数
+  working_capital_months: 3
+  # 各风险码的默认严重级（high / medium / low）
+  severities:
+    pessimistic_negative_profit: high
+    budget_over: medium
+    payback_unrecoverable: high
+    break_even_above_median: high
+    break_even_above_pessimistic: medium
+    snapshot_missing: medium
+    location_uncalibrated: medium
+    mock_data: medium
+    competition: medium
+    rent_ratio: medium
+    negative_monthly_cashflow: high
+    working_capital_low: medium
+    unconfirmed_fields: medium
+    cost_item_missing: medium
+
+# ---------------- 结论建议（条件式 / 概率式表述） ----------------
+advice:
+  # 悲观情景下按多少个月的现金缺口估算「最坏现金需求」
+  pessimistic_cash_gap_months: 6
+  # 无敏感性数据时，仅用于措辞提示的谈租金幅度
+  rent_cut_pct_for_hint: 0.1
+  # 「最值得先核实的三件事」的兜底清单（风险驱动项不足 3 条时按顺序补齐）
+  default_verifications:
+    - 核实加盟费、保证金、品牌权益金/管理费条款与设备清单报价（要求书面明细）
+    - 确认营业天数、人均月薪与员工排班（含社保）是否符合当地实际
+    - 确认装修报价与工期（含消防、办证与物业要求），并为开业延期预留缓冲

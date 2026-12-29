@@ -125,6 +125,20 @@ def test_cost_param_labels_cover_all_fields():
     assert set(grouped) == field_names, "COST_PARAM_GROUPS 必须覆盖且只覆盖 CostParams 字段"
 
 
+def test_cost_params_from_dict_rejects_fractional_ints():
+    """契约微调（G1，T1 申请）：整数字段不允许被 from_dict 静默截断。"""
+    ok = CostParams.from_dict({"employees": 4, "deposit_months": 3.0, "ramp_months": "2"})
+    assert ok.employees == 4 and ok.deposit_months == 3 and ok.ramp_months == 2
+    for field in ("employees", "deposit_months", "ramp_months", "depreciation_months"):
+        with pytest.raises(RiaValidationError) as exc:
+            CostParams.from_dict({field: 3.5})
+        assert "必须为整数" in str(exc.value)
+    with pytest.raises(RiaValidationError):
+        CostParams.from_dict({"employees": -1})
+    with pytest.raises(RiaValidationError):
+        CostParams.from_dict({"employees": True})
+
+
 def test_cost_params_roundtrip():
     params = sample_cost_params()
     restored = CostParams.from_dict(params.to_dict())

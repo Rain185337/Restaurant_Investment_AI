@@ -1,0 +1,132 @@
+# 餐饮分类 / 品牌代码字典（T2 维护）
+#
+# 用途：把用户说出的中文品类（如「奶茶」「火锅」「快餐」）收敛为云睿 MCP 点位类能力要求的
+# 行业分类代码（`code`）。MCP 明确要求「分类为 2–6 位数字、品牌为有效大写字母或数字码，
+# 不能直接传中文名称」，所以这里只做「少量、可核对、标注来源」的收敛，**不臆造代码**。
+#
+# 风险与边界（请先读）：
+# 1. 下列分类码来自高德 POI 分类体系的公开分类整理（大类 05 餐饮服务、06 购物服务），
+#    并非本项目逐条调用验证；只有 `verified: true` 的条目经过实测或官方示例确认：
+#      - 050300（快餐厅）：2026-12-29 只读探测实测，成都春熙路 1km 圆形范围内返回 155 条点位
+#        （工具 amap_gapi_poi_query_category_brand_cnt，月份 202609，计费 0.5 积分）
+#      - 060101（购物中心）：能力介绍 HTML 官方案例示例（500m 圆形范围返回 14 条点位）
+# 2. `aliases` 只是中文检索别名，用于把口语品类映射到上述代码；别名命中不等于分类精确，
+#    页面/报告应允许用户手工填写代码（会按 2–6 位数字校验）。
+# 3. **品牌代码未收录**：本项目没有可核对来源的品牌码，不做猜测；用户可手工输入品牌码
+#    （大写字母或数字），`ria.location.codes.validate_brand_code` 会校验格式。
+#    后续可用 `scripts/record_fixtures.py`（需 RIA_REAL_MCP=1）通过「点位明细－区域－月级」
+#    的 `fields=brand_codes,brand_names` 采集真值后补充。
+# 4. 修改本文件请同步 `docs/notes/T2.md`。
+
+version: 1
+updated_at: "2026-12-29"
+
+code_rules:
+  category_pattern: "^\\d{2,6}$"
+  brand_pattern: "^[0-9A-Z]+$"
+  max_codes: 10
+  note: "一条查询最多 10 个代码，多个用英文逗号分隔；不能直接传中文名称。"
+
+sources:
+  - id: "amap-poi-class-public"
+    description: "高德 POI 分类码（公开分类体系整理，非本项目实测）"
+  - id: "amap-probe-20261229"
+    description: "2026-12-29 只读 MCP 探测（amap_gapi_poi_query_category_brand_cnt，成都春熙路 1km 圆形，月份 202609，返回 155 条）"
+  - id: "yunrui-mcp-html"
+    description: "《云睿 MCP 核心能力介绍》HTML 第 14 项「点位数量－区域－月级」官方示例（购物中心 060101 → 14 条）"
+
+categories:
+  # ---- 05 餐饮服务（二级大类，用于「餐饮」泛查询）----
+  - code: "050000"
+    name: "餐饮服务"
+    level: 2
+    parent: null
+    aliases: ["餐饮", "餐饮服务", "美食", "吃饭", "餐饮全类"]
+    source: "amap-poi-class-public"
+    verified: false
+    note: "二级大类，点位数量会包含其下所有餐饮子类。"
+  # ---- 05 餐饮服务 子类 ----
+  - code: "050100"
+    name: "中餐厅"
+    level: 3
+    parent: "050000"
+    aliases: ["中餐", "中餐厅", "正餐", "川菜", "湘菜", "粤菜", "火锅", "烧烤", "家常菜"]
+    source: "amap-poi-class-public"
+    verified: false
+    note: "别名中的火锅/烧烤在不同城市可能落到更细的分类码，仅作粗筛。"
+  - code: "050200"
+    name: "外国餐厅"
+    level: 3
+    parent: "050000"
+    aliases: ["西餐", "日料", "韩餐", "东南亚菜", "外国餐厅"]
+    source: "amap-poi-class-public"
+    verified: false
+    note: null
+  - code: "050300"
+    name: "快餐厅"
+    level: 3
+    parent: "050000"
+    aliases: ["快餐", "快餐厅", "快餐店", "简餐", "盖浇饭", "麻辣烫"]
+    source: "amap-probe-20261229"
+    verified: true
+    note: "2026-12-29 只读探测实测：成都春熙路 1km 圆形范围、月份 202609 返回 155 条。"
+  - code: "050400"
+    name: "休闲餐饮场所"
+    level: 3
+    parent: "050000"
+    aliases: ["休闲餐饮", "轻食", "小吃", "夜宵"]
+    source: "amap-poi-class-public"
+    verified: false
+    note: null
+  - code: "050500"
+    name: "咖啡厅"
+    level: 3
+    parent: "050000"
+    aliases: ["咖啡", "咖啡厅", "咖啡馆", "咖啡店"]
+    source: "amap-poi-class-public"
+    verified: false
+    note: null
+  - code: "050600"
+    name: "茶艺馆"
+    level: 3
+    parent: "050000"
+    aliases: ["茶艺馆", "茶馆", "茶楼"]
+    source: "amap-poi-class-public"
+    verified: false
+    note: null
+  - code: "050700"
+    name: "冷饮店"
+    level: 3
+    parent: "050000"
+    aliases: ["冷饮", "奶茶", "茶饮", "冷饮店", "奶茶店", "饮品", "冰淇淋"]
+    source: "amap-poi-class-public"
+    verified: false
+    note: "奶茶/茶饮门店在高德分类中常归入冷饮店，别名映射需以实测复核。"
+  - code: "050800"
+    name: "糕饼店"
+    level: 3
+    parent: "050000"
+    aliases: ["糕饼", "糕饼店", "烘焙", "面包", "蛋糕"]
+    source: "amap-poi-class-public"
+    verified: false
+    note: null
+  - code: "050900"
+    name: "甜品店"
+    level: 3
+    parent: "050000"
+    aliases: ["甜品", "甜品店", "糖水"]
+    source: "amap-poi-class-public"
+    verified: false
+    note: null
+  # ---- 06 购物服务（对照用：商场店场景的供给统计）----
+  - code: "060101"
+    name: "购物中心"
+    level: 4
+    parent: "060100"
+    aliases: ["购物中心", "商场", "mall"]
+    source: "yunrui-mcp-html"
+    verified: true
+    note: "能力介绍 HTML 官方示例：500m 圆形范围返回 14 条，其中可能包含商场分区，不等同于 14 家独立商场。"
+
+brands: []
+brand_note: "本项目未收录品牌代码（无可靠来源，不臆造）；请通过手工输入品牌码（大写字母或数字）查询。"

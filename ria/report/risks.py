@@ -1,25 +1,561 @@
-"""T6 风险规则接口桩（由 T6 实现，签名冻结）。"""
+"""T6 风险规则库：对测算结果 / 营收预估 / 位置快照 / 参数做确定性风险检查。
+
+每条 ``RiskItem`` 含 code / title / severity(high|medium|low) / evidence / message / suggestion。
+- 阈值全部来自 ``config/profile_rules.yaml``（risks 段），代码不硬编码阈值；
+- 不访问网络、不修改入参；入参兼容契约对象与同名字典；
+- 返回结果按严重级排序（high → medium → low），同级保持规则顺序。
+"""
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 from ria.contracts import (
+    SLOT_FIELDS,
     CalcResult,
     CostParams,
+    RevenueEstimate,
     RiskItem,
     SiteSnapshot,
     UserProfile,
+    snapshot_competition_count,
+    snapshot_competition_density,
+    snapshot_traffic_index,
 )
+from ria.report.config import config_value, load_profile_rules_config, normalize_profile
+
+__all__ = ["evaluate_risks"]
+
+_SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
+
+
+def _money(value: Optional[float]) -> str:
+    if value is None:
+        return "—"
+    return f"{float(value):,.0f}"
+
+
+def _as_calc(value: Any) -> CalcResult:
+    if isinstance(value, CalcResult):
+        return value
+    if isinstance(value, Mapping):
+        return CalcResult.from_dict(value)
+    if value is None:
+        return CalcResult()
+    raise TypeError(f"calc 需为 CalcResult 或映射，收到 {type(value).__name__}")
+
+
+def _as_revenue(value: Any) -> Optional[RevenueEstimate]:
+    if value is None:
+        return None
+    if isinstance(value, RevenueEstimate):
+        return value
+    if isinstance(value, Mapping) and value:
+        return RevenueEstimate.from_dict(value)
+    return None
+
+
+def _as_snapshot(value: Any) -> Optional[SiteSnapshot]:
+    if value is None:
+        return None
+    if isinstance(value, SiteSnapshot):
+        return value
+    if isinstance(value, Mapping) and value:
+        return SiteSnapshot.from_dict(value)
+    return None
+
+
+def _as_params(value: Any, calc: CalcResult) -> CostParams:
+    if isinstance(value, CostParams):
+        return value
+    if isinstance(value, Mapping) and value:
+        return CostParams.from_dict(value)
+    if isinstance(calc.params_snapshot, Mapping) and calc.params_snapshot:
+        return CostParams.from_dict(calc.params_snapshot)
+    return CostParams()
+
+
+def _severity(config: Mapping[str, Any], key: str) -> str:
+    return str(config_value(config, "risks", "severities", key))
+
+
+# ---------------------------------------------------------------------------
+# 各风险规则
+# ---------------------------------------------------------------------------
+
+
+def _risk_pessimistic_negative_profit(
+    calc: CalcResult, config: Mapping[str, Any]
+) -> list[RiskItem]:
+    scenario = calc.get_scenario("pessimistic")
+    if scenario is None or scenario.monthly_net_profit >= 0:
+        return []
+    multiplier = scenario.assumptions.get("traffic_multiplier")
+    delta = scenario.assumptions.get("material_delta")
+    assumption_text = ""
+    if multiplier is not None:
+        assumption_text += f"客流系数 ×{multiplier}"
+    if delta is not None:
+        delta_val = float(delta)
+        assumption_text += ("、" if assumption_text else "") + f"食材率 {delta_val * 100:+.0f} 个百分点"
+    return [
+        RiskItem(
+            code="PESSIMISTIC_NEGATIVE_PROFIT",
+            title="悲观情景月净利为负",
+            severity=_severity(config, "pessimistic_negative_profit"),
+            evidence=(
+                f"悲观情景（{assumption_text or '客流走弱且食材成本上升'}）："
+                f"月营收 {_money(scenario.monthly_revenue)} 元、月总成本 {_money(scenario.monthly_total_cost)} 元、"
+                f"月净利 {_money(scenario.monthly_net_profit)} 元"
+            ),
+            message="在悲观情景下门店每月亏损，若实际经营接近该情景，将持续消耗现金。",
+            suggestion="先用工作日/周末实测客流验证悲观客流是否成立，并确认租金、人工是否有下调空间。",
+            value=scenario.monthly_net_profit,
+        )
+    ]
+
+
+def _risk_budget_over(
+    calc: CalcResult, profile: UserProfile, params: CostParams, config: Mapping[str, Any]
+) -> list[RiskItem]:
+    budget = calc.budget
+    if budget is None:
+        budget = profile.budget if profile.budget is not None else params.budget
+    if budget is None or float(budget) <= 0:
+        return []
+    budget = float(budget)
+    total = float(calc.total_initial_investment or 0.0)
+    if calc.budget_status != "over" and total <= budget:
+        return []
+    exceeded = calc.budget_exceeded
+    if exceeded is None or float(exceeded) <= 0:
+        exceeded = max(0.0, total - budget)
+    exceeded = float(exceeded)
+    ratio = exceeded / budget
+    high_ratio = float(config_value(config, "risks", "budget_over_high_ratio"))
+    severity = "high" if ratio >= high_ratio else _severity(config, "budget_over")
+    return [
+        RiskItem(
+            code="BUDGET_OVER",
+            title="初始投入超出预算",
+            severity=severity,
+            evidence=(
+                f"初始投入 {_money(total)} 元 > 总预算 {_money(budget)} 元，"
+                f"超支 {_money(exceeded)} 元（{ratio * 100:.1f}%）"
+            ),
+            message=f"按当前参数，初始投入超出预算 {_money(exceeded)} 元，需要额外筹资或压缩投入项。",
+            suggestion=(
+                "先按降本方向调整再测算：缩小面积、换店型（如社区店/街边店）、压装修单价、谈租金与押金；"
+                "同时确认是否已预留流动资金。"
+            ),
+            value=exceeded,
+        )
+    ]
+
+
+def _risk_payback(
+    calc: CalcResult, profile: UserProfile, config: Mapping[str, Any]
+) -> list[RiskItem]:
+    risk_preference = profile.risk_preference
+    table = config_value(config, "risks", "payback_threshold_months")
+    threshold = float(
+        table[risk_preference] if risk_preference in table else table["default"]
+    )
+    severity_table = config_value(config, "risks", "payback_exceeded_severity")
+    severity = str(
+        severity_table[risk_preference]
+        if risk_preference in severity_table
+        else severity_table["default"]
+    )
+    label_table = {"conservative": "保守", "balanced": "均衡", "aggressive": "进取"}
+    pref_label = label_table.get(risk_preference or "", "默认")
+
+    payback = calc.payback_months
+    cumulative = calc.cumulative_payback_month
+    worst = max([v for v in (payback, cumulative) if v is not None], default=None)
+
+    if payback is None or worst is None:
+        reason = calc.payback_note or "静态回本为空"
+        return [
+            RiskItem(
+                code="PAYBACK_UNRECOVERABLE",
+                title="按当前参数无法回本",
+                severity=_severity(config, "payback_unrecoverable"),
+                evidence=(
+                    f"稳态月净利 {_money(calc.monthly_net_profit)} 元，静态回本 payback_months=None；{reason}"
+                ),
+                message="按当前参数，稳态月净利无法在合理期限内收回初始投入，静态口径下不可回本。",
+                suggestion="优先核实收入端（日客流、客单价）与固定成本（租金、人工），或降低投入规模后重新测算。",
+                value=None,
+            )
+        ]
+    if worst > threshold:
+        cumulative_text = f"{cumulative:,.1f} 个月" if cumulative is not None else "不可回本"
+        return [
+            RiskItem(
+                code="PAYBACK_EXCEEDS_THRESHOLD",
+                title="回本周期超过风险阈值",
+                severity=severity,
+                evidence=(
+                    f"静态回本 {payback:,.1f} 个月、累计现金流回正 {cumulative_text}，"
+                    f"超过你（{pref_label}）的回本风险阈值 {threshold:.0f} 个月"
+                ),
+                message=(
+                    f"回本周期高于你设定的 {threshold:.0f} 个月阈值，资金占用时间偏长，"
+                    "若客流或成本出现不利变化，回本还会进一步拉长。"
+                ),
+                suggestion="用实测客流复核收入假设，并尝试谈降租金/装修单价或缩小面积，观察回本能否回到阈值内。",
+                value=worst,
+            )
+        ]
+    return []
+
+
+def _risk_break_even(
+    calc: CalcResult, revenue: Optional[RevenueEstimate], config: Mapping[str, Any]
+) -> list[RiskItem]:
+    break_even = calc.break_even_daily_customers
+    if break_even is None:
+        return []
+    median: Optional[float] = None
+    pessimistic: Optional[float] = None
+    if revenue is not None:
+        median = revenue.daily_customers.base
+        pessimistic = revenue.daily_customers.low
+    else:
+        neutral = calc.get_scenario("neutral")
+        pess = calc.get_scenario("pessimistic")
+        if neutral is not None:
+            median = neutral.daily_customers
+        if pess is not None:
+            pessimistic = pess.daily_customers
+    rounded = calc.break_even_daily_customers_rounded
+    rounded_text = f"（约 {rounded} 人/日）" if rounded is not None else ""
+
+    if median is not None and break_even > median:
+        return [
+            RiskItem(
+                code="BREAK_EVEN_ABOVE_MEDIAN",
+                title="保本客流高于预估中位客流",
+                severity=_severity(config, "break_even_above_median"),
+                evidence=(
+                    f"保本日客流 {break_even:,.1f} 人/日{rounded_text} > 预估中位日客流 {median:,.1f} 人/日"
+                ),
+                message="按当前成本结构，需要达到的日客流高于预估中位水平，盈利安全边际不足。",
+                suggestion="核实日客流预估的校准依据（参考店/品类基准），并确认租金与人工能否压缩。",
+                value=break_even,
+            )
+        ]
+    if pessimistic is not None and break_even > pessimistic:
+        median_text = f"（中位预估 {median:,.1f} 人/日）" if median is not None else ""
+        return [
+            RiskItem(
+                code="BREAK_EVEN_ABOVE_PESSIMISTIC",
+                title="保本客流高于预估悲观客流",
+                severity=_severity(config, "break_even_above_pessimistic"),
+                evidence=(
+                    f"保本日客流 {break_even:,.1f} 人/日{rounded_text} > 预估悲观日客流 "
+                    f"{pessimistic:,.1f} 人/日{median_text}"
+                ),
+                message="若实际客流接近悲观预估，门店将达不到保本客流而出现亏损。",
+                suggestion="用分时段实测客流验证悲观客流假设，并准备淡季的成本压缩方案。",
+                value=break_even,
+            )
+        ]
+    return []
+
+
+def _risk_cashflow(
+    calc: CalcResult, params: CostParams, config: Mapping[str, Any]
+) -> list[RiskItem]:
+    risks: list[RiskItem] = []
+    if calc.monthly_net_profit < 0:
+        gap = -float(calc.monthly_net_profit)
+        risks.append(
+            RiskItem(
+                code="NEGATIVE_MONTHLY_CASHFLOW",
+                title="稳态月现金流缺口",
+                severity=_severity(config, "negative_monthly_cashflow"),
+                evidence=f"稳态月净利 {_money(calc.monthly_net_profit)} 元 < 0，月现金缺口约 {_money(gap)} 元",
+                message="按当前参数，稳态下每月现金净流出，需要持续补充资金才能维持经营。",
+                suggestion="先压降固定成本（租金、人工、店长/托管费）或提高客单价，再复核是否仍存在缺口。",
+                value=calc.monthly_net_profit,
+            )
+        )
+
+    months = float(config_value(config, "risks", "working_capital_months"))
+    fixed = float(calc.fixed_monthly_costs or 0.0)
+    need = fixed * months
+    working_capital = float(params.working_capital or 0.0)
+    if need > 0 and working_capital < need:
+        risks.append(
+            RiskItem(
+                code="WORKING_CAPITAL_LOW",
+                title="流动资金可能不足",
+                severity=_severity(config, "working_capital_low"),
+                evidence=(
+                    f"流动资金 {_money(working_capital)} 元 < 建议 {_money(need)} 元"
+                    f"（固定月成本 {_money(fixed)} 元 × {months:.0f} 个月）"
+                ),
+                message="流动资金低于建议的安全垫，若爬坡或淡季持续数月，可能面临现金周转压力。",
+                suggestion=(
+                    f"在预算中单独预留不少于 {months:.0f} 个月固定成本的流动资金，并确认押金与转让费的支付节奏。"
+                ),
+                value=working_capital,
+            )
+        )
+    return risks
+
+
+def _risk_rent_ratio(
+    calc: CalcResult, params: CostParams, config: Mapping[str, Any]
+) -> list[RiskItem]:
+    rent = float(params.monthly_rent or 0.0)
+    if rent <= 0:
+        rent_item = calc.monthly_item("rent")
+        if rent_item is not None and rent_item.amount > 0:
+            rent = float(rent_item.amount)
+    revenue = float(calc.monthly_revenue or 0.0)
+    if rent <= 0 or revenue <= 0:
+        return []
+    ratio = rent / revenue
+    medium_line = float(config_value(config, "risks", "rent_ratio", "medium"))
+    high_line = float(config_value(config, "risks", "rent_ratio", "high"))
+    if ratio < medium_line:
+        return []
+    severity = "high" if ratio >= high_line else _severity(config, "rent_ratio")
+    return [
+        RiskItem(
+            code="RENT_RATIO_HIGH",
+            title="租金占营收比例偏高",
+            severity=severity,
+            evidence=(
+                f"月租金 {_money(rent)} 元 ÷ 月营收 {_money(revenue)} 元 = {ratio * 100:.1f}%"
+                f"（警戒线：中 {medium_line * 100:.0f}%、高 {high_line * 100:.0f}%）"
+            ),
+            message="租金占营收比例偏高，会显著压缩净利并削弱抗风险能力。",
+            suggestion="与房东谈租金、免租期与递增条款，或考虑面积更小/租金更低的备选点位，再用租售比复核。",
+            value=round(ratio, 4),
+        )
+    ]
+
+
+def _risk_cost_items(params: CostParams, config: Mapping[str, Any]) -> list[RiskItem]:
+    severity = _severity(config, "cost_item_missing")
+    risks: list[RiskItem] = []
+    if float(params.monthly_rent or 0.0) <= 0:
+        risks.append(
+            RiskItem(
+                code="COST_ITEM_MISSING",
+                title="成本项缺失：月租金",
+                severity=severity,
+                evidence="参数 monthly_rent = 0 元/月，未计入租金（含物业费）",
+                message="租金是餐饮门店最主要的固定成本之一，缺失会高估净利、低估初始投入（押金）。",
+                suggestion="补充当地同类点位的实际租金报价（含物业费）后重新测算。",
+                value="monthly_rent",
+            )
+        )
+    if int(params.employees or 0) <= 0 or float(params.average_salary or 0.0) <= 0:
+        risks.append(
+            RiskItem(
+                code="COST_ITEM_MISSING",
+                title="成本项缺失：人工成本",
+                severity=severity,
+                evidence=(
+                    f"参数 employees = {int(params.employees or 0)} 人、"
+                    f"average_salary = {_money(params.average_salary)} 元/月，人工成本未计入或为 0"
+                ),
+                message="人工成本缺失会明显低估月度成本，尤其在需要请人代管或托管经营时。",
+                suggestion="按排班确认员工人数与人均月薪（含社保），兼职/托管情况还要计入店长或管理成本。",
+                value="labor",
+            )
+        )
+    return risks
+
+
+def _risk_competition(
+    snapshot: Optional[SiteSnapshot], config: Mapping[str, Any]
+) -> list[RiskItem]:
+    if snapshot is None:
+        return []
+    density = snapshot_competition_density(snapshot)
+    count = snapshot_competition_count(snapshot)
+    if density is None and count is None:
+        return []
+    density_medium = float(config_value(config, "risks", "competition", "density_medium_per_km2"))
+    density_high = float(config_value(config, "risks", "competition", "density_high_per_km2"))
+    count_medium = float(config_value(config, "risks", "competition", "count_medium"))
+    count_high = float(config_value(config, "risks", "competition", "count_high"))
+    triggered = (density is not None and density >= density_medium) or (
+        count is not None and count >= count_medium
+    )
+    if not triggered:
+        return []
+    is_high = (density is not None and density >= density_high) or (
+        count is not None and count >= count_high
+    )
+    severity = "high" if is_high else _severity(config, "competition")
+    radius = (snapshot.competition or {}).get("radius_m")
+    radius_text = f"统计半径 {float(radius):,.0f} 米内" if radius is not None else "同商圈内"
+    evidence_parts = [f"{radius_text}同类点位 {count if count is not None else '—'} 家"]
+    if density is not None:
+        evidence_parts.append(
+            f"密度 {density:.2f} 家/km²（警戒线：中 {density_medium:g}、高 {density_high:g} 家/km²）"
+        )
+    if count is not None:
+        evidence_parts.append(f"数量警戒线：中 {count_medium:g}、高 {count_high:g} 家")
+    return [
+        RiskItem(
+            code="COMPETITION_HIGH",
+            title="同类竞争密度偏高",
+            severity=severity,
+            evidence="；".join(evidence_parts),
+            message="同商圈同类门店密度较高，客流分流与价格竞争可能压缩营收与毛利。",
+            suggestion="同一时段实地数同类门店的数量、排队与出杯/翻台速度，核实竞争强度并复核客单价假设。",
+            value=density if density is not None else count,
+        )
+    ]
+
+
+def _risk_location(
+    snapshot: Optional[SiteSnapshot],
+    revenue: Optional[RevenueEstimate],
+    calc: CalcResult,
+    config: Mapping[str, Any],
+) -> list[RiskItem]:
+    risks: list[RiskItem] = []
+
+    has_traffic = snapshot is not None and (
+        bool(snapshot.daily_traffic) or snapshot_traffic_index(snapshot) is not None
+    )
+    if snapshot is None:
+        risks.append(
+            RiskItem(
+                code="SNAPSHOT_MISSING",
+                title="缺少位置数据快照",
+                severity=_severity(config, "snapshot_missing"),
+                evidence="未提供 SiteSnapshot（snapshot=None），位置依据为空",
+                message="缺少位置数据快照，营收预估无法与客流/竞争/可达圈数据交叉验证。",
+                suggestion="调用位置数据层获取点位快照（mock 模式或真实 MCP），再重新估算营收并检查一致性。",
+                value=None,
+            )
+        )
+    elif not has_traffic:
+        risks.append(
+            RiskItem(
+                code="SNAPSHOT_MISSING",
+                title="位置数据缺少客流指数",
+                severity=_severity(config, "snapshot_missing"),
+                evidence="SiteSnapshot 缺少 daily_traffic 与 uv_index，无法读取客流指数",
+                message="点位快照缺少客流指数，位置依据不完整，无法判断该点位的人气水平。",
+                suggestion="重新获取点位快照（确认统计月份与围栏/AOI 参数），补齐日型客流指数后再测算。",
+                value=None,
+            )
+        )
+
+    if revenue is not None and revenue.calibration == "uncalibrated":
+        note = revenue.calibration_note or "未提供参考店校准或品类基准"
+        risks.append(
+            RiskItem(
+                code="LOCATION_UNCALIBRATED",
+                title="营收预估未校准",
+                severity=_severity(config, "location_uncalibrated"),
+                evidence=f"RevenueEstimate.calibration=uncalibrated；{note}",
+                message="营收预估未校准：缺少参考店或品类基准校验，日客流区间的不确定性较大。",
+                suggestion="补充同品牌/同品类参考店数据（日客流、客流指数、客单价），或改用品类基准重新校准。",
+                value="uncalibrated",
+            )
+        )
+
+    mock_flags: list[str] = []
+    if snapshot is not None and (snapshot.is_mock or snapshot.site.is_mock):
+        mock_flags.append("SiteSnapshot.is_mock=True")
+    if snapshot is not None and any(s.is_mock for s in snapshot.sources):
+        mock_flags.append("SiteSnapshot.sources 含 is_mock=True")
+    if revenue is not None and revenue.is_mock:
+        mock_flags.append("RevenueEstimate.is_mock=True")
+    if revenue is not None and any(s.is_mock for s in revenue.sources):
+        mock_flags.append("RevenueEstimate.sources 含 is_mock=True")
+    if any(s.is_mock for s in calc.sources):
+        mock_flags.append("CalcResult.sources 含 is_mock=True")
+    if mock_flags:
+        risks.append(
+            RiskItem(
+                code="MOCK_DATA",
+                title="位置/营收数据为示例数据（mock）",
+                severity=_severity(config, "mock_data"),
+                evidence="；".join(dict.fromkeys(mock_flags)),
+                message="当前位置与营收数据为示例数据（mock），不是真实 MCP 返回；指数为相对指数、非实时、不是人数。",
+                suggestion="配置云睿 MCP 凭证并切换 LOCATION_PROVIDER=mcp 后重新取数与测算；或实地计数核实客流。",
+                value=True,
+            )
+        )
+    return risks
+
+
+def _risk_unconfirmed_fields(
+    unconfirmed_fields: Optional[Iterable[Any]], config: Mapping[str, Any]
+) -> list[RiskItem]:
+    fields: list[str] = []
+    for raw in unconfirmed_fields or []:
+        if isinstance(raw, Mapping):
+            raw = raw.get("field_id") or raw.get("field") or raw.get("name") or ""
+        text = str(raw or "").strip()
+        if text and text not in fields:
+            fields.append(text)
+    if not fields:
+        return []
+    labeled = "、".join(f"{f}（{SLOT_FIELDS.get(f, f)}）" for f in fields)
+    return [
+        RiskItem(
+            code="UNCONFIRMED_FIELDS",
+            title="存在 AI 推断但未确认的字段",
+            severity=_severity(config, "unconfirmed_fields"),
+            evidence=f"待确认字段：{labeled}",
+            message="以下字段由 AI 推断但尚未经你确认，直接用于测算可能偏离你的实际情况。",
+            suggestion="在对话/参数页逐项确认或修改这些字段后再生成最终版本（确认后重新测算）。",
+            value=list(fields),
+        )
+    ]
+
+
+# ---------------------------------------------------------------------------
+# 对外入口
+# ---------------------------------------------------------------------------
 
 
 def evaluate_risks(
-    profile: UserProfile,
-    calc: CalcResult,
-    revenue: Optional[Any] = None,
-    snapshot: Optional[SiteSnapshot] = None,
+    profile: UserProfile | Mapping[str, Any] | None,
+    calc: CalcResult | Mapping[str, Any],
+    revenue: Optional[RevenueEstimate | Mapping[str, Any]] = None,
+    snapshot: Optional[SiteSnapshot | Mapping[str, Any]] = None,
     params: Optional[CostParams | Mapping[str, Any]] = None,
     *,
     unconfirmed_fields: Optional[list[str]] = None,
 ) -> list[RiskItem]:
-    """按风险规则库评估风险，返回 RiskItem 列表（code/severity/evidence/message/suggestion）。"""
-    raise NotImplementedError("ria.report.risks.evaluate_risks 由 T6 实现")
+    """按风险规则库评估风险，返回 ``RiskItem`` 列表（code/severity/evidence/message/suggestion）。
+
+    - ``params`` 为空时回落 ``calc.params_snapshot``；
+    - ``unconfirmed_fields`` 为 AI 推断但未确认的字段 id 列表（可含中文标签）；
+    - 返回值按严重级降序（high → medium → low）。
+    """
+    prof = normalize_profile(profile)
+    calc_obj = _as_calc(calc)
+    revenue_obj = _as_revenue(revenue)
+    snapshot_obj = _as_snapshot(snapshot)
+    params_obj = _as_params(params, calc_obj)
+    config = load_profile_rules_config()
+
+    risks: list[RiskItem] = []
+    risks.extend(_risk_pessimistic_negative_profit(calc_obj, config))
+    risks.extend(_risk_budget_over(calc_obj, prof, params_obj, config))
+    risks.extend(_risk_payback(calc_obj, prof, config))
+    risks.extend(_risk_break_even(calc_obj, revenue_obj, config))
+    risks.extend(_risk_cashflow(calc_obj, params_obj, config))
+    risks.extend(_risk_rent_ratio(calc_obj, params_obj, config))
+    risks.extend(_risk_cost_items(params_obj, config))
+    risks.extend(_risk_competition(snapshot_obj, config))
+    risks.extend(_risk_location(snapshot_obj, revenue_obj, calc_obj, config))
+    risks.extend(_risk_unconfirmed_fields(unconfirmed_fields, config))
+
+    risks.sort(key=lambda r: _SEVERITY_ORDER.get(r.severity, len(_SEVERITY_ORDER)))
+    return risks

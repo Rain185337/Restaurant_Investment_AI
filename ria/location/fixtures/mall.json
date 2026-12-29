@@ -1,0 +1,154 @@
+{
+  "fixture_id": "mall",
+  "label": "商场店示例夹具（mock）",
+  "is_mock": true,
+  "fixture_month": "202609",
+  "retrieved_at": "2026-12-29T20:20:00+08:00",
+  "provenance": {
+    "summary": "示例数据（mock）：整合《云睿 MCP 核心能力介绍》HTML 内嵌 verified-data 与 2026-12-29 只读探测真实返回节选，非实时、非当前真实门店、非真实 MCP 调用。",
+    "sections": {
+      "demographics": "2026-12-29 只读探测 amap_gapi_month_wkt_pmnt_insight 真实返回（成都春熙路 1km 圆形、202609、statsType=home），指数 95757。",
+      "demographics.dining_preference": "示例假设值（探测未采集 poi_m_food 标签，按常见商圈结构给出示例）。",
+      "demographics.tgi": "HTML 第 7 项「常驻分析－自定义围栏－月级」真实返回节选（age 19-24: 1.1695、age 40-44: 1.1203）。",
+      "visitor_profile": "HTML 第 8 项「客流分析－自定义围栏－月均天级」真实返回节选（周末指数 1,435,011）。",
+      "daily_traffic": "weekend 为 HTML 真实返回节选；workday（×0.62）与 holiday（×1.10）为示例推算值。",
+      "hourly_traffic": "HTML 第 9 项「客流分析－自定义围栏－月均小时级」真实返回节选（17/18/19 点）。",
+      "competition": "2026-12-29 只读探测 amap_gapi_poi_query_category_brand_cnt 真实返回（050300 快餐厅、1km 圆形、202609 共 155 条）；明细为匿名示例条目。",
+      "reach": "HTML 第 16/17 项真实返回节选（步行 10 分钟 0.8185 km²、驾车 10 分钟 3.81 km²、自行车 10 分钟 6.74 km²）。"
+    }
+  },
+  "site": {
+    "id": "mock-mall-chunxi",
+    "name": "示例·春熙路商圈商场店",
+    "type": "mall",
+    "address": "成都市锦江区春熙路商圈（示例点位）",
+    "longitude": 104.0817,
+    "latitude": 30.657,
+    "aoi_id": null,
+    "adcode": "510104",
+    "radius_m": 1000.0,
+    "wkt": "CIRCLE(104.0817 30.6570, 1000)",
+    "month": "202609",
+    "city": "成都",
+    "business_district": "春熙路",
+    "is_mock": true
+  },
+  "capabilities": {
+    "geometry": "fence.circle",
+    "stats_type": "home",
+    "day_type": "weekend",
+    "category_code": "050300",
+    "reach_minutes": 10
+  },
+  "demographics": {
+    "uv_index": 95757.0,
+    "stats_type": "home",
+    "age_distribution": {
+      "19-24": 0.085923,
+      "25-29": 0.136861,
+      "30-34": 0.120633,
+      "35-39": 0.150251,
+      "40-44": 0.126183,
+      "45-49": 0.112293,
+      "50-54": 0.10662,
+      "55-59": 0.074019,
+      "60-64": 0.044767,
+      "≥65": 0.042451
+    },
+    "gender_distribution": {
+      "female": 0.459404,
+      "male": 0.540596
+    },
+    "consumption_level": {
+      "high": 0.099414,
+      "mid_high": 0.269068,
+      "mid": 0.51409,
+      "mid_low": 0.0,
+      "low": 0.117429
+    },
+    "dining_consumption_level": {
+      "0-49": 0.559185,
+      "50-99": 0.391674,
+      "100-199": 0.038856,
+      "200-299": 0.006864,
+      "300-399": 0.001744,
+      "400-499": 0.000152,
+      "500-": 0.001524
+    },
+    "dining_preference": {
+      "快餐": 0.24,
+      "奶茶/茶饮": 0.18,
+      "咖啡": 0.12,
+      "火锅": 0.1,
+      "川菜": 0.13,
+      "其他": 0.23
+    },
+    "tgi": {
+      "age:19-24": 1.1695,
+      "age:40-44": 1.1203
+    },
+    "raw_metrics": {}
+  },
+  "visitor_profile": {
+    "uv_index": 1435011.0,
+    "stats_type": "visit",
+    "age_distribution": {
+      "19-24": 0.124365,
+      "25-29": 0.165631,
+      "30-34": 0.123275,
+      "35-39": 0.145391,
+      "40-44": 0.123871,
+      "45-49": 0.104115,
+      "50-54": 0.08484,
+      "55-59": 0.060325,
+      "60-64": 0.034886,
+      "≥65": 0.033302
+    },
+    "gender_distribution": {
+      "female": 0.443897,
+      "male": 0.556103
+    },
+    "consumption_level": {},
+    "dining_consumption_level": {},
+    "dining_preference": {},
+    "tgi": {},
+    "raw_metrics": {}
+  },
+  "daily_traffic": {
+    "workday": 889707.0,
+    "weekend": 1435011.0,
+    "holiday": 1578512.0
+  },
+  "hourly_traffic": {
+    "17": 161880.0,
+    "18": 156965.0,
+    "19": 144231.0
+  },
+  "competition": {
+    "category_code": "050300",
+    "category_name": "快餐厅",
+    "radius_m": 1000.0,
+    "count": 155,
+    "density_per_km2": 49.34,
+    "items": [
+      {"name": "示例快餐厅A", "brand": "示例品牌A", "address": "示例地址（匿名）", "distance_m": 120.0, "location": null, "type": "快餐厅"},
+      {"name": "示例快餐厅B", "brand": "示例品牌B", "address": "示例地址（匿名）", "distance_m": 260.0, "location": null, "type": "快餐厅"},
+      {"name": "示例快餐厅C", "brand": "示例品牌C", "address": "示例地址（匿名）", "distance_m": 430.0, "location": null, "type": "快餐厅"}
+    ],
+    "items_truncated": true,
+    "queried_count": 155
+  },
+  "reach": {
+    "walk": {"10": 0.8185},
+    "bike": {"10": 6.74},
+    "drive": {"10": 3.81},
+    "summary": {"walk_area_km2": 0.8185, "walk_minutes": 10}
+  },
+  "warnings": [
+    "示例数据（mock）：非真实 MCP 返回，非当前真实门店，仅用于离线演示与测试",
+    "所有「指数」均为相对指数，不是人数；月级 / 月均天级 / 月均小时级数据非实时",
+    "workday 与 holiday 天级客流为示例推算值（周末指数 ×0.62 / ×1.10）",
+    "dining_preference 为示例假设值；competition.items 为匿名示例条目",
+    "小时客流仅含 HTML 真实返回节选的 17/18/19 点"
+  ]
+}

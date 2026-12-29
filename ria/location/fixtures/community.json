@@ -1,0 +1,156 @@
+{
+  "fixture_id": "community",
+  "label": "社区店示例夹具（mock）",
+  "is_mock": true,
+  "fixture_month": "202609",
+  "retrieved_at": "2026-12-29T20:20:00+08:00",
+  "provenance": {
+    "summary": "示例数据（mock）：整合《云睿 MCP 核心能力介绍》HTML 内嵌 verified-data 与文中真实返回节选，非实时、非当前真实门店、非真实 MCP 调用。",
+    "sections": {
+      "demographics": "HTML 第 7 项「常驻分析－自定义围栏－月级」真实返回节选（居住人口指数 6,343、年龄、性别分布）。",
+      "demographics.consumption_level": "示例对照值（HTML 该案例未展示消费水平分布，按社区客群结构给出示例）。",
+      "demographics.dining_consumption_level": "示例对照值（价格段占比，按社区客群结构给出示例）。",
+      "demographics.dining_preference": "示例假设值。",
+      "demographics.tgi": "HTML 第 8 项「客流分析－自定义围栏－月均天级」真实返回节选（age 19-24: 1.8873、age 25-29: 1.5108）。",
+      "visitor_profile": "HTML 第 4 项「客流分析－商圈－月均天级」真实返回节选（周末指数 130,159、年龄）；性别为示例补充值。",
+      "daily_traffic": "weekend 为 HTML 真实返回节选；workday（×0.62）与 holiday（×1.10）为示例推算值。",
+      "hourly_traffic": "HTML 第 6 项「客流分析－商圈－月均小时级」真实返回节选（17/18/19 点）。",
+      "competition": "示例对照值：沿用 HTML 第 14 项点位案例的 14 条规模（该案例为 500m 圆形、购物中心 060101），此处按同类餐饮 050300 对照展示，非实测。",
+      "reach": "示例推算值（HTML 仅给出 1 组可达圈真实返回，已用于商场店夹具）。"
+    }
+  },
+  "site": {
+    "id": "mock-community-jianshe",
+    "name": "示例·建设路社区店",
+    "type": "community",
+    "address": "成都市成华区建设路社区（示例点位）",
+    "longitude": 104.102,
+    "latitude": 30.669,
+    "aoi_id": null,
+    "adcode": "510108",
+    "radius_m": 500.0,
+    "wkt": "CIRCLE(104.1020 30.6690, 500)",
+    "month": "202609",
+    "city": "成都",
+    "business_district": "建设路",
+    "is_mock": true
+  },
+  "capabilities": {
+    "geometry": "fence.circle",
+    "stats_type": "home",
+    "day_type": "weekend",
+    "category_code": "050300",
+    "reach_minutes": 10
+  },
+  "demographics": {
+    "uv_index": 6343.0,
+    "stats_type": "home",
+    "age_distribution": {
+      "19-24": 0.072306,
+      "25-29": 0.097838,
+      "30-34": 0.134892,
+      "35-39": 0.175353,
+      "40-44": 0.150723,
+      "45-49": 0.104647,
+      "50-54": 0.103935,
+      "55-59": 0.069826,
+      "60-64": 0.041843,
+      "≥65": 0.048636
+    },
+    "gender_distribution": {
+      "female": 0.424012,
+      "male": 0.575988
+    },
+    "consumption_level": {
+      "high": 0.09,
+      "mid_high": 0.21,
+      "mid": 0.5,
+      "mid_low": 0.0,
+      "low": 0.2
+    },
+    "dining_consumption_level": {
+      "0-49": 0.62,
+      "50-99": 0.3,
+      "100-199": 0.06,
+      "200-299": 0.015,
+      "300-399": 0.004,
+      "400-499": 0.001,
+      "500-": 0.0
+    },
+    "dining_preference": {
+      "快餐": 0.2,
+      "早餐": 0.15,
+      "奶茶/茶饮": 0.12,
+      "火锅": 0.08,
+      "家常菜": 0.13,
+      "其他": 0.32
+    },
+    "tgi": {
+      "age:19-24": 1.8873,
+      "age:25-29": 1.5108
+    },
+    "raw_metrics": {}
+  },
+  "visitor_profile": {
+    "uv_index": 130159.0,
+    "stats_type": "visit",
+    "age_distribution": {
+      "19-24": 0.14498,
+      "25-29": 0.208988,
+      "30-34": 0.13834,
+      "35-39": 0.145453,
+      "40-44": 0.111676,
+      "45-49": 0.086409,
+      "50-54": 0.067142,
+      "55-59": 0.046097,
+      "60-64": 0.026459,
+      "≥65": 0.024456
+    },
+    "gender_distribution": {
+      "female": 0.51,
+      "male": 0.49
+    },
+    "consumption_level": {},
+    "dining_consumption_level": {},
+    "dining_preference": {},
+    "tgi": {},
+    "raw_metrics": {}
+  },
+  "daily_traffic": {
+    "workday": 80699.0,
+    "weekend": 130159.0,
+    "holiday": 143175.0
+  },
+  "hourly_traffic": {
+    "17": 24951.0,
+    "18": 25223.0,
+    "19": 23069.0
+  },
+  "competition": {
+    "category_code": "050300",
+    "category_name": "快餐厅",
+    "radius_m": 500.0,
+    "count": 14,
+    "density_per_km2": 17.83,
+    "items": [
+      {"name": "示例快餐厅X", "brand": "示例品牌X", "address": "示例地址（匿名）", "distance_m": 210.0, "location": null, "type": "快餐厅"},
+      {"name": "示例快餐厅Y", "brand": "示例品牌Y", "address": "示例地址（匿名）", "distance_m": 520.0, "location": null, "type": "快餐厅"}
+    ],
+    "items_truncated": false,
+    "queried_count": 14
+  },
+  "reach": {
+    "walk": {"10": 0.62, "15": 1.35},
+    "bike": {"10": 4.2},
+    "drive": {"10": 2.9},
+    "summary": {"walk_area_km2": 0.62, "walk_minutes": 10}
+  },
+  "warnings": [
+    "示例数据（mock）：非真实 MCP 返回，非当前真实门店，仅用于离线演示与测试",
+    "所有「指数」均为相对指数，不是人数；月级 / 月均天级 / 月均小时级数据非实时",
+    "workday 与 holiday 天级客流为示例推算值（周末指数 ×0.62 / ×1.10）",
+    "消费水平、餐饮消费水平、餐饮偏好与可达圈面积为示例对照/推算值（HTML 未给出该案例数据）",
+    "competition 数量为示例对照值（沿用 HTML 点位案例的 14 条规模，非实测）",
+    "小时客流仅含 HTML 真实返回节选的 17/18/19 点"
+  ]
+}

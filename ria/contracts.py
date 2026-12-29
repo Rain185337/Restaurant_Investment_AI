@@ -391,6 +391,24 @@ def _opt_int(value: Any) -> Optional[int]:
         return None
 
 
+def _strict_int(value: Any, field_name: str, *, minimum: Optional[int] = None) -> Optional[int]:
+    """整数字段严格转换：非整数（如 3.5）抛中文校验错误，不静默截断。
+
+    对应 docs/notes/T1.md 的接口变更申请（CostParams.from_dict 不应把 3.5 变成 3）。
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise RiaValidationError(f"字段 {field_name} 必须为整数，收到布尔值")
+    num = _opt_float(value)
+    if num is None or not float(num).is_integer():
+        raise RiaValidationError(f"字段 {field_name} 必须为整数，收到 {value!r}")
+    out = int(num)
+    if minimum is not None and out < minimum:
+        raise RiaValidationError(f"字段 {field_name} 不能小于 {minimum}，收到 {out}")
+    return out
+
+
 def _opt_str(value: Any) -> Optional[str]:
     if value is None:
         return None
@@ -1259,7 +1277,12 @@ class CostParams(ContractBase):
         d = _d(data)
         kw: dict[str, Any] = {}
         str_fields = {"brand_name", "store_type"}
-        int_fields = {"employees", "deposit_months", "ramp_months", "depreciation_months"}
+        int_fields = {
+            "employees": 0,
+            "deposit_months": 0,
+            "ramp_months": 0,
+            "depreciation_months": 0,
+        }
         float_fields = {
             "store_area", "franchise_fee", "monthly_rent", "decoration_cost_per_sqm",
             "equipment_cost", "initial_material_cost", "other_initial_cost", "transfer_fee",
@@ -1276,11 +1299,11 @@ class CostParams(ContractBase):
         for name in str_fields:
             if name in d and d[name] is not None:
                 kw[name] = str(d[name])
-        for name in int_fields:
+        for name, minimum in int_fields.items():
             if name in d and d[name] is not None:
-                v = _opt_float(d[name])
+                v = _strict_int(d[name], name, minimum=minimum)
                 if v is not None:
-                    kw[name] = int(v)
+                    kw[name] = v
         for name in float_fields:
             if name in d and d[name] is not None:
                 v = _opt_float(d[name])

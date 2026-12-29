@@ -1,0 +1,335 @@
+# 成本项参考区间、来源与默认值（T1 / 计算引擎）
+#
+# 约定：
+# - `defaults` 为离线默认值，必须与 `ria.contracts.CostParams` 默认值一致：
+#   新增成本项默认 0、爬坡期（ramp_months=0）与折旧摊销（depreciation_months=0）默认关闭，
+#   从而旧 API 基线（初始投入 305,000 / 月净利 17,150 / 回本 17.7843 个月）不变。
+# - `items[*].range` 为**行业经验参考区间（示例、离线整理）**，仅用于表单量级提示与敏感性说明，
+#   不是权威统计数据，必须按城市/品类/品牌方实际报价核实；不得当作承诺值展示。
+# - `items[*].source` 描述该参考区间的来源（kind ∈ user/public/mcp/benchmark/assumption）。
+# - 单位：金额为人民币元（一次性投入 / 每月）；比率为 0~1 的小数；天数为天/月。
+# - 店型差异（面积、租金/人工基准）由 T3 的 `config/scenarios.yaml` 负责；本文件只保留
+#   `store_type_defaults` 覆盖位（当前为空，不臆造店型数据）。
+# - 中文标签不在本文件重复维护：统一取自 `ria.contracts.COST_PARAM_LABELS`
+#   （`ria.calc.cost_item_spec()` 会自动补 `label` 字段）。
+
+version: 1
+currency: CNY
+disclaimer: >-
+  本文件中的参考区间为行业经验示例（离线整理），不是权威统计，也不构成投资建议；
+  请以品牌方合同、当地租金/人工行情与实际报价核实后再使用。
+
+defaults:
+  # ---- 基础信息 ----
+  store_area: 0.0
+  employees: 0
+  # ---- 一次性投入（元）----
+  franchise_fee: 0.0
+  monthly_rent: 0.0
+  deposit_months: 0
+  decoration_cost_per_sqm: 0.0
+  equipment_cost: 0.0
+  initial_material_cost: 0.0
+  other_initial_cost: 0.0
+  transfer_fee: 0.0
+  franchise_deposit: 0.0
+  design_fee: 0.0
+  training_fee: 0.0
+  license_fee: 0.0
+  opening_marketing_cost: 0.0
+  software_system_cost: 0.0
+  working_capital: 0.0
+  # ---- 月度经营 ----
+  average_salary: 0.0
+  daily_customers: 0.0
+  average_order_value: 0.0
+  material_cost_ratio: 0.35
+  monthly_utilities: 0.0
+  monthly_other_cost: 0.0
+  tax_rate: 0.0
+  platform_commission_rate: 0.0
+  franchise_royalty_rate: 0.0
+  monthly_marketing: 0.0
+  monthly_maintenance: 0.0
+  monthly_packaging: 0.0
+  monthly_insurance: 0.0
+  monthly_manager_cost: 0.0
+  # ---- 经营节奏 ----
+  operating_days_per_month: 30.0
+  ramp_months: 0
+  ramp_start_ratio: 0.6
+  ramp_curve: []
+  depreciation_months: 0
+  depreciable_asset_keys: []
+  # ---- 三情景参数（默认即旧 API 基线：客流 ×1.2/1.0/0.8，食材率 ∓0.02）----
+  optimistic_traffic_multiplier: 1.2
+  optimistic_material_delta: -0.02
+  pessimistic_traffic_multiplier: 0.8
+  pessimistic_material_delta: 0.02
+
+store_type_defaults: {}
+
+# 未显式指定 `depreciable_asset_keys` 时（depreciation_months > 0）默认计提折旧的资产项
+default_depreciable_asset_keys:
+  - decoration_cost
+  - equipment_cost
+  - software_system_cost
+
+items:
+  # ---------------- 基础信息 ----------------
+  store_area:
+    category: basic
+    group: 基础信息
+    range: {low: 20, base: 40, high: 100}
+    source: &src_benchmark
+      kind: benchmark
+      label: 行业经验参考区间（示例，离线整理）
+      note: 常见茶饮/快餐小店 20~100㎡；请以实际铺位面积为准
+  employees:
+    category: basic
+    group: 基础信息
+    range: {low: 1, base: 4, high: 10}
+    source: *src_benchmark
+    note: 含店长；小店常见 2~6 人
+
+  # ---------------- 一次性投入 ----------------
+  franchise_fee:
+    category: initial
+    group: 一次性投入
+    range: {low: 0, base: 50000, high: 200000}
+    source: *src_benchmark
+    note: 以品牌方加盟合同为准（单店口径）
+  deposit_months:
+    category: initial
+    group: 一次性投入
+    range: {low: 1, base: 3, high: 6}
+    source: *src_benchmark
+    note: 商铺租赁常见「押二付一」至「押三付一」
+  decoration_cost_per_sqm:
+    category: initial
+    group: 一次性投入
+    range: {low: 800, base: 1500, high: 3000}
+    source: *src_benchmark
+    note: 元/㎡；含硬装与门头，不含设备
+  equipment_cost:
+    category: initial
+    group: 一次性投入
+    range: {low: 30000, base: 80000, high: 200000}
+    source: *src_benchmark
+    note: 含厨房/水吧设备、收银与桌椅
+  initial_material_cost:
+    category: initial
+    group: 一次性投入
+    range: {low: 5000, base: 15000, high: 40000}
+    source: *src_benchmark
+    note: 首批原料、包材与低值易耗品
+  other_initial_cost:
+    category: initial
+    group: 一次性投入
+    range: {low: 0, base: 10000, high: 30000}
+    source: *src_benchmark
+    note: 开业杂项、办证代办等未单列的支出
+  transfer_fee:
+    category: initial
+    group: 一次性投入
+    range: {low: 0, base: 30000, high: 150000}
+    source: *src_benchmark
+    note: 接手现成铺位的转让费；新铺为 0
+  franchise_deposit:
+    category: initial
+    group: 一次性投入
+    range: {low: 0, base: 10000, high: 50000}
+    source: *src_benchmark
+    note: 合同到期可退部分需按合同核实
+  design_fee:
+    category: initial
+    group: 一次性投入
+    range: {low: 0, base: 5000, high: 20000}
+    source: *src_benchmark
+    note: 部分品牌含在加盟费内
+  training_fee:
+    category: initial
+    group: 一次性投入
+    range: {low: 0, base: 3000, high: 15000}
+    source: *src_benchmark
+    note: 含总部培训与差旅
+  license_fee:
+    category: initial
+    group: 一次性投入
+    range: {low: 0, base: 1000, high: 5000}
+    source: *src_benchmark
+    note: 营业执照、食品经营许可、消防等
+  opening_marketing_cost:
+    category: initial
+    group: 一次性投入
+    range: {low: 0, base: 5000, high: 20000}
+    source: *src_benchmark
+    note: 开业活动、试营业推广、物料
+  software_system_cost:
+    category: initial
+    group: 一次性投入
+    range: {low: 0, base: 3000, high: 15000}
+    source: *src_benchmark
+    note: POS/收银与点单系统的一次性开通或买断费用
+  working_capital:
+    category: initial
+    group: 一次性投入
+    range: {low: 10000, base: 30000, high: 80000}
+    source: *src_benchmark
+    note: 覆盖开业初期现金流缺口的备用资金，计入总投入
+
+  # ---------------- 月度经营 ----------------
+  monthly_rent:
+    category: monthly
+    group: 月度经营
+    range: {low: 3000, base: 10000, high: 40000}
+    source: *src_benchmark
+    note: 元/月；商场店另可能有扣点，需单独核实
+  average_salary:
+    category: monthly
+    group: 月度经营
+    range: {low: 3500, base: 5000, high: 8000}
+    source: *src_benchmark
+    note: 元/人/月；含社保与住宿补贴时取高值
+  daily_customers:
+    category: monthly
+    group: 月度经营
+    range: {low: 60, base: 120, high: 300}
+    source: *src_benchmark
+    note: 人/日；由位置数据与营收模型给出区间，不要凭空填写
+  average_order_value:
+    category: monthly
+    group: 月度经营
+    range: {low: 12, base: 20, high: 40}
+    source: *src_benchmark
+    note: 元/人；茶饮 12~25，快餐 20~40
+  material_cost_ratio:
+    category: monthly
+    group: 月度经营
+    range: {low: 0.30, base: 0.35, high: 0.42}
+    source: *src_benchmark
+    note: 占营收比例；超过 0.50 需核实定价与损耗
+  monthly_utilities:
+    category: monthly
+    group: 月度经营
+    range: {low: 1000, base: 2500, high: 6000}
+    source: *src_benchmark
+    note: 元/月
+  monthly_other_cost:
+    category: monthly
+    group: 月度经营
+    range: {low: 1000, base: 3000, high: 8000}
+    source: *src_benchmark
+    note: 元/月；耗材、办公、杂费等
+  tax_rate:
+    category: monthly
+    group: 月度经营
+    range: {low: 0.0, base: 0.01, high: 0.06}
+    source: *src_benchmark
+    note: 占营收比例；小规模纳税人及附加税常见 0~6%，按当地税务口径核实
+  platform_commission_rate:
+    category: monthly
+    group: 月度经营
+    range: {low: 0.0, base: 0.05, high: 0.20}
+    source: *src_benchmark
+    note: 占营收比例；外卖平台按实际费率与占比折算
+  franchise_royalty_rate:
+    category: monthly
+    group: 月度经营
+    range: {low: 0.0, base: 0.03, high: 0.06}
+    source: *src_benchmark
+    note: 占营收比例；部分品牌按营业额抽成
+  monthly_marketing:
+    category: monthly
+    group: 月度经营
+    range: {low: 0, base: 3000, high: 15000}
+    source: *src_benchmark
+    note: 元/月；平台推广、团购与活动补贴
+  monthly_maintenance:
+    category: monthly
+    group: 月度经营
+    range: {low: 0, base: 500, high: 2000}
+    source: *src_benchmark
+    note: 元/月；设备维保与损耗件更换
+  monthly_packaging:
+    category: monthly
+    group: 月度经营
+    range: {low: 0, base: 800, high: 3000}
+    source: *src_benchmark
+    note: 元/月；外卖占比高时取高值
+  monthly_insurance:
+    category: monthly
+    group: 月度经营
+    range: {low: 0, base: 200, high: 1000}
+    source: *src_benchmark
+    note: 元/月；公众责任险、财产险分摊
+  monthly_manager_cost:
+    category: monthly
+    group: 月度经营
+    range: {low: 0, base: 5000, high: 15000}
+    source: *src_benchmark
+    note: 元/月；托管经营时按品牌方托管费率核实
+
+  # ---------------- 经营节奏 ----------------
+  operating_days_per_month:
+    category: rhythm
+    group: 经营节奏
+    range: {low: 26, base: 30, high: 31}
+    source: *src_benchmark
+    note: 天/月；商场店与街边店休店日不同
+  ramp_months:
+    category: rhythm
+    group: 经营节奏
+    range: {low: 0, base: 3, high: 6}
+    source: *src_benchmark
+    note: 0 表示不启用爬坡（默认 0，保持旧口径）
+  ramp_start_ratio:
+    category: rhythm
+    group: 经营节奏
+    range: {low: 0.5, base: 0.6, high: 0.8}
+    source: *src_benchmark
+    note: 首月营收相对稳态的比例；未给 ramp_curve 时按线性爬坡到 1.0
+  ramp_curve:
+    category: rhythm
+    group: 经营节奏
+    range: {low: 0.5, base: 0.6, high: 1.0}
+    source: *src_benchmark
+    note: 每个元素为当月营收系数（0~1]；提供时以序列为准
+  depreciation_months:
+    category: rhythm
+    group: 经营节奏
+    range: {low: 0, base: 36, high: 60}
+    source: *src_benchmark
+    note: 0 表示不计折旧摊销（默认 0，保持旧口径）
+  depreciable_asset_keys:
+    category: rhythm
+    group: 经营节奏
+    range: {}
+    source: *src_benchmark
+    note: 默认取装修工程 + 设备购置 + 软件系统
+
+  # ---------------- 情景参数 ----------------
+  optimistic_traffic_multiplier:
+    category: scenario
+    group: 情景参数
+    range: {low: 1.0, base: 1.2, high: 1.3}
+    source: *src_benchmark
+    note: 旧 API 基线为 1.2
+  optimistic_material_delta:
+    category: scenario
+    group: 情景参数
+    range: {low: -0.03, base: -0.02, high: 0.0}
+    source: *src_benchmark
+    note: 相对基准食材率的绝对变动；旧 API 基线为 -0.02
+  pessimistic_traffic_multiplier:
+    category: scenario
+    group: 情景参数
+    range: {low: 0.7, base: 0.8, high: 1.0}
+    source: *src_benchmark
+    note: 旧 API 基线为 0.8
+  pessimistic_material_delta:
+    category: scenario
+    group: 情景参数
+    range: {low: 0.0, base: 0.02, high: 0.03}
+    source: *src_benchmark
+    note: 相对基准食材率的绝对变动；旧 API 基线为 +0.02

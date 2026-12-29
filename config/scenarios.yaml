@@ -1,0 +1,397 @@
+# 场景模板配置（T3 所有；由 ria/scenarios/templates.py 读取）
+#
+# 口径说明：
+# - 这里的全部金额/区间都是「可编辑的默认参考值」，kind=assumption 表示模型假设，
+#   不是官方统计或真实报价；使用前必须向商场招商、房东、品牌方与当地招聘渠道核实。
+# - 每个带数值的字段都通过 source 引用 source_refs 中的来源；不得出现无来源的硬编码金额。
+# - 区间字段统一为 {low, base, high, unit, label, source, note}；build_plan_draft 取 base 作为默认值。
+# - store_type 目前提供 mall（商场店）与 community（社区店）两套；street 未提供模板，会被明确拒绝。
+
+version: 1
+updated_at: "2026-12-29"
+
+source_refs:
+  assumption_mall:
+    kind: assumption
+    label: "模型假设：商场店参考区间（示例，可编辑）"
+    note: "离线示例基准，非官方统计；请以商场招商条件、租赁合同与品牌方报价核实"
+  assumption_community:
+    kind: assumption
+    label: "模型假设：社区店参考区间（示例，可编辑）"
+    note: "离线示例基准，非官方统计；请以实际房东报价、当地招聘薪资与品牌方报价核实"
+  assumption_common:
+    kind: assumption
+    label: "模型假设：通用经营参数（示例，可编辑）"
+    note: "营业天数、押金月数等为常见假设，可按实际合同与经营安排调整"
+  template_site_placeholder:
+    kind: assumption
+    label: "模型假设：场景模板占位点位（未调用位置服务）"
+    note: "仅表示店型、统计范围与围栏建议；真实候选点位需由位置层解析"
+
+templates:
+  mall:
+    store_type: mall
+    label: "商场店"
+    description: "商圈 AOI 内的商场/购物中心店：高客流、高租金、强竞争，周末与傍晚为高峰。"
+    editable: true
+    tags: ["商场", "商圈AOI", "高客流", "强竞争", "周末/傍晚高峰"]
+
+    location_scope:
+      type: aoi
+      label: "商圈 AOI（aoiId）"
+      radius_m: null
+      note: "以商圈 AOI 为统计范围；没有 aoiId 时可用中心点 + 1km 半径作为兜底"
+      source: assumption_mall
+
+    business_hours:
+      open: "10:00"
+      close: "22:00"
+      peak_periods: ["11:00-13:00", "17:00-20:00"]
+      note: "遵循商场统一营业时段；午市与傍晚/晚市为客流高峰，可按商场规定调整"
+      source: assumption_mall
+
+    traffic_pattern:
+      label: "周末/节假日 + 傍晚高峰"
+      weekend_peak: true
+      note: "月均天级客流通常周末/节假日高于工作日；小时级高峰集中在午市与 17–20 点"
+      source: assumption_mall
+
+    competition:
+      level: "较强（高密度）"
+      typical_count:
+        low: 30
+        base: 45
+        high: 60
+        unit: "个/1km"
+        label: "同类点位数量（1km 内）"
+        source: assumption_mall
+        note: "核心商圈同类餐饮/茶饮点位密集；点位数量可能含商场分区，不等于独立门店数"
+      typical_density_per_km2:
+        low: 10.0
+        base: 14.0
+        high: 20.0
+        unit: "个/km²"
+        label: "同类点位密度"
+        source: assumption_mall
+        note: "示例参考密度；实际以点位数量工具按分类码查询为准"
+      note: "商场店竞争强度较高，模型中竞争修正会温和下调客流；点位数量可能包含同一商场分区，不代表独立门店数"
+      source: assumption_mall
+
+    delivery:
+      label: "外卖占比假设"
+      delivery_share:
+        low: 0.15
+        base: 0.25
+        high: 0.35
+        unit: "占订单比例"
+        label: "外卖订单占比"
+        source: assumption_mall
+        note: "商场店以到店客流为主、外卖为辅；可按品牌实际线上占比调整"
+      note: "外卖占比仅作为经营假设展示；平台佣金/包装耗材等成本项由成本参数单独填写"
+      source: assumption_mall
+
+    customer_profile:
+      label: "商圈到访客群为主"
+      note: "以商圈/商场到访客群为主，叠加周边办公与居住客群；消费水平通常高于社区店"
+      source: assumption_mall
+
+    # ---- 面积与成本参考区间（全部为模型假设，可编辑）----
+    area_sqm:
+      low: 40
+      base: 60
+      high: 80
+      unit: "㎡"
+      label: "面积"
+      source: assumption_mall
+      note: "商场店典型面积 40–80㎡；实际以可租铺位面积为准"
+    monthly_rent:
+      low: 8000
+      base: 12000
+      high: 20000
+      unit: "元/月"
+      label: "月租金"
+      source: assumption_mall
+      note: "商场店租金参考区间（含物业/推广费口径需与合同核实）；不同城市与商场差异很大"
+    average_salary:
+      low: 4500
+      base: 5500
+      high: 7000
+      unit: "元/月·人"
+      label: "人均月薪"
+      source: assumption_mall
+      note: "商场店店员人均月薪参考（含社保/绩效口径需核实）"
+    employees:
+      low: 4
+      base: 5
+      high: 6
+      unit: "人"
+      label: "员工数"
+      source: assumption_mall
+      note: "按早晚班与高峰排班估算，可按营业时段调整"
+    deposit_months:
+      low: 2
+      base: 3
+      high: 4
+      unit: "月"
+      label: "押金月数"
+      source: assumption_common
+      note: "商场铺位常见 2–4 个月租金押金，以租赁合同为准"
+    decoration_cost_per_sqm:
+      low: 1200
+      base: 1600
+      high: 2200
+      unit: "元/㎡"
+      label: "装修单价"
+      source: assumption_mall
+      note: "商场店装修/门头/水电改造参考单价，以装修报价为准"
+    franchise_fee:
+      low: 50000
+      base: 80000
+      high: 120000
+      unit: "元"
+      label: "加盟费"
+      source: assumption_mall
+      note: "示例加盟费区间；不同品牌差异极大，请以品牌方加盟政策为准"
+    equipment_cost:
+      low: 60000
+      base: 100000
+      high: 140000
+      unit: "元"
+      label: "设备购置"
+      source: assumption_mall
+      note: "奶茶/餐饮设备与吧台参考投入，以设备清单报价为准"
+    initial_material_cost:
+      low: 10000
+      base: 15000
+      high: 25000
+      unit: "元"
+      label: "首批物料"
+      source: assumption_mall
+      note: "开业首批原料/包材参考投入"
+    other_initial_cost:
+      low: 15000
+      base: 20000
+      high: 30000
+      unit: "元"
+      label: "其他一次性"
+      source: assumption_mall
+      note: "办证、开业营销、软件系统等一次性支出参考"
+    monthly_utilities:
+      low: 1800
+      base: 2600
+      high: 4000
+      unit: "元/月"
+      label: "水电燃气"
+      source: assumption_mall
+      note: "商场店水电燃气（含物业公摊）参考区间"
+    monthly_other_cost:
+      low: 2000
+      base: 3000
+      high: 5000
+      unit: "元/月"
+      label: "其他月度费用"
+      source: assumption_mall
+      note: "维修、耗材、营销等其他月度支出参考"
+    material_cost_ratio:
+      low: 0.33
+      base: 0.35
+      high: 0.38
+      unit: "占营收比例"
+      label: "食材成本率"
+      source: assumption_mall
+      note: "茶饮/餐饮食材成本率参考区间，按品牌与产品结构调整"
+    operating_days_per_month:
+      low: 28
+      base: 30
+      high: 31
+      unit: "天/月"
+      label: "营业天数"
+      source: assumption_common
+      note: "商场店通常按月营业 28–31 天，默认 30 天"
+
+  community:
+    store_type: community
+    label: "社区店"
+    description: "500m–1km 圆形围栏内的社区店：居住客群为主、租金较低、步行可达与外卖占比高。"
+    editable: true
+    tags: ["社区", "圆形围栏", "居住客群", "步行可达", "外卖"]
+
+    location_scope:
+      type: circle
+      label: "500m–1km 圆形围栏（CIRCLE）"
+      radius_m:
+        low: 500
+        base: 800
+        high: 1000
+        unit: "m"
+        label: "围栏半径"
+        source: assumption_community
+        note: "以候选点位为圆心 500m–1km 圆形围栏；也可用多边形 WKT 替代"
+      note: "社区店以点位为中心 500m–1km 圆形围栏为统计范围（覆盖步行与外卖腹地）"
+      source: assumption_community
+
+    business_hours:
+      open: "07:00"
+      close: "22:00"
+      peak_periods: ["07:00-09:00", "11:00-13:00", "17:00-20:00"]
+      note: "社区店可覆盖早高峰（早餐/通勤）与午晚市；可按品类实际调整营业时段"
+      source: assumption_community
+
+    traffic_pattern:
+      label: "居住客群为主、日常稳定复购"
+      weekend_peak: false
+      note: "以居住客群日常消费为主，工作日与周末差异相对平缓，晚间与周末略高"
+      source: assumption_community
+
+    competition:
+      level: "中等偏弱"
+      typical_count:
+        low: 5
+        base: 9
+        high: 15
+        unit: "个/800m"
+        label: "同类点位数量（800m 内）"
+        source: assumption_community
+        note: "社区围栏内同类点位通常少于核心商圈，但需关注外卖竞品"
+      typical_density_per_km2:
+        low: 2.5
+        base: 4.5
+        high: 7.0
+        unit: "个/km²"
+        label: "同类点位密度"
+        source: assumption_community
+        note: "示例参考密度；实际以点位数量工具按分类码查询为准"
+      note: "社区店同类竞争通常中等偏弱；同品牌/同品类外卖竞品仍需单独核实"
+      source: assumption_community
+
+    delivery:
+      label: "外卖与步行可达假设"
+      delivery_share:
+        low: 0.30
+        base: 0.40
+        high: 0.50
+        unit: "占订单比例"
+        label: "外卖订单占比"
+        source: assumption_community
+        note: "社区店步行可达 + 外卖占比更高，需关注平台佣金/配送成本"
+      note: "外卖占比仅作为经营假设展示；平台佣金/包装耗材等成本项由成本参数单独填写"
+      source: assumption_community
+
+    customer_profile:
+      label: "居住客群为主"
+      note: "以围栏内居住客群为主，复购频次高、价格敏感度相对更高；消费水平画像通常低于核心商圈"
+      source: assumption_community
+
+    # ---- 面积与成本参考区间（全部为模型假设，可编辑）----
+    area_sqm:
+      low: 30
+      base: 45
+      high: 60
+      unit: "㎡"
+      label: "面积"
+      source: assumption_community
+      note: "社区店典型面积 30–60㎡；实际以可租铺位面积为准"
+    monthly_rent:
+      low: 3000
+      base: 5500
+      high: 9000
+      unit: "元/月"
+      label: "月租金"
+      source: assumption_community
+      note: "社区店租金参考区间；不同城市与街铺位置差异很大，以房东报价为准"
+    average_salary:
+      low: 3800
+      base: 4500
+      high: 5500
+      unit: "元/月·人"
+      label: "人均月薪"
+      source: assumption_community
+      note: "社区店店员人均月薪参考（含社保/绩效口径需核实）"
+    employees:
+      low: 2
+      base: 3
+      high: 4
+      unit: "人"
+      label: "员工数"
+      source: assumption_community
+      note: "按社区店排班估算，可按营业时段与外卖占比调整"
+    deposit_months:
+      low: 2
+      base: 3
+      high: 4
+      unit: "月"
+      label: "押金月数"
+      source: assumption_common
+      note: "社区街铺常见 2–4 个月租金押金，以租赁合同为准"
+    decoration_cost_per_sqm:
+      low: 800
+      base: 1200
+      high: 1700
+      unit: "元/㎡"
+      label: "装修单价"
+      source: assumption_community
+      note: "社区店装修/门头/水电改造参考单价，以装修报价为准"
+    franchise_fee:
+      low: 40000
+      base: 70000
+      high: 100000
+      unit: "元"
+      label: "加盟费"
+      source: assumption_community
+      note: "示例加盟费区间；不同品牌差异极大，请以品牌方加盟政策为准"
+    equipment_cost:
+      low: 40000
+      base: 60000
+      high: 90000
+      unit: "元"
+      label: "设备购置"
+      source: assumption_community
+      note: "社区店设备与吧台参考投入，以设备清单报价为准"
+    initial_material_cost:
+      low: 5000
+      base: 8000
+      high: 15000
+      unit: "元"
+      label: "首批物料"
+      source: assumption_community
+      note: "开业首批原料/包材参考投入"
+    other_initial_cost:
+      low: 8000
+      base: 12000
+      high: 18000
+      unit: "元"
+      label: "其他一次性"
+      source: assumption_community
+      note: "办证、开业营销、软件系统等一次性支出参考"
+    monthly_utilities:
+      low: 1000
+      base: 1800
+      high: 2800
+      unit: "元/月"
+      label: "水电燃气"
+      source: assumption_community
+      note: "社区店水电燃气参考区间"
+    monthly_other_cost:
+      low: 1200
+      base: 2200
+      high: 3500
+      unit: "元/月"
+      label: "其他月度费用"
+      source: assumption_community
+      note: "维修、耗材、营销等其他月度支出参考"
+    material_cost_ratio:
+      low: 0.31
+      base: 0.33
+      high: 0.36
+      unit: "占营收比例"
+      label: "食材成本率"
+      source: assumption_community
+      note: "茶饮/餐饮食材成本率参考区间，按品牌与产品结构调整"
+    operating_days_per_month:
+      low: 28
+      base: 30
+      high: 31
+      unit: "天/月"
+      label: "营业天数"
+      source: assumption_common
+      note: "社区店通常按月营业 28–31 天，默认 30 天"

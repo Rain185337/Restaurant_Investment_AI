@@ -1,0 +1,2152 @@
+{
+  "meta": {
+    "generated_by": "ria.location.registry.build_registry",
+    "source": "云睿 MCP tools/list（2026-12-29 只读探测）+ 《云睿 MCP 核心能力介绍》HTML 参数口径",
+    "probe": {
+      "probed_at": "2026-12-29",
+      "endpoint_auth": "Authorization: Bearer <AMAP_MCP_TOKEN>（token 只存在本地 .env，不入库）",
+      "transport": "MCP Streamable HTTP（JSON-RPC 2.0 over POST；无状态，服务端不下发 Mcp-Session-Id）",
+      "protocol_version": "2025-03-26",
+      "server_info": {
+        "name": "cloudmap-gateway-mcp",
+        "version": "0.1.0-mvp"
+      },
+      "requests_used": 5,
+      "request_breakdown": [
+        "initialize（协议/服务端信息，不计积分）",
+        "tools/list（24 个工具，不计积分）",
+        "tools/call amap_v3_place_text（候选点解析冒烟，响应无 chargeCnt）",
+        "tools/call amap_gapi_poi_query_category_brand_cnt（chargeCnt=0.5）",
+        "tools/call amap_gapi_month_wkt_pmnt_insight（chargeCnt=2.5）"
+      ],
+      "credits_used_observed": 3.0,
+      "credits_quota_total": 3000,
+      "notes": [
+        "真实调用严格限制在 ≤5 次请求内，全部只读；不使用任何写操作",
+        "tools/list 共 24 个工具 = 17 项能力 + 7 个网关附带工具（POI 搜索/详情、行政区、地址坐标互转、路线规划、天气、IP 定位）",
+        "网关未提供 aoiId 反查工具，因此商圈类能力在本项目里统一用自定义围栏（circle / wkt）形态调用",
+        "重复探测请显式设置 RIA_REAL_MCP=1 并自行控制次数（见 ria/location/mcp_probe.py）"
+      ]
+    },
+    "mvp_capabilities": [
+      "resident_aoi_month",
+      "resident_wkt_month",
+      "flow_aoi_daily",
+      "flow_aoi_hourly",
+      "flow_wkt_daily",
+      "flow_wkt_hourly",
+      "poi_count_region",
+      "poi_detail_region",
+      "reach_walk"
+    ],
+    "tool_count": 24
+  },
+  "capabilities": [
+    {
+      "id": "resident_aoi_month",
+      "index": 2,
+      "name": "常驻分析－商圈－月级",
+      "group": "常驻分析",
+      "scope": "aoi",
+      "granularity": "month",
+      "mvp": true,
+      "tool": "amap_gapi_month_aoi_pmnt_insight",
+      "params": [
+        "ds",
+        "aoiId",
+        "statsType",
+        "profile"
+      ],
+      "constraints": [
+        "ds: YYYYMM 字符串，最多可查最近 12 个月（以服务校验为准）",
+        "aoiId: 单个商圈标识（本项目工具链无法从地名反查 aoiId，通常改用围栏形态）",
+        "statsType: home / work / permanent / active，必填",
+        "profile: 必填，英文逗号分隔，可选 78 个洞察标签，不得自动填充默认值"
+      ]
+    },
+    {
+      "id": "resident_wkt_month",
+      "index": 7,
+      "name": "常驻分析－自定义围栏－月级",
+      "group": "常驻分析",
+      "scope": "fence",
+      "granularity": "month",
+      "mvp": true,
+      "tool": "amap_gapi_month_wkt_pmnt_insight",
+      "params": [
+        "ds",
+        "type",
+        "xy",
+        "radius",
+        "wkt",
+        "statsType",
+        "profile",
+        "poiDetail",
+        "tgi"
+      ],
+      "constraints": [
+        "ds: YYYYMM 字符串",
+        "type: circle / wkt",
+        "circle: xy=经度,纬度 字符串 + radius=0.1–5 公里（字符串）",
+        "wkt: 首尾闭合坐标串，面积 0.005–80 平方公里",
+        "profile: 必填，最多 20 项（围栏口径）",
+        "poiDetail: 'true'/'false'（默认 false，上限 200 条相关 POI）",
+        "tgi: 'true'/'false'（默认 false，1 为城市基准、不是百分比、不含 uv）",
+        "statsType: home / work / permanent / active"
+      ]
+    },
+    {
+      "id": "flow_aoi_daily",
+      "index": 4,
+      "name": "客流分析－商圈－月均天级",
+      "group": "客流分析",
+      "scope": "aoi",
+      "granularity": "daily",
+      "mvp": true,
+      "tool": "amap_gapi_month_aoi_flow_insight",
+      "params": [
+        "ds",
+        "aoiId",
+        "dayType",
+        "profile"
+      ],
+      "constraints": [
+        "dayType: allday / weekday / weekend / holiday（必填，一次一种日型）",
+        "profile: 必填，78 个标签",
+        "月均天级 = 所选日型汇总后除以对应天数，非实时"
+      ]
+    },
+    {
+      "id": "flow_aoi_hourly",
+      "index": 6,
+      "name": "客流分析－商圈－月均小时级",
+      "group": "客流分析",
+      "scope": "aoi",
+      "granularity": "hourly",
+      "mvp": true,
+      "tool": "amap_gapi_month_hour_aoi_flow_insight",
+      "params": [
+        "ds",
+        "aoiId",
+        "dayType",
+        "hours",
+        "profile"
+      ],
+      "constraints": [
+        "hours: 0–23，英文逗号分隔，最多 24 个（一次可查多小时）",
+        "profile: 必填，本能力仅 10 个标签",
+        "dayType: allday / weekday / weekend / holiday"
+      ]
+    },
+    {
+      "id": "flow_wkt_daily",
+      "index": 8,
+      "name": "客流分析－自定义围栏－月均天级",
+      "group": "客流分析",
+      "scope": "fence",
+      "granularity": "daily",
+      "mvp": true,
+      "tool": "amap_gapi_month_wkt_flow_insight",
+      "params": [
+        "ds",
+        "type",
+        "xy",
+        "radius",
+        "wkt",
+        "dayType",
+        "profile",
+        "poiDetail",
+        "tgi"
+      ],
+      "constraints": [
+        "围栏口径同常驻分析－自定义围栏（0.1–5 公里 / 0.005–80 平方公里）",
+        "dayType: allday / weekday / weekend / holiday",
+        "profile: 最多 20 项",
+        "网格内去重、网格间不去重，不解读为精确人数"
+      ]
+    },
+    {
+      "id": "flow_wkt_hourly",
+      "index": 9,
+      "name": "客流分析－自定义围栏－月均小时级",
+      "group": "客流分析",
+      "scope": "fence",
+      "granularity": "hourly",
+      "mvp": true,
+      "tool": "amap_gapi_month_hour_wkt_flow_insight",
+      "params": [
+        "ds",
+        "type",
+        "xy",
+        "radius",
+        "wkt",
+        "dayType",
+        "hours",
+        "profile"
+      ],
+      "constraints": [
+        "hours: 0–23，英文逗号分隔（参数名为 hours，不是 hour）",
+        "profile: 本期仅支持 uv",
+        "围栏口径同常驻分析－自定义围栏"
+      ]
+    },
+    {
+      "id": "poi_count_region",
+      "index": 14,
+      "name": "点位数量－区域－月级",
+      "group": "点位",
+      "scope": "circle/aoi/wkt/adcode",
+      "granularity": "month",
+      "mvp": true,
+      "tool": "amap_gapi_poi_query_category_brand_cnt",
+      "params": [
+        "ds",
+        "type",
+        "typeInfo",
+        "brandOrCategory",
+        "code"
+      ],
+      "constraints": [
+        "circle: typeInfo=经度,纬度,半径（半径 0.1–3 公里）",
+        "wkt: typeInfo=首尾闭合坐标串（面积 0.005–30 平方公里）",
+        "aoi: typeInfo=aoiId；adcode: 城市或区县编码（category 模式不支持 adcode）",
+        "code: 最多 10 个，英文逗号分隔；分类为 2–6 位数字，品牌为大写字母或数字",
+        "返回 data.count 数组（每项 code + total）；count 是点位记录数，可能包含商场分区"
+      ]
+    },
+    {
+      "id": "poi_detail_region",
+      "index": 15,
+      "name": "点位明细－区域－月级",
+      "group": "点位",
+      "scope": "circle/aoi/wkt/adcode",
+      "granularity": "month",
+      "mvp": true,
+      "tool": "amap_gapi_poi_query_category_brand_info",
+      "params": [
+        "ds",
+        "type",
+        "typeInfo",
+        "brandOrCategory",
+        "code",
+        "fields"
+      ],
+      "constraints": [
+        "区域与 code 口径同「点位数量」",
+        "fields: 必填，可选 poi_id/poi_name/poi_addr/adcode/category_ids_6/category_ids_2/category_ids_4/category_names/brand_codes/brand_names/lng_lat",
+        "返回 data.info（按代码分组的点位数组）；poiDetail 类明细上限 200 条"
+      ]
+    },
+    {
+      "id": "reach_walk",
+      "index": 16,
+      "name": "步行可达圈",
+      "group": "可达圈",
+      "scope": "center",
+      "granularity": "none",
+      "mvp": true,
+      "tool": "amap_gapi_site_reachable_walk",
+      "params": [
+        "xy",
+        "typeInfo"
+      ],
+      "constraints": [
+        "xy: 中心点「经度,纬度」字符串",
+        "typeInfo: 步行时长 1–30 分钟（integer）",
+        "首次查询可能返回 notice「准备中」，约 1 秒后重试；不按月份统计",
+        "返回 data.indexData.query.area（平方公里）与 wkt"
+      ]
+    },
+    {
+      "id": "resident_adcode_month",
+      "index": 1,
+      "name": "常驻分析－行政区－月级",
+      "group": "常驻分析",
+      "scope": "adcode",
+      "granularity": "month",
+      "mvp": false,
+      "tool": "amap_gapi_month_adcode_pmnt_insight",
+      "params": [
+        "ds",
+        "adcode",
+        "statsType",
+        "profile"
+      ],
+      "constraints": [
+        "adcode 为省/市/区县编码",
+        "profile 必填"
+      ]
+    },
+    {
+      "id": "flow_adcode_daily",
+      "index": 3,
+      "name": "客流分析－行政区－月均天级",
+      "group": "客流分析",
+      "scope": "adcode",
+      "granularity": "daily",
+      "mvp": false,
+      "tool": "amap_gapi_month_adcode_flow_insight",
+      "params": [
+        "ds",
+        "adcode",
+        "dayType",
+        "profile"
+      ],
+      "constraints": [
+        "dayType: allday / weekday / weekend / holiday"
+      ]
+    },
+    {
+      "id": "flow_adcode_hourly",
+      "index": 5,
+      "name": "客流分析－行政区－月均小时级",
+      "group": "客流分析",
+      "scope": "adcode",
+      "granularity": "hourly",
+      "mvp": false,
+      "tool": "amap_gapi_month_hour_adcode_flow_insight",
+      "params": [
+        "ds",
+        "adcode",
+        "dayType",
+        "hours",
+        "profile"
+      ],
+      "constraints": [
+        "hours: 0–23，最多 24 个"
+      ]
+    },
+    {
+      "id": "car_flow_wkt",
+      "index": 10,
+      "name": "车流分析－自定义围栏－月均天级",
+      "group": "车流分析",
+      "scope": "fence",
+      "granularity": "daily",
+      "mvp": false,
+      "tool": "amap_gapi_month_car_flow_uv",
+      "params": [
+        "ds",
+        "type",
+        "xy",
+        "radius",
+        "wkt",
+        "locType"
+      ],
+      "constraints": [
+        "日期类型参数名为 locType",
+        "结果为 data.query 数值，无数据可能为 null，不转换为 0"
+      ]
+    },
+    {
+      "id": "heat_resident_grid",
+      "index": 11,
+      "name": "常驻热力－网格－月级",
+      "group": "热力分析",
+      "scope": "circle/aoi/wkt/adcode",
+      "granularity": "month",
+      "mvp": false,
+      "tool": "amap_gapi_month_pmnt_heat",
+      "params": [
+        "ds",
+        "type",
+        "typeInfo",
+        "labType",
+        "scale"
+      ],
+      "constraints": [
+        "scale: 100/500/1000 米（adcode 仅 1000）",
+        "labType: work/home/permanent/active",
+        "ds 为整数 yyyyMM"
+      ]
+    },
+    {
+      "id": "heat_flow_grid_daily",
+      "index": 12,
+      "name": "客流热力－网格－月均天级",
+      "group": "热力分析",
+      "scope": "circle/aoi/wkt/adcode",
+      "granularity": "daily",
+      "mvp": false,
+      "tool": "amap_gapi_month_flow_heat",
+      "params": [
+        "ds",
+        "type",
+        "typeInfo",
+        "locType",
+        "scale"
+      ],
+      "constraints": [
+        "scale: 100/500/1000 米（adcode 仅 1000）",
+        "ds 为整数 yyyyMM"
+      ]
+    },
+    {
+      "id": "heat_flow_grid_hourly",
+      "index": 13,
+      "name": "客流热力－网格－月均小时级",
+      "group": "热力分析",
+      "scope": "circle/aoi/wkt/adcode",
+      "granularity": "hourly",
+      "mvp": false,
+      "tool": "amap_gapi_month_hour_flow_heat",
+      "params": [
+        "ds",
+        "type",
+        "typeInfo",
+        "locType",
+        "scale",
+        "hours",
+        "cnt"
+      ],
+      "constraints": [
+        "hours 必填",
+        "cnt 仅行政区生效（默认 20000，不是最大值）"
+      ]
+    },
+    {
+      "id": "reach_drive_ride",
+      "index": 17,
+      "name": "驾车/骑行可达圈",
+      "group": "可达圈",
+      "scope": "center",
+      "granularity": "none",
+      "mvp": false,
+      "tool": "amap_gapi_site_reachable_drive_ride",
+      "params": [
+        "x",
+        "y",
+        "mode",
+        "type",
+        "radius",
+        "timeType",
+        "interval",
+        "speed"
+      ],
+      "constraints": [
+        "mode: 1 驾车 / 2 自行车 / 3 电动车",
+        "type: 0 等时起点 / 1 等距起点 / 2 等时终点 / 3 等距终点",
+        "驾车上限 120 分钟 / 100 公里；骑行可设 speed（默认自行车 12、电动车 15 km/h）",
+        "返回 data.area 与 data.wkt（不沿用步行接口的 indexData 层级）"
+      ]
+    },
+    {
+      "id": "place_text_search",
+      "index": null,
+      "name": "POI 关键字搜索（候选点解析）",
+      "group": "输入解析",
+      "scope": "keyword",
+      "granularity": "none",
+      "mvp": false,
+      "tool": "amap_v3_place_text",
+      "params": [
+        "keywords",
+        "city",
+        "citylimit"
+      ],
+      "constraints": [
+        "keywords 必填，单个关键字",
+        "返回标准高德 v3 pois 数组（含 id/name/address/location/typecode/cityname/adname）",
+        "**不返回 aoiId**：本项目无法用工具链反查商圈 aoiId，商圈类能力统一走围栏形态"
+      ]
+    },
+    {
+      "id": "geocode_convert",
+      "index": null,
+      "name": "地址坐标互转",
+      "group": "输入解析",
+      "scope": "address/coord",
+      "granularity": "none",
+      "mvp": false,
+      "tool": "amap_aggregator_geocode_convert",
+      "params": [
+        "convert_direction",
+        "address",
+        "city",
+        "location",
+        "radius"
+      ],
+      "constraints": [
+        "convert_direction: address_to_coord / coord_to_address",
+        "address ≤100 字符"
+      ]
+    },
+    {
+      "id": "district_query",
+      "index": null,
+      "name": "行政区查询",
+      "group": "输入解析",
+      "scope": "adcode",
+      "granularity": "none",
+      "mvp": false,
+      "tool": "amap_v3_config_district",
+      "params": [
+        "keywords",
+        "filter",
+        "subdistrict"
+      ],
+      "constraints": [
+        "keywords 必填（行政区名称 / citycode / adcode）"
+      ]
+    },
+    {
+      "id": "place_detail",
+      "index": null,
+      "name": "POI 详情查询",
+      "group": "输入解析",
+      "scope": "poi_id",
+      "granularity": "none",
+      "mvp": false,
+      "tool": "amap_v3_place_detail",
+      "params": [
+        "id"
+      ],
+      "constraints": [
+        "按 POI ID 查询详情"
+      ]
+    },
+    {
+      "id": "route_plan",
+      "index": null,
+      "name": "路线规划",
+      "group": "其他（未接入）",
+      "scope": "origin/destination",
+      "granularity": "none",
+      "mvp": false,
+      "tool": "amap_aggregator_route_plan",
+      "params": [
+        "travel_mode",
+        "origin",
+        "destination"
+      ],
+      "constraints": [
+        "超出选址 MVP 范围，保留扩展位"
+      ]
+    },
+    {
+      "id": "local_weather",
+      "index": null,
+      "name": "本地天气查询",
+      "group": "其他（未接入）",
+      "scope": "city",
+      "granularity": "none",
+      "mvp": false,
+      "tool": "amap_aggregator_local_weather_query",
+      "params": [
+        "city",
+        "query_type"
+      ],
+      "constraints": [
+        "超出选址 MVP 范围，保留扩展位"
+      ]
+    },
+    {
+      "id": "ip_city_location",
+      "index": null,
+      "name": "IP 城市定位",
+      "group": "其他（未接入）",
+      "scope": "ip",
+      "granularity": "none",
+      "mvp": false,
+      "tool": "amap_aggregator_ip_city_location",
+      "params": [
+        "ip"
+      ],
+      "constraints": [
+        "超出选址 MVP 范围，保留扩展位"
+      ]
+    }
+  ],
+  "tools": {
+    "amap_v3_place_text": {
+      "name": "amap_v3_place_text",
+      "title": "POI关键字搜索",
+      "description": "POI关键字搜索 ### 根据用户输入的关键字进行 POI 搜索，并返回相关的信息，包含 poiId、名称、地址、经纬度、类型、商圈、评分等。支持按城市过滤和限制城市范围内搜索。同请求参数翻页查询最多支持获取200条数据。",
+      "capability_id": "place_text_search",
+      "capability_name": "POI 关键字搜索（候选点解析）",
+      "mvp": false,
+      "required": [
+        "keywords"
+      ],
+      "properties": {
+        "city": {
+          "type": "string",
+          "description": "查询城市，可选值：城市中文、中文全拼、citycode、adcode。如：北京/beijing/010/110000。建议使用adcode精确到区县。"
+        },
+        "keywords": {
+          "type": "string",
+          "description": "查询关键字，只支持一个关键字"
+        },
+        "citylimit": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否强制限制城市搜索，默认为false"
+        }
+      }
+    },
+    "amap_gapi_month_wkt_flow_insight": {
+      "name": "amap_gapi_month_wkt_flow_insight",
+      "title": "客流分析-自定义围栏-月均天级",
+      "description": "客流分析-自定义围栏-月均天级 ### 按指定月份、日期类型与圆形或闭合多边形围栏，查询月均天级客流指数及所选人群洞察。网格内去重、网格之间不去重。profile必须提供，多个标签用英文逗号分隔；poiDetail/tgi为文档可选能力，线上明细列为可选且给出对应返回示例；实际支持、权限和计费未实测。结果用于研究参考，不解读为精确人数。",
+      "capability_id": "flow_wkt_daily",
+      "capability_name": "客流分析－自定义围栏－月均天级",
+      "mvp": true,
+      "required": [
+        "dayType",
+        "ds",
+        "profile",
+        "type"
+      ],
+      "properties": {
+        "ds": {
+          "type": "string",
+          "pattern": "^[0-9]{4}(0[1-9]|1[0-2])$",
+          "description": "查询月份，yyyyMM格式。附件说明最早可查月份为202511、预计每月10日左右更新上月数据；线上ID14仅给示例，未确认实际覆盖范围与更新日，最早及最晚可查月份均以服务校验为准。"
+        },
+        "xy": {
+          "type": "string",
+          "description": "type=circle时必填，高德中心点经度,纬度字符串，如116.404798,39.905413。"
+        },
+        "tgi": {
+          "type": "string",
+          "enum": [
+            "true",
+            "false"
+          ],
+          "enum_size": 2,
+          "default": "false",
+          "description": "是否返回人群洞察TGI；区域洞察占比除以所在城市洞察占比，按原始比值解释。线上明细列为可选且给出对应返回示例；实际支持、权限和计费未实测。"
+        },
+        "wkt": {
+          "type": "string",
+          "description": "type=wkt时必填。高德坐标串x1 y1,x2 y2,...,x1 y1，首尾闭合，经纬度间空格、点间英文逗号，面积0.005—80平方千米。"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "wkt",
+            "circle"
+          ],
+          "enum_size": 2,
+          "description": "围栏类型，wkt闭合多边形或circle圆形，单选。"
+        },
+        "radius": {
+          "type": "string",
+          "description": "type=circle时必填，圆半径，单位km，范围0.1—5；以字符串传入，如0.5。"
+        },
+        "dayType": {
+          "type": "string",
+          "enum": [
+            "allday",
+            "weekday",
+            "weekend",
+            "holiday"
+          ],
+          "enum_size": 4,
+          "description": "日期类型：allday不区分日期；weekday工作日；weekend周末；holiday法定放假节假日。必填，无上游默认值。"
+        },
+        "profile": {
+          "type": "string",
+          "pattern": "^(uv|age|sex|stage_of_life|married|have_children|family_baby_age|occupation|company_type|hc_dist|property_level|consumption_level|dining_consum_level|has_car|poi_m_all_category|store_m_food|store_m_shop|company_aoi_list|home_aoi_list|trip_mode_r3m)(,(uv|age|sex|stage_of_life|married|have_children|family_baby_age|occupation|company_type|hc_dist|property_level|consumption_level|dining_consum_level|has_car|poi_m_all_category|store_m_food|store_m_shop|company_aoi_list|home_aoi_list|trip_mode_r3m))*$",
+          "description": "必填，多个标签以英文逗号分隔。uv人口指数；age年龄；sex性别；stage_of_life人生阶段；married婚否；have_children育否；family_baby_age宝宝年龄；occupation职业；company_type行业；hc_dist职住距离；property_level资产等级；consumption_level消费水平；dining_consum_level餐饮消费水平；has_car是否有车；poi_m_all_category线下门店类型偏好-一级类目；store_m_food线下门店地点偏好-餐饮服务；store_m_shop线下门店地点偏好-购物服务；company_aoi_list工作地点；home_aoi_list居住地点；trip_mode_r3m平日出行交通工具偏好。"
+        },
+        "poiDetail": {
+          "type": "string",
+          "enum": [
+            "true",
+            "false"
+          ],
+          "enum_size": 2,
+          "default": "false",
+          "description": "是否返回相关POI明细，上游使用字符串true/false；最多200个相关POI，无筛选或排序规则。线上明细列为可选且给出对应返回示例；实际支持、权限和计费未实测。"
+        }
+      }
+    },
+    "amap_gapi_site_reachable_walk": {
+      "name": "amap_gapi_site_reachable_walk",
+      "title": "步行可达圈",
+      "description": "步行可达圈 ### 根据高德经纬度中心点与1—30分钟步行时长查询步行可达范围。首次查询可能返回data.indexData.query.notice准备中提示；按提示约1秒后再次请求，完成后返回面积与wkt。不要将准备中状态当作成功范围，也不要无限重试。",
+      "capability_id": "reach_walk",
+      "capability_name": "步行可达圈",
+      "mvp": true,
+      "required": [
+        "xy",
+        "typeInfo"
+      ],
+      "properties": {
+        "xy": {
+          "type": "string",
+          "description": "高德中心点经度,纬度字符串，如116.404798,39.905413。"
+        },
+        "typeInfo": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30,
+          "description": "步行时长，单位分钟，1—30；按参数表使用integer，不沿用示例中的字符串类型。"
+        }
+      }
+    },
+    "amap_gapi_month_adcode_pmnt_insight": {
+      "name": "amap_gapi_month_adcode_pmnt_insight",
+      "title": "常驻分析-行政区-月级",
+      "description": "常驻分析-行政区-月级 ### 该工具支持根据指定月份（YYYYMM）和行政区划代码（adcode），按以下任一统计口径圈定目标人群：居住地（home）、工作地（work）、常驻地（permanent）或活跃地（active），并查询该人群的一个或多个画像标签。所有参数（月份、adcode、统计口径 statsType、画像标签 profile）均为必填，其中 profile 支持以英文逗号分隔的多个标签。 - 返回字段中 chargeCnt 无意义，请勿解读和解释。",
+      "capability_id": "resident_adcode_month",
+      "capability_name": "常驻分析－行政区－月级",
+      "mvp": false,
+      "required": [
+        "statsType",
+        "ds",
+        "adcode",
+        "profile"
+      ],
+      "properties": {
+        "ds": {
+          "type": "string",
+          "pattern": "^[0-9]{4}(0[1-9]|1[0-2])$",
+          "description": "查询指定月份的人口统计数据。仅支持单个 YYYYMM 格式月份。若当前日期在当月6日之前，最晚可查上上个月；否则最晚可查上个月。最早可查时间为最晚可查月往前推11个月（即最多支持连续12个月历史数据）。"
+        },
+        "adcode": {
+          "type": "string",
+          "description": "行政区划代码，仅支持单个值。支持查询省级、市级和区县级行政区。"
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "uv",
+            "age",
+            "sex",
+            "occupation",
+            "company_type",
+            "education",
+            "stage_of_life",
+            "married",
+            "have_children",
+            "family_baby_age",
+            "hc_dist",
+            "property_level",
+            "consumption_level",
+            "dining_consum_level",
+            "housing_price_level",
+            "has_car",
+            "car_brand",
+            "energy_type",
+            "phone_os",
+            "net_op",
+            "phone_price_level",
+            "phone_brand",
+            "phone_model",
+            "frequent_business_trip",
+            "hotel_consume_level",
+            "hotel_type_favorite",
+            "high_consume_shop",
+            "high_consume_hotel",
+            "high_consume_sport",
+            "travel_tool",
+            "trip_mode_r3m",
+            "holiday_trip_r3m",
+            "workday_trip_r3m",
+            "home_aoi_list",
+            "company_aoi_list",
+            "act_sq_list",
+            "act_city_list",
+            "pmnt_province_list",
+            "pmnt_city_list",
+            "pmnt_adcode_list",
+            "pmnt_sq_list",
+            "app_period",
+            "app_category_detail",
+            "app_sub_category_detail",
+            "store_m_food",
+            "store_m_shop",
+            "store_m_sport",
+            "poi_m_all_category",
+            "poi_m_car_sale",
+            "poi_m_car_repair",
+            "poi_m_property",
+            "poi_m_food",
+            "poi_m_life",
+            "poi_m_shop",
+            "poi_m_edu",
+            "poi_m_hotel",
+            "poi_m_motor",
+            "poi_m_car_service",
+            "poi_m_sport",
+            "poi_m_scenic",
+            "poi_m_travel",
+            "poi_m_finance",
+            "poi_m_medical",
+            "brand_m_edu",
+            "brand_m_food",
+            "brand_m_life",
+            "brand_m_shop",
+            "brand_m_hotel",
+            "brand_m_motor",
+            "brand_m_sport",
+            "brand_m_scenic",
+            "brand_m_travel",
+            "brand_m_finance",
+            "brand_m_medical",
+            "brand_m_car_sale",
+            "brand_m_property",
+            "brand_m_car_repair",
+            "brand_m_car_service"
+          ],
+          "enum_size": 78,
+          "description": "必填参数！若用户未明确指定具体画像标签，请主动列出全部标签。要查询的人群画像标签，该参数必填且支持多选，多个标签用英文逗号分隔。该标签描述的是所圈选人群自身的属性特征。 可选标签及其中文含义如下： `uv`:人口指数;`age`:年龄;`sex`:性别;`education`:学历;`stage_of_life`:人生阶段;`married`:婚否;`have_children`:育否;`family_baby_age`:宝宝年龄;`occupation`:职业;`company_type`:行业;`hc_dist`:职住距离;`property_level`:资产等级;`consumption_level`:消费水平;`dining_consum_level`:餐饮消费水平;`housing_price_level`:房价等级;`has_car`:是否有车;`car_brand`:车辆品牌;`energy_type`:车辆能源…"
+        },
+        "statsType": {
+          "type": "string",
+          "enum": [
+            "home",
+            "work",
+            "permanent",
+            "active"
+          ],
+          "enum_size": 4,
+          "description": "人群圈选口径（必选其一）： - `home`：居住地（即在该行政区有住所的人群）； - `work`：工作地（即在该行政区有工作地点的人群）； - `permanent`：常驻地（即在该行政区有住所或工作地点的人群，即长期稳定人群）； - `active`：活跃地（即在指定月份内曾到访过该行政区的人群，含临时流动人口）。"
+        }
+      }
+    },
+    "amap_gapi_month_flow_heat": {
+      "name": "amap_gapi_month_flow_heat",
+      "title": "客流热力-网格-月均天级",
+      "description": "客流热力-网格-月均天级 ### 按指定月份、日期类型、区域范围和网格大小查询月均天级客流热力分布。支持行政区、AOI、圆形和闭合多边形；行政区仅支持1000米网格，其他区域支持100、500、1000米。areaData保留原始网格字符串，结果用于区域分布参考，不解释为精确人数。",
+      "capability_id": "heat_flow_grid_daily",
+      "capability_name": "客流热力－网格－月均天级",
+      "mvp": false,
+      "required": [
+        "type",
+        "typeInfo",
+        "locType",
+        "ds",
+        "scale"
+      ],
+      "properties": {
+        "ds": {
+          "type": "integer",
+          "description": "查询月份yyyyMM整数，如202608，月份部分必须为01—12。支持近12个月，最新可查月份以服务校验为准。"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "circle",
+            "aoi",
+            "wkt",
+            "adcode"
+          ],
+          "enum_size": 4,
+          "description": "区域类型：circle圆形；aoi区域；wkt闭合多边形；adcode行政区。行政区不支持港澳台及非直辖市省级。"
+        },
+        "scale": {
+          "type": "integer",
+          "enum": [
+            100,
+            500,
+            1000
+          ],
+          "enum_size": 3,
+          "description": "网格大小，单位米。type=adcode只能1000，其他类型可选100、500、1000。"
+        },
+        "locType": {
+          "type": "string",
+          "enum": [
+            "allday",
+            "weekday",
+            "weekend",
+            "holiday"
+          ],
+          "enum_size": 4,
+          "description": "日期类型：allday全部日期；weekday工作日；weekend周末；holiday节假日。参数名locType，注意大小写。"
+        },
+        "typeInfo": {
+          "type": "string",
+          "description": "circle：高德经度,纬度,半径，半径0.1—5km；aoi：AOI ID；wkt：x1 y1,x2 y2,...,x1 y1，首尾闭合，面积0.005—80平方千米；adcode：行政区编码。"
+        }
+      }
+    },
+    "amap_aggregator_local_weather_query": {
+      "name": "amap_aggregator_local_weather_query",
+      "title": "本地天气查询",
+      "description": "本地天气查询 ### 本接口查询指定城市的实时天气、预报天气或两者合并。中文城市名经内置映射表归一为 adcode。 #### 关键使用规则 - city 必填：支持中文城市名（如「北京」→110000）或 adcode 直传 - query_type 可选：live（实时，默认）/ forecast（预报，4 天）/ all（两者合并） - 实时天气包含出行建议、户外活动风险、经营提示等业务化文案 #### 错误处理 - 未识别城市：code=3001, msg=\"未识别城市「X」，请提供城市 adcode（如 110000）\"",
+      "capability_id": "local_weather",
+      "capability_name": "本地天气查询",
+      "mvp": false,
+      "required": [
+        "city"
+      ],
+      "properties": {
+        "city": {
+          "type": "string",
+          "description": "城市名称。支持中文城市名（内置映射表归一，如「北京」→110000）或直接传 adcode（如 110000）。"
+        },
+        "query_type": {
+          "type": "string",
+          "enum": [
+            "live",
+            "forecast",
+            "all"
+          ],
+          "enum_size": 3,
+          "description": "查询类型： - `live`：实时天气（默认） - `forecast`：天气预报（4 天） - `all`：实时 + 预报合并返回"
+        }
+      }
+    },
+    "amap_gapi_poi_query_category_brand_info": {
+      "name": "amap_gapi_poi_query_category_brand_info",
+      "title": "POI明细-区域-月级",
+      "description": "POI明细-区域-月级 ### 按指定月份、品牌或行业代码、区域与所选fields返回POI明细。最多10个代码；category模式不能使用行政区。返回data.info对象，动态键为品牌或行业代码，值为POI对象数组。该接口不同于已注册的实时POI关键词搜索和POI详情查询。",
+      "capability_id": "poi_detail_region",
+      "capability_name": "点位明细－区域－月级",
+      "mvp": true,
+      "required": [
+        "type",
+        "typeInfo",
+        "brandOrCategory",
+        "code",
+        "ds",
+        "fields"
+      ],
+      "properties": {
+        "ds": {
+          "type": "string",
+          "pattern": "^[0-9]{4}(0[1-9]|1[0-2])$",
+          "description": "查询月份yyyyMM，支持近12个月，最新可查月份以服务校验为准。"
+        },
+        "code": {
+          "type": "string",
+          "description": "最多10个品牌或行业代码，用英文逗号分隔。category每项2—6位数字；brand每项大写字母或数字，不直接传中文名称。"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "circle",
+            "aoi",
+            "wkt",
+            "adcode"
+          ],
+          "enum_size": 4,
+          "description": "区域类型；category模式不能使用adcode，adcode仅支持城市或区县，排除省级与港澳台。"
+        },
+        "fields": {
+          "type": "string",
+          "pattern": "^(poi_id|poi_name|poi_addr|adcode|category_ids_6|category_ids_2|category_ids_4|category_names|brand_codes|brand_names|lng_lat)(,(poi_id|poi_name|poi_addr|adcode|category_ids_6|category_ids_2|category_ids_4|category_names|brand_codes|brand_names|lng_lat))*$",
+          "description": "必填，返回字段以英文逗号分隔。poi_id标识；poi_name名称；poi_addr地址；adcode行政区编码；category_ids_6六位类别编码；category_ids_2两位类别编码；category_ids_4四位类别编码；category_names类别名称；brand_codes品牌编码；brand_names品牌名称；lng_lat坐标串。无上游默认值。"
+        },
+        "typeInfo": {
+          "type": "string",
+          "description": "circle：高德经度,纬度,半径，半径0.1—3km；aoi：AOI ID；wkt：首尾闭合的x1 y1,x2 y2,...,x1 y1，面积0.005—30平方千米；adcode：城市或区县行政区编码。"
+        },
+        "brandOrCategory": {
+          "type": "string",
+          "enum": [
+            "brand",
+            "category"
+          ],
+          "enum_size": 2,
+          "description": "brand品牌或category行业分类，二选一，不新增tag模式。"
+        }
+      }
+    },
+    "amap_aggregator_geocode_convert": {
+      "name": "amap_aggregator_geocode_convert",
+      "title": "地址坐标互转",
+      "description": "地址坐标互转 ### 本接口支持正向（地址→坐标）与逆向（坐标→地址）两种转换方向。 #### 关键使用规则 - convert_direction 必填：address_to_coord（正向）或 coord_to_address（逆向） - 正向转换时 address 必填，逆向转换时 location 必填 - 正向可指定 city 限定城市范围（中文/拼音/citycode/adcode） - 逆向可指定 radius 搜索半径（0-3000 米，默认 1000） #### 无结果契约 - 未匹配到地址：code=0, data=null, msg=\"未匹配到地址，请补充省市区等更详细的信息\" - 坐标未解析到地址：code=0, data=null, msg=\"该坐标未解析到地址信息\"",
+      "capability_id": "geocode_convert",
+      "capability_name": "地址坐标互转",
+      "mvp": false,
+      "required": [
+        "convert_direction"
+      ],
+      "properties": {
+        "city": {
+          "type": "string",
+          "description": "正向可选限定城市：中文/拼音/citycode/adcode，≤32 字符。用于缩小搜索范围，提高匹配精度。"
+        },
+        "radius": {
+          "type": "integer",
+          "description": "逆向搜索半径，单位米，范围 0-3000，默认 1000。正向转换时忽略。"
+        },
+        "address": {
+          "type": "string",
+          "description": "结构化地址，≤100 字符。正向转换时必填，逆向转换时忽略。"
+        },
+        "location": {
+          "type": "string",
+          "description": "坐标，格式为 `经度,纬度`（如 116.481028,39.989643）。逆向转换时必填，正向转换时忽略。"
+        },
+        "convert_direction": {
+          "type": "string",
+          "enum": [
+            "address_to_coord",
+            "coord_to_address"
+          ],
+          "enum_size": 2,
+          "description": "转换方向（必选其一）： - `address_to_coord`：地址→坐标（正向地理编码） - `coord_to_address`：坐标→地址（逆向地理编码）"
+        }
+      }
+    },
+    "amap_gapi_poi_query_category_brand_cnt": {
+      "name": "amap_gapi_poi_query_category_brand_cnt",
+      "title": "POI数量-区域-月级",
+      "description": "POI数量-区域-月级 ### 按指定月份、品牌或行业代码与区域范围查询POI数量。支持圆形、AOI、闭合多边形；行政区范围仅支持品牌查询且仅限城市或区县。最多10个代码，多个以英文逗号分隔。返回data.count数组，每项为代码和数量，不将其误读为顶层数组。",
+      "capability_id": "poi_count_region",
+      "capability_name": "点位数量－区域－月级",
+      "mvp": true,
+      "required": [
+        "type",
+        "typeInfo",
+        "brandOrCategory",
+        "code",
+        "ds"
+      ],
+      "properties": {
+        "ds": {
+          "type": "string",
+          "pattern": "^[0-9]{4}(0[1-9]|1[0-2])$",
+          "description": "查询月份yyyyMM，文档说明支持近12个月，最新可查月份以服务校验为准。"
+        },
+        "code": {
+          "type": "string",
+          "description": "品牌或行业代码，最多10个，以英文逗号分隔。category每项为2—6位数字；brand每项由大写字母或数字组成。应使用有效代码，不直接传品牌或行业中文名称。"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "circle",
+            "aoi",
+            "wkt",
+            "adcode"
+          ],
+          "enum_size": 4,
+          "description": "区域类型。category模式不能使用adcode；adcode仅支持城市或区县，排除省级与港澳台。"
+        },
+        "typeInfo": {
+          "type": "string",
+          "description": "circle：高德经度,纬度,半径，半径0.1—3km；aoi：AOI ID；wkt：x1 y1,x2 y2,...,x1 y1首尾闭合，面积0.005—30平方千米；adcode：城市或区县行政区编码。"
+        },
+        "brandOrCategory": {
+          "type": "string",
+          "enum": [
+            "brand",
+            "category"
+          ],
+          "enum_size": 2,
+          "description": "brand按品牌代码查询；category按行业分类代码查询；本清单不新增文档参数表未定义的tag模式。"
+        }
+      }
+    },
+    "amap_gapi_month_hour_flow_heat": {
+      "name": "amap_gapi_month_hour_flow_heat",
+      "title": "客流热力-网格-月均小时级",
+      "description": "客流热力-网格-月均小时级 ### 按月份、日期类型、小时列表、区域和网格大小查询月均小时级客流热力。行政区只能1000米网格，其他区域支持100、500、1000米。返回areaData按小时动态分组，值为原始网格字符串数组。cnt仅行政区有效，默认20000，不把默认值解释为最大值。",
+      "capability_id": "heat_flow_grid_hourly",
+      "capability_name": "客流热力－网格－月均小时级",
+      "mvp": false,
+      "required": [
+        "type",
+        "typeInfo",
+        "locType",
+        "ds",
+        "scale",
+        "hours"
+      ],
+      "properties": {
+        "ds": {
+          "type": "integer",
+          "description": "查询月份yyyyMM整数，如202608，月份部分必须为01—12，支持近12个月，最新可查月份以服务校验为准。"
+        },
+        "cnt": {
+          "type": "integer",
+          "default": 20000,
+          "description": "仅type=adcode时生效的返回网格条数参数，默认20000，文档未给最大值。"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "circle",
+            "aoi",
+            "wkt",
+            "adcode"
+          ],
+          "enum_size": 4,
+          "description": "区域类型；行政区不支持港澳台及非直辖市省级。"
+        },
+        "hours": {
+          "type": "string",
+          "pattern": "^(0|[1-9]|1[0-9]|2[0-3])(,(0|[1-9]|1[0-9]|2[0-3]))*$",
+          "description": "必填，0—23小时列表，多个以英文逗号分隔；该接口参数表、URL及错误表均为hours。"
+        },
+        "scale": {
+          "type": "integer",
+          "enum": [
+            100,
+            500,
+            1000
+          ],
+          "enum_size": 3,
+          "description": "网格大小，米；adcode只能1000，其他类型100、500、1000。"
+        },
+        "locType": {
+          "type": "string",
+          "enum": [
+            "allday",
+            "weekday",
+            "weekend",
+            "holiday"
+          ],
+          "enum_size": 4,
+          "description": "日期类型：allday全部日期；weekday工作日；weekend周末；holiday节假日。"
+        },
+        "typeInfo": {
+          "type": "string",
+          "description": "circle：高德经度,纬度,半径，0.1—5km；aoi：AOI ID；wkt：首尾闭合x1 y1,x2 y2,...,x1 y1，面积0.005—80平方千米；adcode：行政区编码。"
+        }
+      }
+    },
+    "amap_gapi_month_hour_adcode_flow_insight": {
+      "name": "amap_gapi_month_hour_adcode_flow_insight",
+      "title": "客流分析-行政区-月均小时级",
+      "description": "客流分析-行政区-月均小时级 ### 本接口用于按指定月份（\"YYYYMM\"）、行政区划（\"adcode\"）、小时段（0–23 点）和时间类型（\"dayType\"，如“工作日”“周末”“节假日”），查询该行政区内指定小时段的平均到访客流规模及其到访人群的画像标签分布。 #### 关键使用规则 - 所有参数（月份、adcode、小时段、dayType、画像标签）均为必填项。 - 画像标签（profile）必须由用户显式提供，支持多个标签（以英文逗号分隔）； 若未提供，不得自动填充默认值（如 \"uv\"、\"age\" 等），而应引导用户从全部 10 个可用标签中选择。 - 仅当用户提供至少一个有效画像标签后，方可发起查询。 - 若存在缺失参数，应优先通过交互式表单引导用户补全，禁止自动填充或跳过。 #### 特别说明 - 仅当用户明确指定了具体小时（如“上午9点”“18:00”“晚高峰时段”等）时，才应使用本小时级工具。 - 若用户未提及小时信息，则应优先使用月均天级数据查询工具（非本工具）。 - 返回字段中 chargeCnt 无意义，请勿解读和解释。",
+      "capability_id": "flow_adcode_hourly",
+      "capability_name": "客流分析－行政区－月均小时级",
+      "mvp": false,
+      "required": [
+        "dayType",
+        "ds",
+        "hours",
+        "adcode",
+        "profile"
+      ],
+      "properties": {
+        "ds": {
+          "type": "string",
+          "pattern": "^[0-9]{4}(0[1-9]|1[0-2])$",
+          "description": "仅支持查询 YYYYMM 格式的单个月份。若当前日期 < 当月6日，最晚可查上上个月；否则最晚可查上个月。可查范围为最晚可查月及其前推11个月（共12个月）。"
+        },
+        "hours": {
+          "type": "string",
+          "pattern": "^([0-9]|1[0-9]|2[0-3])(,([0-9]|1[0-9]|2[0-3]))*$",
+          "description": "指定查询的小时段，取值范围 0–23，多个小时用英文逗号分隔，最多可选24个。返回结果将为每个指定小时提供独立的客流与画像数据。例如：`1,2,13` 表示查询凌晨1点、2点和下午1点的平均每小时客流数据。"
+        },
+        "adcode": {
+          "type": "string",
+          "description": "行政区划代码，仅支持单个值。支持查询省级、市级和区县级行政区。"
+        },
+        "dayType": {
+          "type": "string",
+          "enum": [
+            "allday",
+            "weekday",
+            "weekend",
+            "holiday"
+          ],
+          "enum_size": 4,
+          "description": "客流计算时间类型（必选其一）： - `allday`：全部（即取整月所有天数的平均客流）； - `weekday`：工作日（即仅统计周一至周五的平均每日客流）； - `weekend`：周末（即仅统计周六、周日的平均每日客流）； - `holiday`：节假日（即仅统计法定节假日的平均每日客流。）"
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "uv",
+            "age",
+            "sex",
+            "has_car",
+            "married",
+            "education",
+            "occupation",
+            "company_type",
+            "have_children",
+            "property_level"
+          ],
+          "enum_size": 10,
+          "description": "【必须由用户明确指定】 画像标签列表，支持多个标签用英文逗号分隔（如：age,sex,consumption_level）。 【关键规则 - 严禁违反】 - 若用户未在请求中明确列出具体标签，**严禁自动填充任何默认值**（如 uv, age 等）； - 此时应主动发起表单确认，将10个标签全部返回给用户选择。’ - 只有在用户明确提供至少一个有效标签后，方可发起查询。 【可选标签】一共10个标签，具体为： `uv`:人口指数;`age`:年龄;`sex`:性别;`has_car`:是否有车;`married`:婚否;`education`:学历;`occupation`:职业;`have_children`:育否;`property_level`:资产等级;【⚠️ 重要数值规则】 - 所有返回值中形如 `标签\\u0003占比` 的字段，其占比均为 [0.0, 1.0] 范围内的小数（例如 0.006596 表示 0.6596%…"
+        }
+      }
+    },
+    "amap_v3_config_district": {
+      "name": "amap_v3_config_district",
+      "title": "行政区查询",
+      "description": "行政区查询 ### 给定行政区的 adcode（或行政区名称、citycode），返回行政区信息，包含 adcode、名称、中心点、行政区级别等。行政区划级别包括：国家、省/直辖市、市、区/县。",
+      "capability_id": "district_query",
+      "capability_name": "行政区查询",
+      "mvp": false,
+      "required": [
+        "keywords"
+      ],
+      "properties": {
+        "filter": {
+          "type": "string",
+          "description": "按指定行政区划过滤，填入 adcode，强烈建议填入此参数以保证数据正确"
+        },
+        "keywords": {
+          "type": "string",
+          "description": "查询关键字，只支持单个关键词。支持：行政区名称（如\"山东\"）、citycode、adcode。例如搜索 adcode=370000 可查询山东省及其下级行政区。"
+        },
+        "subdistrict": {
+          "type": "string",
+          "description": "设置显示下级行政区级数。0：不返回下级行政区；1：返回下一级行政区；2：返回下两级行政区；3：返回下三级行政区。默认1。"
+        }
+      }
+    },
+    "amap_gapi_month_aoi_pmnt_insight": {
+      "name": "amap_gapi_month_aoi_pmnt_insight",
+      "title": "常驻分析-AOI-月级",
+      "description": "常驻分析-AOI-月级 ### 本接口用于按指定月份（YYYYMM）、指定AOI区域（aoiId）和人群统计口径（statsType），查询目标 AOI 区域内人群的精细化画像标签数据。 【关键使用规则】 - 所有参数均为必填项。 - 画像标签（profile）必须由用户显式指定；若未提供，系统不得自动填充默认值（如 uv、age 等），而应主动引导用户从全部78个可用标签中进行选择。 - 仅当用户明确提供至少一个有效标签后，方可发起查询。 - 优先使用交互式表单引导用户选择缺失的必填参数，而非自动填充默认值。",
+      "capability_id": "resident_aoi_month",
+      "capability_name": "常驻分析－商圈－月级",
+      "mvp": true,
+      "required": [
+        "statsType",
+        "ds",
+        "aoiId",
+        "profile"
+      ],
+      "properties": {
+        "ds": {
+          "type": "string",
+          "pattern": "^[0-9]{4}(0[1-9]|1[0-2])$",
+          "description": "仅支持查询 YYYYMM 格式的单个月份。若当前日期 < 当月6日，最晚可查上上个月；否则最晚可查上个月。可查范围为最晚可查月及其前推11个月（共12个月）。"
+        },
+        "aoiId": {
+          "type": "string",
+          "description": "目标 AOI 区域唯一标识 ID。仅支持单个值。"
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "uv",
+            "age",
+            "sex",
+            "occupation",
+            "company_type",
+            "education",
+            "stage_of_life",
+            "married",
+            "have_children",
+            "family_baby_age",
+            "hc_dist",
+            "property_level",
+            "consumption_level",
+            "dining_consum_level",
+            "housing_price_level",
+            "has_car",
+            "car_brand",
+            "energy_type",
+            "phone_os",
+            "net_op",
+            "phone_price_level",
+            "phone_brand",
+            "phone_model",
+            "frequent_business_trip",
+            "hotel_consume_level",
+            "hotel_type_favorite",
+            "high_consume_shop",
+            "high_consume_hotel",
+            "high_consume_sport",
+            "travel_tool",
+            "trip_mode_r3m",
+            "holiday_trip_r3m",
+            "workday_trip_r3m",
+            "home_aoi_list",
+            "company_aoi_list",
+            "act_sq_list",
+            "act_city_list",
+            "pmnt_province_list",
+            "pmnt_city_list",
+            "pmnt_adcode_list",
+            "pmnt_sq_list",
+            "app_period",
+            "app_category_detail",
+            "app_sub_category_detail",
+            "store_m_food",
+            "store_m_shop",
+            "store_m_sport",
+            "poi_m_all_category",
+            "poi_m_car_sale",
+            "poi_m_car_repair",
+            "poi_m_property",
+            "poi_m_food",
+            "poi_m_life",
+            "poi_m_shop",
+            "poi_m_edu",
+            "poi_m_hotel",
+            "poi_m_motor",
+            "poi_m_car_service",
+            "poi_m_sport",
+            "poi_m_scenic",
+            "poi_m_travel",
+            "poi_m_finance",
+            "poi_m_medical",
+            "brand_m_edu",
+            "brand_m_food",
+            "brand_m_life",
+            "brand_m_shop",
+            "brand_m_hotel",
+            "brand_m_motor",
+            "brand_m_sport",
+            "brand_m_scenic",
+            "brand_m_travel",
+            "brand_m_finance",
+            "brand_m_medical",
+            "brand_m_car_sale",
+            "brand_m_property",
+            "brand_m_car_repair",
+            "brand_m_car_service"
+          ],
+          "enum_size": 78,
+          "description": "【必须由用户明确指定】 画像标签列表，支持多个标签用英文逗号分隔（如：age,sex,consumption_level）。 【关键规则 - 严禁违反】 - 若用户未在请求中明确列出具体标签，**严禁自动填充任何默认值**（如 uv, age 等）； - 此时应主动发起表单确认，将78个标签全部返回给用户选择。’ - 只有在用户明确提供至少一个有效标签后，方可发起查询。 【可选标签】一共78个标签，具体为： `uv`:人口指数;`age`:年龄;`sex`:性别;`education`:学历;`stage_of_life`:人生阶段;`married`:婚否;`have_children`:育否;`family_baby_age`:宝宝年龄;`occupation`:职业;`company_type`:行业;`hc_dist`:职住距离;`property_level`:资产等级;`consumption_level`:消费水平…"
+        },
+        "statsType": {
+          "type": "string",
+          "enum": [
+            "home",
+            "work",
+            "permanent",
+            "active"
+          ],
+          "enum_size": 4,
+          "description": "人群圈选口径（必选其一）： - `home`：居住地（即在该AOI区域有住所的人群）； - `work`：工作地（即在该AOI区域有工作地点的人群）； - `permanent`：常驻地（即在该AOI区域有住所或工作地点的人群，即长期稳定人群）； - `active`：活跃地（即在指定月份内曾到访过该AOI区域的人群，含临时流动人口）。"
+        }
+      }
+    },
+    "amap_aggregator_ip_city_location": {
+      "name": "amap_aggregator_ip_city_location",
+      "title": "IP 城市定位",
+      "description": "IP 城市定位 ### 本接口根据 IPv4 地址查询归属城市信息。 #### 关键使用规则 - ip 必填：仅支持 IPv4（国内 IP） - 返回城市级粗略位置（中心点坐标 + 提示文案） - district 恒为 null（能力缺口） #### 无结果契约 - 局域网 IP：code=0, data=null, msg=\"该 IP 为内网/局域网地址，无法定位\" - 国外或无归属 IP：code=0, data=null, msg=\"该 IP 为国外或非法地址，无法定位\" - IPv6 或格式非法：code=3001 + 精确指引",
+      "capability_id": "ip_city_location",
+      "capability_name": "IP 城市定位",
+      "mvp": false,
+      "required": [
+        "ip"
+      ],
+      "properties": {
+        "ip": {
+          "type": "string",
+          "description": "待查询的 IPv4 地址（如 202.106.0.20）。仅支持 IPv4 格式的国内 IP 地址。"
+        }
+      }
+    },
+    "amap_gapi_month_hour_aoi_flow_insight": {
+      "name": "amap_gapi_month_hour_aoi_flow_insight",
+      "title": "客流分析-AOI-月均小时级",
+      "description": "客流分析-AOI-月均小时级 ### 本工具用于查询指定月份（\"YYYYMM\"）、AOI 区域（\"aoiId\"）、小时段（0–23 点）及时间类型（\"dayType\"，如“工作日”“周末”“节假日”）下，该 AOI 区域在指定时段内的平均到访客流规模及其到访人群的画像标签分布。 ### 关键使用规则 - 所有参数（月份、aoiId、小时段、dayType、画像标签）均为必填项。 - 画像标签（profile）必须由用户显式提供，支持多个标签（以英文逗号分隔）； 若未提供，不得自动填充默认值（如 \"uv\"、\"age\" 等），而应引导用户从全部 10 个可用标签中选择。 - 仅当用户提供至少一个有效画像标签后，方可发起查询。 - 若存在缺失参数，应优先通过交互式表单引导用户补全，禁止自动填充或跳过。 ### 使用场景说明 - 仅当用户明确提及具体小时或小时段（如“18点”“晚高峰”“上午9–11点”等）时，才应调用本工具。 - 若用户未指定小时信息，请使用月均天级 AOI 查询工具。 - 返回字段中 chargeCnt 无意义，请勿解读和解释。",
+      "capability_id": "flow_aoi_hourly",
+      "capability_name": "客流分析－商圈－月均小时级",
+      "mvp": true,
+      "required": [
+        "dayType",
+        "ds",
+        "hours",
+        "aoiId",
+        "profile"
+      ],
+      "properties": {
+        "ds": {
+          "type": "string",
+          "pattern": "^[0-9]{4}(0[1-9]|1[0-2])$",
+          "description": "仅支持查询 YYYYMM 格式的单个月份。若当前日期 < 当月6日，最晚可查上上个月；否则最晚可查上个月。可查范围为最晚可查月及其前推11个月（共12个月）。"
+        },
+        "aoiId": {
+          "type": "string",
+          "description": "AOI 区域唯一标识 ID。仅支持单个值。"
+        },
+        "hours": {
+          "type": "string",
+          "pattern": "^([0-9]|1[0-9]|2[0-3])(,([0-9]|1[0-9]|2[0-3]))*$",
+          "description": "指定查询的小时段，取值范围 0–23，多个小时用英文逗号分隔，最多可选24个。返回结果将为每个指定小时提供独立的客流与画像数据。例如：`1,2,13` 表示查询凌晨1点、2点和下午1点的平均每小时客流数据。"
+        },
+        "dayType": {
+          "type": "string",
+          "enum": [
+            "allday",
+            "weekday",
+            "weekend",
+            "holiday"
+          ],
+          "enum_size": 4,
+          "description": "客流计算时间类型（必选其一）： - `allday`：全部（即取整月所有天数的平均客流）； - `weekday`：工作日（即仅统计周一至周五的平均每日客流）； - `weekend`：周末（即仅统计周六、周日的平均每日客流）； - `holiday`：节假日（即仅统计法定节假日的平均每日客流。）"
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "uv",
+            "age",
+            "sex",
+            "has_car",
+            "married",
+            "education",
+            "occupation",
+            "company_type",
+            "have_children",
+            "property_level"
+          ],
+          "enum_size": 10,
+          "description": "【必须由用户明确指定】 画像标签列表，支持多个标签用英文逗号分隔（如：age,sex,consumption_level）。 【关键规则 - 严禁违反】 - 若用户未在请求中明确列出具体标签，**严禁自动填充任何默认值**（如 uv, age 等）； - 此时应主动发起表单确认，将10个标签全部返回给用户选择。’ - 只有在用户明确提供至少一个有效标签后，方可发起查询。 【可选标签】一共10个标签，具体为： `uv`:人口指数;`age`:年龄;`sex`:性别;`has_car`:是否有车;`married`:婚否;`education`:学历;`occupation`:职业;`have_children`:育否;`property_level`:资产等级;【⚠️ 重要数值规则】 - 所有返回值中形如 `标签\\u0003占比` 的字段，其占比均为 [0.0, 1.0] 范围内的小数（例如 0.006596 表示 0.6596%…"
+        }
+      }
+    },
+    "amap_gapi_month_pmnt_heat": {
+      "name": "amap_gapi_month_pmnt_heat",
+      "title": "常驻热力-网格-月级",
+      "description": "常驻热力-网格-月级 ### 按指定月份、区域、居住/工作/常驻/活跃人口口径与网格大小查询人口热力分布。行政区只能1000米网格，其他区域支持100、500、1000米。本接口人口类型参数为labType，不传dayType或locType；结果保留原始网格字符串，用于分布研究参考。",
+      "capability_id": "heat_resident_grid",
+      "capability_name": "常驻热力－网格－月级",
+      "mvp": false,
+      "required": [
+        "type",
+        "typeInfo",
+        "labType",
+        "ds",
+        "scale"
+      ],
+      "properties": {
+        "ds": {
+          "type": "integer",
+          "minimum": 202501,
+          "description": "查询月份yyyyMM整数，月份部分必须为01—12。minimum=202501仅依据附件的最早月份说明，线上ID69未给覆盖范围、该下限未实测；最早及最晚实际可查月份以服务校验为准，不套用其他接口近12个月限制。"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "circle",
+            "aoi",
+            "wkt",
+            "adcode"
+          ],
+          "enum_size": 4,
+          "description": "区域类型；行政区不支持港澳台及非直辖市省级。"
+        },
+        "scale": {
+          "type": "integer",
+          "enum": [
+            100,
+            500,
+            1000
+          ],
+          "enum_size": 3,
+          "description": "网格大小，米；adcode只能1000，其他类型100、500、1000。"
+        },
+        "labType": {
+          "type": "string",
+          "enum": [
+            "work",
+            "home",
+            "permanent",
+            "active"
+          ],
+          "enum_size": 4,
+          "description": "人口类型：work工作；home居住；permanent常驻；active活跃。必填，无上游默认值。"
+        },
+        "typeInfo": {
+          "type": "string",
+          "description": "circle：高德经度,纬度,半径，0.1—5km；aoi：AOI ID；wkt：首尾闭合x1 y1,x2 y2,...,x1 y1，面积0.005—80平方千米；adcode：行政区编码。"
+        }
+      }
+    },
+    "amap_gapi_site_reachable_drive_ride": {
+      "name": "amap_gapi_site_reachable_drive_ride",
+      "title": "驾车/骑行可达圈",
+      "description": "驾车/骑行可达圈 ### 根据高德中心点、出行方式、起点或终点方向及等时或等距条件查询可达范围。支持驾车、自行车、电动车；驾车可选择实时或历史时段，骑行可传速度。返回data中的area和wkt，不沿用步行接口的indexData层级。",
+      "capability_id": "reach_drive_ride",
+      "capability_name": "驾车/骑行可达圈",
+      "mvp": false,
+      "required": [
+        "x",
+        "y",
+        "type",
+        "radius",
+        "mode"
+      ],
+      "properties": {
+        "x": {
+          "type": "number",
+          "description": "高德中心点经度。"
+        },
+        "y": {
+          "type": "number",
+          "description": "高德中心点纬度。"
+        },
+        "mode": {
+          "type": "integer",
+          "enum": [
+            1,
+            2,
+            3
+          ],
+          "enum_size": 3,
+          "description": "1驾车；2自行车；3电动车。"
+        },
+        "type": {
+          "type": "integer",
+          "enum": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "enum_size": 4,
+          "description": "0等时起点；1等距起点；2等时终点；3等距终点。必填，无上游默认值。"
+        },
+        "speed": {
+          "type": "number",
+          "description": "仅mode=2或3有效，单位km/h；自行车默认12，电动车默认15。文档未给速度边界，不设置统一默认值。"
+        },
+        "radius": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "type=0或2时单位分钟，type=1或3时单位公里。驾车上限分别为120分钟、100公里；骑行上限未明确，不套用驾车上限。"
+        },
+        "interval": {
+          "type": "integer",
+          "enum": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "enum_size": 6,
+          "description": "timeType=1时必填：0工作日早峰；1工作日晚峰；2工作日平峰；3工作日夜间；4节假日白天；5节假日夜间。"
+        },
+        "timeType": {
+          "type": "integer",
+          "enum": [
+            0,
+            1
+          ],
+          "enum_size": 2,
+          "default": 0,
+          "description": "驾车时间口径：0实时、1历史；默认0。"
+        }
+      }
+    },
+    "amap_gapi_month_wkt_pmnt_insight": {
+      "name": "amap_gapi_month_wkt_pmnt_insight",
+      "title": "常驻分析-自定义围栏-月级",
+      "description": "常驻分析-自定义围栏-月级 ### 按指定月份、圆形或多边形围栏与居住、工作、常驻、活跃人口口径查询人口指数和所选人群洞察。网格内去重、网格之间不去重；profile必填，多个标签用英文逗号分隔。poiDetail/tgi是文档可选能力，线上明细列为可选且给出对应返回示例；实际支持、权限和计费未实测。结果用于研究参考，不解读为精确人数。",
+      "capability_id": "resident_wkt_month",
+      "capability_name": "常驻分析－自定义围栏－月级",
+      "mvp": true,
+      "required": [
+        "statsType",
+        "ds",
+        "profile",
+        "type"
+      ],
+      "properties": {
+        "ds": {
+          "type": "string",
+          "pattern": "^[0-9]{4}(0[1-9]|1[0-2])$",
+          "description": "查询月份yyyyMM；附件说明最早月份为202501、预计每月10日左右更新上月数据；线上ID13未确认实际覆盖范围与更新日，最早及最晚可查月份均以服务校验为准。"
+        },
+        "xy": {
+          "type": "string",
+          "description": "type=circle时必填，高德中心点经度,纬度字符串。"
+        },
+        "tgi": {
+          "type": "string",
+          "enum": [
+            "true",
+            "false"
+          ],
+          "enum_size": 2,
+          "default": "false",
+          "description": "是否返回人群洞察TGI：区域洞察占比除以所在城市洞察占比。线上明细列为可选且给出对应返回示例；实际支持、权限和计费未实测。"
+        },
+        "wkt": {
+          "type": "string",
+          "description": "type=wkt时必填，闭合高德坐标串x1 y1,x2 y2,...,x1 y1；面积0.005—80平方千米。"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "wkt",
+            "circle"
+          ],
+          "enum_size": 2,
+          "description": "围栏类型，二选一。"
+        },
+        "radius": {
+          "type": "string",
+          "description": "type=circle时必填，半径字符串，单位km，0.1—5。"
+        },
+        "profile": {
+          "type": "string",
+          "pattern": "^(uv|age|sex|stage_of_life|married|have_children|family_baby_age|occupation|company_type|hc_dist|property_level|consumption_level|dining_consum_level|has_car|poi_m_all_category|store_m_food|store_m_shop|company_aoi_list|home_aoi_list|trip_mode_r3m)(,(uv|age|sex|stage_of_life|married|have_children|family_baby_age|occupation|company_type|hc_dist|property_level|consumption_level|dining_consum_level|has_car|poi_m_all_category|store_m_food|store_m_shop|company_aoi_list|home_aoi_list|trip_mode_r3m))*$",
+          "description": "必填，多个标签用英文逗号分隔。uv人口指数；age年龄；sex性别；stage_of_life人生阶段；married婚否；have_children育否；family_baby_age宝宝年龄；occupation职业；company_type行业；hc_dist职住距离；property_level资产等级；consumption_level消费水平；dining_consum_level餐饮消费水平；has_car是否有车；poi_m_all_category线下门店类型偏好-一级类目；store_m_food线下门店地点偏好-餐饮服务；store_m_shop线下门店地点偏好-购物服务；company_aoi_list工作地点；home_aoi_list居住地点；trip_mode_r3m平日出行交通工具偏好。"
+        },
+        "poiDetail": {
+          "type": "string",
+          "enum": [
+            "true",
+            "false"
+          ],
+          "enum_size": 2,
+          "default": "false",
+          "description": "是否返回相关POI明细，上游使用字符串true/false，最多200个相关POI，无筛选或排序规则。线上明细列为可选且给出对应返回示例；实际支持、权限和计费未实测。"
+        },
+        "statsType": {
+          "type": "string",
+          "enum": [
+            "home",
+            "work",
+            "permanent",
+            "active"
+          ],
+          "enum_size": 4,
+          "description": "人口口径：home居住；work工作；permanent家或公司在该区域的常驻人口；active根据用户top10活跃地统计。必选一种，无上游默认值。"
+        }
+      }
+    },
+    "amap_gapi_month_car_flow_uv": {
+      "name": "amap_gapi_month_car_flow_uv",
+      "title": "车流分析-自定义围栏-月均天级",
+      "description": "车流分析-自定义围栏-月均天级 ### 按指定月份、日期类型与圆形或闭合多边形围栏查询月均天级车流指数。日期类型参数为locType；结果为data.query数值，暂无数据时可能为null，不把null转换为0。",
+      "capability_id": "car_flow_wkt",
+      "capability_name": "车流分析－自定义围栏－月均天级",
+      "mvp": false,
+      "required": [
+        "locType",
+        "ds",
+        "type",
+        "typeInfo"
+      ],
+      "properties": {
+        "ds": {
+          "type": "string",
+          "pattern": "^[0-9]{4}(0[1-9]|1[0-2])$",
+          "description": "查询月份yyyyMM，文档说明支持当前已产出范围内近12个月，最新可查月份以服务校验为准。"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "circle",
+            "wkt"
+          ],
+          "enum_size": 2,
+          "description": "围栏类型，圆形circle或闭合多边形wkt，二选一。"
+        },
+        "locType": {
+          "type": "string",
+          "enum": [
+            "allday",
+            "weekday",
+            "weekend",
+            "holiday"
+          ],
+          "enum_size": 4,
+          "description": "日期类型：allday全部日期；weekday工作日；weekend周末；holiday节假日。参数表、URL和错误校验均使用locType。"
+        },
+        "typeInfo": {
+          "type": "string",
+          "description": "type=circle：高德经度,纬度,半径，如116.404798,39.905413,0.5；半径单位km，0.1—5。type=wkt：x1 y1,x2 y2,...,x1 y1，首尾闭合，面积0.005—80平方千米。"
+        }
+      }
+    },
+    "amap_gapi_month_hour_wkt_flow_insight": {
+      "name": "amap_gapi_month_hour_wkt_flow_insight",
+      "title": "客流分析-自定义围栏-月均小时级",
+      "description": "客流分析-自定义围栏-月均小时级 ### 按指定月份、日期类型、小时列表与圆形或多边形围栏查询月均小时级客流指数。本期文档提供的洞察指标为uv，结果按小时键分组；网格内去重、网格之间不去重，不解读为精确人数。",
+      "capability_id": "flow_wkt_hourly",
+      "capability_name": "客流分析－自定义围栏－月均小时级",
+      "mvp": true,
+      "required": [
+        "dayType",
+        "ds",
+        "profile",
+        "type",
+        "hours"
+      ],
+      "properties": {
+        "ds": {
+          "type": "string",
+          "pattern": "^[0-9]{4}(0[1-9]|1[0-2])$",
+          "description": "查询月份yyyyMM；附件说明最早月份为202601、预计每月10日左右更新上月数据；线上ID15未确认实际覆盖范围与更新日，最早及最晚可查月份均以服务校验为准。"
+        },
+        "xy": {
+          "type": "string",
+          "description": "type=circle时必填，高德中心点经度,纬度字符串。"
+        },
+        "wkt": {
+          "type": "string",
+          "description": "type=wkt时必填，闭合高德坐标串x1 y1,x2 y2,...,x1 y1，面积0.005—80平方千米。"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "wkt",
+            "circle"
+          ],
+          "enum_size": 2,
+          "description": "围栏类型，二选一。"
+        },
+        "hours": {
+          "type": "string",
+          "pattern": "^(0|[1-9]|1[0-9]|2[0-3])(,(0|[1-9]|1[0-9]|2[0-3]))*$",
+          "description": "必填，0—23的小时值，多个以英文逗号分隔，如1,2,12。线上ID15正式请求参数表已确认为hours，不使用附件请求示例中的hour。"
+        },
+        "radius": {
+          "type": "string",
+          "description": "type=circle时必填，半径字符串，单位km，0.1—5。"
+        },
+        "dayType": {
+          "type": "string",
+          "enum": [
+            "allday",
+            "weekday",
+            "weekend",
+            "holiday"
+          ],
+          "enum_size": 4,
+          "description": "日期类型：allday不区分日期；weekday工作日；weekend周末；holiday法定放假节假日。"
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "uv"
+          ],
+          "enum_size": 1,
+          "description": "洞察指标，本期文档业务输入和请求示例仅给出uv（客流指数），必填。"
+        }
+      }
+    },
+    "amap_gapi_month_adcode_flow_insight": {
+      "name": "amap_gapi_month_adcode_flow_insight",
+      "title": "客流分析-行政区-月均天级",
+      "description": "客流分析-行政区-月均天级 ### 本接口用于查询指定月份（YYYYMM）、行政区划（adcode）及时间类型（dayType，如工作日/周末/节假日）下的月均天级人群精细化画像标签数据。 #### 关键使用规则 - 所有参数均为必填项。 - 画像标签（profile）必须由用户显式指定，支持以英文逗号分隔的多个标签；若未提供，系统不得自动填充默认值（如 uv、age 等），而应主动引导用户从全部78个可用标签中进行选择。 - 仅当用户明确提供至少一个有效画像标签后，方可发起查询。 - 优先使用交互式表单引导用户选择缺失的必填参数，而非自动填充默认值。 #### 特别提示 - 若用户未指定具体小时信息，应优先使用本工具进行“月均天级”数据的查询。对于需要小时级别精度的数据，请使用专门的小时级数据查询工具。 - 返回字段中 chargeCnt 无意义，请勿解读和解释。",
+      "capability_id": "flow_adcode_daily",
+      "capability_name": "客流分析－行政区－月均天级",
+      "mvp": false,
+      "required": [
+        "dayType",
+        "ds",
+        "adcode",
+        "profile"
+      ],
+      "properties": {
+        "ds": {
+          "type": "string",
+          "pattern": "^[0-9]{4}(0[1-9]|1[0-2])$",
+          "description": "仅支持查询 YYYYMM 格式的单个月份。若当前日期 < 当月6日，最晚可查上上个月；否则最晚可查上个月。可查范围为最晚可查月及其前推11个月（共12个月）。"
+        },
+        "adcode": {
+          "type": "string",
+          "description": "行政区划代码，仅支持单个值。支持查询省级、市级和区县级行政区。"
+        },
+        "dayType": {
+          "type": "string",
+          "enum": [
+            "allday",
+            "weekday",
+            "weekend",
+            "holiday"
+          ],
+          "enum_size": 4,
+          "description": "客流计算时间类型（必选其一）： - `allday`：全部（即取整月所有天数的平均客流）； - `weekday`：工作日（即仅统计周一至周五的平均每日客流）； - `weekend`：周末（即仅统计周六、周日的平均每日客流）； - `holiday`：节假日（即仅统计法定节假日的平均每日客流。）"
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "uv",
+            "age",
+            "sex",
+            "occupation",
+            "company_type",
+            "education",
+            "stage_of_life",
+            "married",
+            "have_children",
+            "family_baby_age",
+            "hc_dist",
+            "property_level",
+            "consumption_level",
+            "dining_consum_level",
+            "housing_price_level",
+            "has_car",
+            "car_brand",
+            "energy_type",
+            "phone_os",
+            "net_op",
+            "phone_price_level",
+            "phone_brand",
+            "phone_model",
+            "frequent_business_trip",
+            "hotel_consume_level",
+            "hotel_type_favorite",
+            "high_consume_shop",
+            "high_consume_hotel",
+            "high_consume_sport",
+            "travel_tool",
+            "trip_mode_r3m",
+            "holiday_trip_r3m",
+            "workday_trip_r3m",
+            "home_aoi_list",
+            "company_aoi_list",
+            "act_sq_list",
+            "act_city_list",
+            "pmnt_province_list",
+            "pmnt_city_list",
+            "pmnt_adcode_list",
+            "pmnt_sq_list",
+            "app_period",
+            "app_category_detail",
+            "app_sub_category_detail",
+            "store_m_food",
+            "store_m_shop",
+            "store_m_sport",
+            "poi_m_all_category",
+            "poi_m_car_sale",
+            "poi_m_car_repair",
+            "poi_m_property",
+            "poi_m_food",
+            "poi_m_life",
+            "poi_m_shop",
+            "poi_m_edu",
+            "poi_m_hotel",
+            "poi_m_motor",
+            "poi_m_car_service",
+            "poi_m_sport",
+            "poi_m_scenic",
+            "poi_m_travel",
+            "poi_m_finance",
+            "poi_m_medical",
+            "brand_m_edu",
+            "brand_m_food",
+            "brand_m_life",
+            "brand_m_shop",
+            "brand_m_hotel",
+            "brand_m_motor",
+            "brand_m_sport",
+            "brand_m_scenic",
+            "brand_m_travel",
+            "brand_m_finance",
+            "brand_m_medical",
+            "brand_m_car_sale",
+            "brand_m_property",
+            "brand_m_car_repair",
+            "brand_m_car_service"
+          ],
+          "enum_size": 78,
+          "description": "【必须由用户明确指定】 画像标签列表，支持多个标签用英文逗号分隔（如：age,sex,consumption_level）。 【关键规则 - 严禁违反】 - 若用户未在请求中明确列出具体标签，**严禁自动填充任何默认值**（如 uv, age 等）； - 此时应主动发起表单确认，将78个标签全部返回给用户选择。’ - 只有在用户明确提供至少一个有效标签后，方可发起查询。 【可选标签】一共78个标签，具体为： `uv`:人口指数;`age`:年龄;`sex`:性别;`education`:学历;`stage_of_life`:人生阶段;`married`:婚否;`have_children`:育否;`family_baby_age`:宝宝年龄;`occupation`:职业;`company_type`:行业;`hc_dist`:职住距离;`property_level`:资产等级;`consumption_level`:消费水平…"
+        }
+      }
+    },
+    "amap_aggregator_route_plan": {
+      "name": "amap_aggregator_route_plan",
+      "title": "路线规划",
+      "description": "路线规划 ### 本接口支持驾车、步行、骑行、公交、纯距离测算五种出行模式。 #### 关键使用规则 - travel_mode 必填：driving/walking/bicycling/transit/distance_only - origin 和 destination 必填，格式为 `经度,纬度` - distance_only 模式下 origin 支持 `|` 分隔多起点（≤100 个） - 驾车模式可指定 strategy（0-45，默认 32） - 公交模式可指定 strategy（0-8，默认 0）和 origin_city/destination_city - distance_only 可指定 distance_type：0=直线/1=驾车（默认）/3=步行（≤5km） #### 无结果契约 - 无可行路线：code=0, data=null, msg=\"未找到可行路线，可尝试其他出行方式\" - 无公交方案：code=0, data=null, msg=\"未找到公交方案，可尝试驾车或骑行\"",
+      "capability_id": "route_plan",
+      "capability_name": "路线规划",
+      "mvp": false,
+      "required": [
+        "travel_mode",
+        "origin",
+        "destination"
+      ],
+      "properties": {
+        "origin": {
+          "type": "string",
+          "description": "起点坐标，格式为 `经度,纬度`。distance_only 模式支持 `|` 分隔多起点，最多 100 个。"
+        },
+        "strategy": {
+          "type": "integer",
+          "description": "路线策略。驾车模式：0-45（默认 32，即避免拥堵+不走高速）；公交模式：0-8（默认 0，即推荐方案）。其余模式忽略此参数。"
+        },
+        "destination": {
+          "type": "string",
+          "description": "终点坐标，格式为 `经度,纬度`。仅支持单个坐标点。"
+        },
+        "origin_city": {
+          "type": "string",
+          "description": "仅 transit 模式：起点城市 citycode（纯数字）。不传时由坐标 regeo 自动推导。"
+        },
+        "travel_mode": {
+          "type": "string",
+          "enum": [
+            "driving",
+            "walking",
+            "bicycling",
+            "transit",
+            "distance_only"
+          ],
+          "enum_size": 5,
+          "description": "出行模式（必选其一）： - `driving`：驾车路线规划 - `walking`：步行路线规划 - `bicycling`：骑行路线规划 - `transit`：公交路线规划（含地铁/公交/步行组合） - `distance_only`：纯距离/时间测算（不返回路线折线）"
+        },
+        "distance_type": {
+          "type": "string",
+          "enum": [
+            "0",
+            "1",
+            "3"
+          ],
+          "enum_size": 3,
+          "description": "仅 distance_only 模式：0=直线距离 / 1=驾车距离（默认）/ 3=步行距离（起点终点间距≤5km 时可用）"
+        },
+        "destination_city": {
+          "type": "string",
+          "description": "仅 transit 模式：终点城市 citycode（纯数字）。不传时由坐标 regeo 自动推导。"
+        }
+      }
+    },
+    "amap_v3_place_detail": {
+      "name": "amap_v3_place_detail",
+      "title": "POI详情查询",
+      "description": "POI详情查询 ### 通过 POI ID 查询某个 POI 详情信息，返回包含名称、地址、经纬度、类型、商圈、评分、照片等完整信息。返回结果结构与关键字搜索的POI信息一致。",
+      "capability_id": "place_detail",
+      "capability_name": "POI 详情查询",
+      "mvp": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "POI唯一标识ID，通过关键字搜索或周边搜索获取"
+        }
+      }
+    },
+    "amap_gapi_month_aoi_flow_insight": {
+      "name": "amap_gapi_month_aoi_flow_insight",
+      "title": "客流分析-AOI-月均天级",
+      "description": "客流分析-AOI-月均天级 ### 本接口用于按指定月份（`YYYYMM`）、AOI 区域（`aoiId`）和时间类型（`dayType`，如“工作日”“周末”“节假日”），查询该 AOI 范围内人群的精细化画像标签数据。 #### 关键使用规则 - 所有参数均为必填项。 - 画像标签（profile）必须由用户显式指定，支持以英文逗号分隔的多个标签；若未提供，系统不得自动填充默认值（如 uv、age 等），而应主动引导用户从全部78个可用标签中进行选择。 - 仅当用户明确提供至少一个有效画像标签后，方可发起查询。 - 优先使用交互式表单引导用户选择缺失的必填参数，而非自动填充默认值。 #### 特别提示 - 若用户未指定具体小时信息，应优先使用本工具进行“月均天级”数据的查询。对于需要小时级别精度的数据，请使用专门的小时级数据查询工具。 - 返回字段中 chargeCnt 无意义，请勿解读和解释。",
+      "capability_id": "flow_aoi_daily",
+      "capability_name": "客流分析－商圈－月均天级",
+      "mvp": true,
+      "required": [
+        "dayType",
+        "ds",
+        "aoiId",
+        "profile"
+      ],
+      "properties": {
+        "ds": {
+          "type": "string",
+          "pattern": "^[0-9]{4}(0[1-9]|1[0-2])$",
+          "description": "仅支持查询 YYYYMM 格式的单个月份。若当前日期 < 当月6日，最晚可查上上个月；否则最晚可查上个月。可查范围为最晚可查月及其前推11个月（共12个月）。"
+        },
+        "aoiId": {
+          "type": "string",
+          "description": "AOI 区域唯一标识 ID。仅支持单个值。"
+        },
+        "dayType": {
+          "type": "string",
+          "enum": [
+            "allday",
+            "weekday",
+            "weekend",
+            "holiday"
+          ],
+          "enum_size": 4,
+          "description": "客流计算时间类型（必选其一）： - `allday`：全部（即取整月所有天数的平均客流）； - `weekday`：工作日（即仅统计周一至周五的平均每日客流）； - `weekend`：周末（即仅统计周六、周日的平均每日客流）； - `holiday`：节假日（即仅统计法定节假日的平均每日客流。）"
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "uv",
+            "age",
+            "sex",
+            "occupation",
+            "company_type",
+            "education",
+            "stage_of_life",
+            "married",
+            "have_children",
+            "family_baby_age",
+            "hc_dist",
+            "property_level",
+            "consumption_level",
+            "dining_consum_level",
+            "housing_price_level",
+            "has_car",
+            "car_brand",
+            "energy_type",
+            "phone_os",
+            "net_op",
+            "phone_price_level",
+            "phone_brand",
+            "phone_model",
+            "frequent_business_trip",
+            "hotel_consume_level",
+            "hotel_type_favorite",
+            "high_consume_shop",
+            "high_consume_hotel",
+            "high_consume_sport",
+            "travel_tool",
+            "trip_mode_r3m",
+            "holiday_trip_r3m",
+            "workday_trip_r3m",
+            "home_aoi_list",
+            "company_aoi_list",
+            "act_sq_list",
+            "act_city_list",
+            "pmnt_province_list",
+            "pmnt_city_list",
+            "pmnt_adcode_list",
+            "pmnt_sq_list",
+            "app_period",
+            "app_category_detail",
+            "app_sub_category_detail",
+            "store_m_food",
+            "store_m_shop",
+            "store_m_sport",
+            "poi_m_all_category",
+            "poi_m_car_sale",
+            "poi_m_car_repair",
+            "poi_m_property",
+            "poi_m_food",
+            "poi_m_life",
+            "poi_m_shop",
+            "poi_m_edu",
+            "poi_m_hotel",
+            "poi_m_motor",
+            "poi_m_car_service",
+            "poi_m_sport",
+            "poi_m_scenic",
+            "poi_m_travel",
+            "poi_m_finance",
+            "poi_m_medical",
+            "brand_m_edu",
+            "brand_m_food",
+            "brand_m_life",
+            "brand_m_shop",
+            "brand_m_hotel",
+            "brand_m_motor",
+            "brand_m_sport",
+            "brand_m_scenic",
+            "brand_m_travel",
+            "brand_m_finance",
+            "brand_m_medical",
+            "brand_m_car_sale",
+            "brand_m_property",
+            "brand_m_car_repair",
+            "brand_m_car_service"
+          ],
+          "enum_size": 78,
+          "description": "【必须由用户明确指定】 画像标签列表，支持多个标签用英文逗号分隔（如：age,sex,consumption_level）。 【关键规则 - 严禁违反】 - 若用户未在请求中明确列出具体标签，**严禁自动填充任何默认值**（如 uv, age 等）； - 此时应主动发起表单确认，将78个标签全部返回给用户选择。’ - 只有在用户明确提供至少一个有效标签后，方可发起查询。 【可选标签】一共78个标签，具体为： `uv`:人口指数;`age`:年龄;`sex`:性别;`education`:学历;`stage_of_life`:人生阶段;`married`:婚否;`have_children`:育否;`family_baby_age`:宝宝年龄;`occupation`:职业;`company_type`:行业;`hc_dist`:职住距离;`property_level`:资产等级;`consumption_level`:消费水平…"
+        }
+      }
+    }
+  },
+  "response_shapes": {
+    "amap_gapi_month_wkt_pmnt_insight": {
+      "request": {
+        "type": "circle",
+        "xy": "104.0817,30.6570",
+        "radius": "1",
+        "ds": "202609",
+        "statsType": "home",
+        "profile": "uv,age,sex,consumption_level,dining_consum_level",
+        "poiDetail": "false",
+        "tgi": "false"
+      },
+      "response_excerpt": {
+        "code": 0,
+        "message": "请求成功",
+        "detail": "",
+        "data": {
+          "chargeCnt": 2.5,
+          "query": {
+            "uv": 95757,
+            "consumption_level": {
+              "高": 0.099414,
+              "低": 0.117429,
+              "中高": 0.269068,
+              "中": 0.51409
+            },
+            "dining_consum_level": {
+              "400-499": 0.000152,
+              "500-": 0.001524,
+              "300-399": 0.001744,
+              "200-299": 0.006864,
+              "100-199": 0.038856,
+              "50-99": 0.391674,
+              "0-49": 0.559185
+            },
+            "age": {
+              "≥65": 0.042451,
+              "60-64": 0.044767,
+              "55-59": 0.074019,
+              "19-24": 0.085923,
+              "50-54": 0.10662,
+              "45-49": 0.112293,
+              "30-34": 0.120633,
+              "40-44": 0.126183,
+              "25-29": 0.136861,
+              "35-39": 0.150251
+            },
+            "sex": {
+              "女": 0.459404,
+              "男": 0.540596
+            }
+          },
+          "tgi": null,
+          "poiInfoDetail": null
+        }
+      },
+      "notes": [
+        "MCP 结果包在 result.content[0].text 的一段 JSON 字符串里",
+        "consumption_level 用中文档位键 高/中高/中/低；dining_consum_level 是价格段占比",
+        "sex 用 女/男；uv 是相对指数，不是人数",
+        "chargeCnt=2.5 积分（6 个画像标签 + 1 个围栏）"
+      ]
+    },
+    "amap_gapi_poi_query_category_brand_cnt": {
+      "request": {
+        "type": "circle",
+        "typeInfo": "104.0817,30.6570,1",
+        "brandOrCategory": "category",
+        "code": "050300",
+        "ds": "202609"
+      },
+      "response_excerpt": {
+        "code": 0,
+        "message": "请求成功",
+        "detail": "",
+        "data": {
+          "count": [
+            {
+              "code": "050300",
+              "total": 155
+            }
+          ],
+          "chargeCnt": 0.5
+        }
+      },
+      "notes": [
+        "code=050300（快餐厅）在成都春熙路 1km 圆形、月份 202609 返回 155 条点位",
+        "chargeCnt=0.5 积分"
+      ]
+    },
+    "amap_v3_place_text": {
+      "request": {
+        "keywords": "春熙路",
+        "city": "成都",
+        "citylimit": true
+      },
+      "response_excerpt": {
+        "status": "1",
+        "info": "OK",
+        "infocode": "10000",
+        "count": "100",
+        "pois": [
+          {
+            "id": "<poi_id>",
+            "name": "<poi_name>",
+            "type": "购物服务;特色商业街;特色商业街",
+            "typecode": "061000",
+            "address": "<address>",
+            "location": "104.077774,30.655544",
+            "pname": "四川省",
+            "cityname": "成都市",
+            "adname": "锦江区",
+            "keytag": "特色街区"
+          }
+        ]
+      },
+      "notes": [
+        "返回标准高德 v3 POI 结构（含 keytag=商圈 的热点地名条目）",
+        "响应里没有 aoiId 字段，无法直接得到商圈 AOI 标识"
+      ]
+    }
+  }
+}

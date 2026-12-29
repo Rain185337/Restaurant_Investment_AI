@@ -1,27 +1,1514 @@
-"""T6 报告构建接口桩（由 T6 实现，签名冻结）。"""
+"""T6 报告构建：把 CalcResult / RevenueEstimate / ComparisonResult 组装成中文投资分析报告。
+
+模板优先（不接真实 LLM、不访问网络）；不重新计算财务数字，只消费契约对象。
+- ``build_report(version, calc, revenue=None, comparisons=None) -> ReportData``
+- ``to_markdown(report) -> str``
+
+报告结构（sections 顺序）：执行摘要 → 关键指标 → 位置依据 → 成本拆分 → 回本与保本 →
+三情景 → 敏感性结论 → 画像适配说明 →（方案对比，若有）→ 风险与核实清单 →
+数据来源/假设附录 → 免责声明。``ReportData.markdown`` 为完整中文 Markdown。
+"""
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from ria.contracts import (
+    COST_PARAM_LABELS,
+    DAY_TYPE_LABELS,
+    EXPERIENCE_LABELS,
+    INVOLVEMENT_LABELS,
+    RISK_LABELS,
+    SEVERITY_LABELS,
+    SOURCE_KIND_LABELS,
+    STORE_TYPE_LABELS,
+    AppliedRule,
+    Assumption,
     CalcResult,
     ComparisonResult,
+    ComparisonRow,
+    CostParams,
     PlanVersion,
+    RangeValue,
     ReportData,
+    ReportSection,
     RevenueEstimate,
+    RiaValidationError,
+    RiskItem,
+    SiteSnapshot,
+    SourceRef,
+    UserProfile,
+    now_iso,
+    snapshot_competition_count,
+    snapshot_competition_density,
+    snapshot_day_traffic,
+    snapshot_demographic,
+    snapshot_walk_area_km2,
 )
+from ria.report.advice import (
+    DISCLAIMER,
+    build_executive_summary,
+    conditional_statements,
+    soften_absolute_wording,
+    top_verifications,
+    worst_case_cash_need,
+)
+from ria.report.config import load_profile_rules_config, payback_threshold_months
+from ria.report.formatting import fmoney, fmonths, fnum, fpct, frange
+from ria.report.risks import evaluate_risks
+from ria.report.rules import apply_profile_rules
+
+__all__ = ["build_report", "to_markdown", "render_markdown"]
+
+_SCENARIO_ORDER = ("optimistic", "neutral", "pessimistic")
+_SCENARIO_LABELS = {"optimistic": "乐观", "neutral": "中性", "pessimistic": "悲观"}
+_DAY_ORDER = ("workday", "weekend", "holiday")
+_RISK_PREF_LABELS = {"conservative": "保守", "balanced": "均衡", "aggressive": "进取"}
+_CALIBRATION_LABELS = {
+    "reference_store": "参考店校准（同品牌/同品类参考店）",
+    "category_benchmark": "品类基准 × 相对热度",
+    "uncalibrated": "未校准（缺少参考店与品类基准）",
+}
+#: 非 CostParams 字段的展示标签
+_EXTRA_FIELD_LABELS = {
+    "total_initial_investment": "初始投入（元）",
+    "payback_threshold_months": "回本风险阈值（月）",
+    "capture_rate": "捕获率（提示系数）",
+    "pessimistic_scenario_display": "是否展示悲观情景",
+}
+
+
+# ---------------------------------------------------------------------------
+# 输入归一化（容忍 None / Mapping / 契约对象）
+# ---------------------------------------------------------------------------
+
+
+def _as_version(value: Any) -> Optional[PlanVersion]:
+    if value is None:
+        return None
+    if isinstance(value, PlanVersion):
+        return value
+    if isinstance(value, Mapping):
+        return PlanVersion.from_dict(value)
+    raise RiaValidationError(f"version 需为 PlanVersion 或映射，收到 {type(value).__name__}")
+
+
+def _as_calc(value: Any, version: Optional[PlanVersion]) -> CalcResult:
+    if isinstance(value, CalcResult):
+        return value
+    if isinstance(value, Mapping) and value:
+        return CalcResult.from_dict(value)
+    if value is None and version is not None and version.calc is not None:
+        return version.calc
+    raise RiaValidationError("生成报告需要测算结果 CalcResult（calc 不能为空）")
+
+
+def _as_revenue(value: Any, version: Optional[PlanVersion]) -> Optional[RevenueEstimate]:
+    if isinstance(value, RevenueEstimate):
+        return value
+    if isinstance(value, Mapping) and value:
+        return RevenueEstimate.from_dict(value)
+    if value is None and version is not None and version.revenue is not None:
+        return version.revenue
+    return None
+
+
+def _as_snapshot(value: Any, version: Optional[PlanVersion]) -> Optional[SiteSnapshot]:
+    if isinstance(value, SiteSnapshot):
+        return value
+    if isinstance(value, Mapping) and value:
+        return SiteSnapshot.from_dict(value)
+    if value is None and version is not None and version.snapshot is not None:
+        return version.snapshot
+    return None
+
+
+def _as_comparisons(value: Any) -> Optional[ComparisonResult]:
+    if value is None:
+        return None
+    if isinstance(value, ComparisonResult):
+        return value
+    if isinstance(value, Mapping) and value:
+        return ComparisonResult.from_dict(value)
+    raise RiaValidationError(
+        f"comparisons 需为 ComparisonResult 或映射，收到 {type(value).__name__}"
+    )
+
+
+def _collect_unconfirmed_fields(version: Optional[PlanVersion]) -> list[str]:
+    """从 version.extra 读取未确认字段（兼容 unconfirmed_fields 与 slots 两种写法）。"""
+    if version is None:
+        return []
+    extra = version.extra or {}
+    found: list[str] = []
+    raw = extra.get("unconfirmed_fields")
+    if isinstance(raw, (list, tuple, set)):
+        for item in raw:
+            if isinstance(item, Mapping):
+                item = item.get("field_id") or item.get("field") or item.get("name") or ""
+            text = str(item or "").strip()
+            if text:
+                found.append(text)
+    slots = extra.get("slots")
+    if isinstance(slots, Mapping):
+        for field_id, slot in slots.items():
+            status = (
+                slot.get("status") if isinstance(slot, Mapping) else getattr(slot, "status", None)
+            )
+            if status == "ai_inferred_unconfirmed":
+                found.append(str(field_id))
+    # 去重保序
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in found:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 来源编号表（每个数值旁标注 [S#] 来源标签）
+# ---------------------------------------------------------------------------
+
+
+class _SourceIndex:
+    """来源登记与编号：去重后分配 S1、S2…，同时产出引用标记。"""
+
+    def __init__(self) -> None:
+        self.sources: list[SourceRef] = []
+        self._ids: dict[tuple, int] = {}
+
+    def add(self, source: Optional[SourceRef], fallback_label: str = "模型假设") -> str:
+        src = source if isinstance(source, SourceRef) else None
+        if src is None:
+            src = SourceRef.assumption(fallback_label or "模型假设")
+        key = (
+            src.kind,
+            src.label,
+            src.url,
+            src.tool,
+            src.month,
+            src.note,
+            bool(src.is_mock),
+        )
+        idx = self._ids.get(key)
+        if idx is None:
+            self.sources.append(src)
+            idx = len(self.sources)
+            self._ids[key] = idx
+        suffix = ""
+        if src.is_mock and "mock" not in src.label.lower():
+            suffix = "（示例数据 mock）"
+        return f"[S{idx}] {src.label}{suffix}"
+
+    def table_rows(self) -> list[list[str]]:
+        rows: list[list[str]] = []
+        for i, src in enumerate(self.sources, start=1):
+            location = _safe_url(src.url) or src.tool or src.note or "—"
+            rows.append(
+                [
+                    f"S{i}",
+                    SOURCE_KIND_LABELS.get(src.kind, src.kind),
+                    src.label,
+                    location,
+                    src.month or "—",
+                    "是（mock）" if src.is_mock else "否",
+                ]
+            )
+        return rows
+
+
+def _safe_url(url: Optional[str]) -> str:
+    """展示用链接：去掉查询串，避免把带参数的地址写进报告。"""
+    if not url:
+        return ""
+    text = str(url)
+    return text.split("?", 1)[0]
+
+
+def _is_mock_data(
+    calc: CalcResult,
+    revenue: Optional[RevenueEstimate],
+    snapshot: Optional[SiteSnapshot],
+) -> bool:
+    flags = [bool(s.is_mock) for s in calc.sources]
+    if revenue is not None:
+        flags.append(bool(revenue.is_mock))
+        flags.extend(bool(s.is_mock) for s in revenue.sources)
+    if snapshot is not None:
+        flags.append(bool(snapshot.is_mock) or bool(snapshot.site.is_mock))
+        flags.extend(bool(s.is_mock) for s in snapshot.sources)
+    return any(flags)
+
+
+# ---------------------------------------------------------------------------
+# 公共小工具
+# ---------------------------------------------------------------------------
+
+
+def _fmt_rule_value(value: Any) -> str:
+    if value is None:
+        return "—"
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    if isinstance(value, (int, float)):
+        number = float(value)
+        if abs(number) >= 1000:
+            return f"{number:,.0f}"
+        return f"{number:,.4g}"
+    return str(value)
+
+
+def _field_label(field: str) -> str:
+    if not field:
+        return "—"
+    label = _EXTRA_FIELD_LABELS.get(field) or COST_PARAM_LABELS.get(field)
+    return f"{label}（{field}）" if label else field
+
+
+def _table(title: str, headers: Sequence[str], rows: Sequence[Sequence[str]], note: str = "") -> dict[str, Any]:
+    return {
+        "title": title,
+        "headers": [str(h) for h in headers],
+        "rows": [[str(c) for c in row] for row in rows],
+        "note": note,
+    }
+
+
+def _snapshot_source_tag(
+    snapshot: SiteSnapshot, index: _SourceIndex, hints: Sequence[str] = ()
+) -> str:
+    for src in snapshot.sources:
+        text = f"{src.tool or ''} {src.label or ''}"
+        if any(hint in text for hint in hints):
+            return index.add(src)
+    if snapshot.sources:
+        return index.add(snapshot.sources[0])
+    return index.add(
+        SourceRef.mcp(
+            tool="snapshot",
+            month=snapshot.month,
+            label="位置数据快照（未标注具体工具）",
+            is_mock=bool(snapshot.is_mock),
+        )
+    )
+
+
+def _softened_texts(items: Iterable[Any]) -> list[str]:
+    out: list[str] = []
+    for raw in items:
+        text = soften_absolute_wording(raw).strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 各章节
+# ---------------------------------------------------------------------------
+
+
+def _section_summary(summary: str) -> ReportSection:
+    return ReportSection(key="executive_summary", title="执行摘要", body=summary, level=2)
+
+
+def _build_key_metrics(
+    calc: CalcResult,
+    revenue: Optional[RevenueEstimate],
+    profile: Optional[UserProfile],
+    index: _SourceIndex,
+) -> tuple[list[dict[str, Any]], ReportSection]:
+    src_user = SourceRef.user("用户输入：初始投入与月度经营参数")
+    src_calc = SourceRef.assumption("确定性测算口径（初始投入/月营收/月成本/月净利/回本，见假设附录）")
+    src_be = SourceRef.assumption("保本口径：固定月成本 ÷（客单价 × 营业天数 ×（1 - 变动成本率））")
+
+    metrics: list[dict[str, Any]] = []
+
+    def add(label: str, value: str, unit: str, source: SourceRef) -> None:
+        metrics.append(
+            {"label": label, "value": value, "unit": unit, "source": index.add(source)}
+        )
+
+    add("初始投入", fmoney(calc.total_initial_investment, symbol=False), "元", src_user)
+    if revenue is not None:
+        add(
+            "月营收区间（低 ~ 高）",
+            f"{fmoney(revenue.monthly_revenue.low, symbol=False)} ~ "
+            f"{fmoney(revenue.monthly_revenue.high, symbol=False)}",
+            "元/月",
+            revenue.monthly_revenue.source
+            or SourceRef.assumption("营收区间估算来源（见位置依据）"),
+        )
+    add("月营收（中性）", fmoney(calc.monthly_revenue, symbol=False), "元/月", src_calc)
+    add("月总成本（中性）", fmoney(calc.monthly_total_cost, symbol=False), "元/月", src_calc)
+    add("月净利（中性）", fmoney(calc.monthly_net_profit, symbol=False), "元/月", src_calc)
+    add("净利率", fpct(calc.profit_margin), "", src_calc)
+    add(
+        "静态回本",
+        fmonths(calc.payback_months) if calc.payback_months is not None else "不可回本",
+        "",
+        src_calc,
+    )
+    add("累计现金流转正", fmonths(calc.cumulative_payback_month), "", src_calc)
+    if calc.break_even_daily_customers is not None:
+        rounded = calc.break_even_daily_customers_rounded
+        value = fnum(calc.break_even_daily_customers, 1)
+        unit = "人/日" + (f"（约 {rounded} 人/日）" if rounded is not None else "")
+        add("保本日客流", value, unit, src_be)
+    if calc.break_even_monthly_revenue is not None:
+        add(
+            "保本月营收",
+            fmoney(calc.break_even_monthly_revenue, symbol=False),
+            "元/月",
+            src_be,
+        )
+
+    budget = calc.budget if calc.budget is not None else (profile.budget if profile else None)
+    if budget is not None:
+        if calc.budget_status == "over" or calc.total_initial_investment > budget:
+            exceeded = calc.budget_exceeded or max(0.0, calc.total_initial_investment - budget)
+            add("预算状态", f"超支 {fmoney(exceeded)}", f"（总预算 {fmoney(budget)}）", src_user)
+        else:
+            remaining = calc.budget_remaining
+            if remaining is None:
+                remaining = max(0.0, budget - calc.total_initial_investment)
+            add("预算状态", f"预算内（剩余 {fmoney(remaining)}）", "", src_user)
+
+    rows = [[m["label"], m["value"], m["unit"], m["source"]] for m in metrics]
+    section = ReportSection(
+        key="key_metrics",
+        title="关键指标表",
+        body=(
+            "下表为本次测算的关键指标。每个数字都标注了来源编号（[S#] 对应「数据来源与假设附录」）；"
+            "金额单位为人民币元，回本周期单位为月，税后/费后口径见附录说明。"
+        ),
+        level=2,
+        tables=[_table("关键指标", ["指标", "数值", "单位", "来源"], rows)],
+    )
+    return metrics, section
+
+
+def _build_location_section(
+    profile: Optional[UserProfile],
+    params: CostParams,
+    snapshot: Optional[SiteSnapshot],
+    revenue: Optional[RevenueEstimate],
+    index: _SourceIndex,
+    *,
+    is_mock: bool,
+    month: str,
+    site_name: str,
+    store_label: str,
+) -> ReportSection:
+    site = snapshot.site if snapshot is not None else None
+    address = site.address if site is not None else ""
+    city = (site.city if site is not None else None) or (profile.city if profile else None) or ""
+    district = (
+        (site.business_district if site is not None else None)
+        or (profile.business_district if profile else None)
+        or ""
+    )
+    location_text = "/".join(p for p in (str(city), str(district)) if p) or "未提供"
+    mock_label = "示例数据（mock）— 非真实 MCP 返回" if is_mock else "非示例数据（用户输入/公开资料/模型假设）"
+
+    body_parts = [
+        f"点位：{site_name}（{store_label}）；地址：{address or '未提供'}；城市/商圈：{location_text}。",
+        f"统计月份：{month}；数据标识：{mock_label}。",
+        (
+            "口径说明：以下「客流指数 / uv_index / TGI」均为相对指数，**不是人数、非实时**；"
+            "数据为月级汇总，不能直接等同于某一天的实际客流；占比为 0~1 的小数。"
+        ),
+    ]
+    tables: list[dict[str, Any]] = []
+
+    if snapshot is None:
+        body_parts.append("未提供位置数据快照（SiteSnapshot），位置依据为空；相关结论仅基于参数与营收预估假设。")
+    else:
+        # a) 日型客流指数
+        day_src = _snapshot_source_tag(snapshot, index, ("天级",))
+        day_rows = []
+        for day_type in _DAY_ORDER:
+            value = snapshot_day_traffic(snapshot, day_type)
+            if value is not None:
+                day_rows.append([DAY_TYPE_LABELS.get(day_type, day_type), f"{fnum(value, 1)} 指数", day_src])
+        if day_rows:
+            tables.append(
+                _table(
+                    "日型客流指数（月均天级）",
+                    ["日型", "客流指数（相对指数，非人数）", "来源"],
+                    day_rows,
+                    note="指数仅表示相对热度，不是人数、非实时；不能直接当客流预估。",
+                )
+            )
+
+        # b) 客群结构
+        demo_src = _snapshot_source_tag(snapshot, index, ("常驻", "客群"))
+        demo_rows: list[list[str]] = []
+        uv_index = snapshot_demographic(snapshot, "uv_index")
+        if isinstance(uv_index, (int, float)):
+            demo_rows.append(["客群规模指数（uv_index）", f"{fnum(uv_index, 1)} 指数", demo_src])
+        tgi = snapshot_demographic(snapshot, "tgi")
+        if isinstance(tgi, Mapping) and tgi:
+            top_tgi = sorted(tgi.items(), key=lambda kv: -float(kv[1]))[:3]
+            demo_rows.append(
+                ["TGI（1.0 = 城市基准）", "；".join(f"{k} {float(v):.2f}" for k, v in top_tgi), demo_src]
+            )
+        elif isinstance(tgi, (int, float)):
+            demo_rows.append(["TGI（1.0 = 城市基准）", f"{float(tgi):.2f}", demo_src])
+        resident = snapshot_demographic(snapshot, "resident_ratio")
+        if isinstance(resident, (int, float)):
+            demo_rows.append(["居住人口占比", fpct(resident), demo_src])
+        work = snapshot_demographic(snapshot, "work_ratio")
+        if isinstance(work, (int, float)):
+            demo_rows.append(["工作人口占比", fpct(work), demo_src])
+        consumption = snapshot_demographic(snapshot, "consumption_level")
+        if isinstance(consumption, Mapping) and consumption:
+            demo_rows.append(
+                [
+                    "消费水平分布",
+                    f"高 {fpct(consumption.get('high'))} / 中 {fpct(consumption.get('mid'))} / 低 {fpct(consumption.get('low'))}",
+                    demo_src,
+                ]
+            )
+        dining = snapshot_demographic(snapshot, "dining_preference")
+        if isinstance(dining, Mapping) and dining:
+            top_dining = sorted(dining.items(), key=lambda kv: -float(kv[1]))[:3]
+            demo_rows.append(
+                [
+                    "餐饮偏好（占比前三）",
+                    "、".join(f"{k} {float(v) * 100:.1f}%" for k, v in top_dining),
+                    demo_src,
+                ]
+            )
+        if demo_rows:
+            tables.append(
+                _table("客群结构指标", ["指标", "数值", "来源"], demo_rows, note="占比为 0~1 小数，指数为相对指数。")
+            )
+
+        # c) 竞争供给
+        competition = snapshot.competition or {}
+        comp_rows: list[list[str]] = []
+        count = snapshot_competition_count(snapshot)
+        density = snapshot_competition_density(snapshot)
+        if count is not None or density is not None or competition:
+            comp_src = _snapshot_source_tag(snapshot, index, ("点位数量", "竞争"))
+            if competition.get("category_name"):
+                comp_rows.append(["同类分类", str(competition["category_name"]), comp_src])
+            if count is not None:
+                comp_rows.append(["同类型点位数量", f"{count} 家", comp_src])
+            if density is not None:
+                comp_rows.append(["点位密度", f"{density:.2f} 家/km²", comp_src])
+            radius = competition.get("radius_m")
+            if isinstance(radius, (int, float)):
+                comp_rows.append(["统计半径", f"{float(radius):,.0f} 米", comp_src])
+            if competition.get("items_truncated"):
+                comp_rows.append(["点位明细", "明细受接口上限截断（仅展示前若干条）", comp_src])
+            tables.append(_table("竞争供给", ["指标", "数值", "来源"], comp_rows))
+
+        # d) 可达圈
+        walk_area = snapshot_walk_area_km2(snapshot, 15)
+        if walk_area is not None:
+            reach_src = _snapshot_source_tag(snapshot, index, ("可达",))
+            tables.append(
+                _table(
+                    "可达圈",
+                    ["指标", "数值", "来源"],
+                    [["步行 15 分钟可达圈面积", f"{float(walk_area):,.2f} km²", reach_src]],
+                )
+            )
+
+    # e) 位置 → 营收预估
+    if revenue is not None:
+        body_parts.append(
+            "营收预估校准方式："
+            f"{_CALIBRATION_LABELS.get(revenue.calibration, revenue.calibration)}"
+            f"（{revenue.calibration_note or '未提供说明'}）；营收与客流为区间估算，不是实测营业额。"
+        )
+        revenue_rows: list[list[str]] = []
+
+        def add_range(label: str, rv: Optional[RangeValue], kind: str) -> None:
+            if rv is None:
+                return
+            tag = index.add(
+                rv.source,
+                "营收模型假设（来源未标注）",
+            )
+            revenue_rows.append([label, frange(rv, kind), tag])
+
+        add_range("预估日客流（低 ~ 高）", revenue.daily_customers, "people")
+        add_range("预估客单价（低 ~ 高）", revenue.average_order_value, "money")
+        add_range("预估月营收（低 ~ 高）", revenue.monthly_revenue, "money")
+        add_range("捕获率（每单位指数对应客流）", revenue.capture_rate, "number")
+        add_range("相对热度系数", revenue.relative_heat, "number")
+        add_range("竞争修正系数", revenue.competition_adjustment, "number")
+        add_range("可达修正系数", revenue.reach_adjustment, "number")
+        if revenue_rows:
+            tables.append(
+                _table(
+                    "位置 → 营收预估（区间）",
+                    ["指标", "区间（低 ~ 高）", "来源"],
+                    revenue_rows,
+                    note="区间为估算值：低/中/高三档用于测算区间；日客流单位为 人/日，客单价为 元/人，月营收为 元/月。",
+                )
+            )
+    else:
+        body_parts.append("未提供营收预估（RevenueEstimate），位置 → 营收链路缺失，营收相关结论仅来自参数输入。")
+
+    return ReportSection(
+        key="location_basis",
+        title="位置依据",
+        body="\n\n".join(body_parts),
+        level=2,
+        tables=tables,
+    )
+
+
+def _build_cost_section(
+    calc: CalcResult, profile: Optional[UserProfile], index: _SourceIndex
+) -> ReportSection:
+    total = float(calc.total_initial_investment or 0.0)
+    body_parts = [
+        (
+            f"初始投入合计 {fmoney(total)}（一次性投入各项之和）；月度总成本（稳态月）"
+            f"{fmoney(calc.monthly_total_cost)}，其中固定月成本 {fmoney(calc.fixed_monthly_costs)}。"
+        ),
+        "口径：月度数字为稳态月基准值（不含爬坡期影响）；比例型成本（食材、税费、平台佣金、品牌权益金）按营收计提，其余为固定月成本。",
+    ]
+    budget = calc.budget if calc.budget is not None else (profile.budget if profile else None)
+    if budget is not None:
+        if calc.budget_status == "over" or total > budget:
+            body_parts.append(
+                f"预算对照：总预算 {fmoney(budget)}，初始投入超出 {fmoney(max(0.0, calc.budget_exceeded or (total - budget)))}。"
+            )
+        else:
+            body_parts.append(f"预算对照：总预算 {fmoney(budget)}，初始投入在预算之内。")
+
+    tables: list[dict[str, Any]] = []
+    if calc.initial_investment_items:
+        rows: list[list[str]] = []
+        for item in calc.initial_investment_items:
+            label = item.label or COST_PARAM_LABELS.get(item.key, item.key)
+            share = f"{item.amount / total * 100:.1f}%" if total > 0 else "—"
+            rows.append(
+                [label, fmoney(item.amount, symbol=False), share, index.add(item.source, "用户输入/模型假设")]
+            )
+        rows.append(["合计", fmoney(total, symbol=False), "100.0%" if total > 0 else "—", "—"])
+        tables.append(
+            _table("一次性投入明细", ["项目", "金额（元）", "占初始投入", "来源"], rows)
+        )
+    else:
+        body_parts.append("测算结果未提供一次性投入明细（initial_investment_items 为空）。")
+
+    monthly_total = float(calc.monthly_total_cost or 0.0)
+    if calc.monthly_cost_items:
+        mrows: list[list[str]] = []
+        for item in calc.monthly_cost_items:
+            label = item.label or COST_PARAM_LABELS.get(item.key, item.key)
+            share = f"{item.amount / monthly_total * 100:.1f}%" if monthly_total > 0 else "—"
+            nature = "经常性" if item.is_recurring else "—"
+            mrows.append(
+                [
+                    label,
+                    fmoney(item.amount, symbol=False),
+                    share,
+                    nature,
+                    index.add(item.source, "用户输入/模型假设"),
+                ]
+            )
+        mrows.append(
+            [
+                "合计",
+                fmoney(monthly_total, symbol=False),
+                "100.0%" if monthly_total > 0 else "—",
+                "—",
+                "—",
+            ]
+        )
+        tables.append(
+            _table("月度成本明细（稳态月）", ["项目", "月金额（元）", "占月成本", "性质", "来源"], mrows)
+        )
+    else:
+        body_parts.append("测算结果未提供月度成本明细（monthly_cost_items 为空）。")
+
+    return ReportSection(
+        key="cost_breakdown",
+        title="成本拆分",
+        body="\n\n".join(body_parts),
+        level=2,
+        tables=tables,
+    )
+
+
+def _build_payback_section(
+    calc: CalcResult,
+    profile: Optional[UserProfile],
+    index: _SourceIndex,
+    config: Mapping[str, Any],
+) -> ReportSection:
+    risk_preference = profile.risk_preference if profile is not None else None
+    pref_label = _RISK_PREF_LABELS.get(risk_preference or "", "默认")
+    threshold = payback_threshold_months(risk_preference, config)
+    payback = calc.payback_months
+
+    src_calc = SourceRef.assumption("确定性测算口径：静态回本 = 初始投入 ÷ 稳态月净利")
+    src_be = SourceRef.assumption("保本口径：固定月成本 ÷（客单价 × 营业天数 ×（1 - 变动成本率））")
+    src_rule = SourceRef.assumption(
+        "画像规则配置 config/profile_rules.yaml（回本风险阈值）",
+        note=f"配置项：risks.payback_threshold_months.{risk_preference or 'default'}",
+    )
+    src_user = SourceRef.user("用户输入：初始投入、月度经营参数与预算")
+    calc_tag = index.add(src_calc)
+    be_tag = index.add(src_be)
+    rule_tag = index.add(src_rule)
+    user_tag = index.add(src_user)
+
+    if payback is None:
+        verdict = (
+            f"按当前参数，静态口径下无法回本（{calc.payback_note or '稳态月净利不足以回本'}）；"
+            f"你（{pref_label}）的回本风险阈值为 {threshold:.0f} 个月。"
+        )
+    elif payback <= threshold:
+        verdict = (
+            f"按你（{pref_label}）的 {threshold:.0f} 个月回本风险阈值：当前静态回本 {fmonths(payback)}，"
+            "在阈值之内（前提：客流与成本假设成立）。"
+        )
+    else:
+        verdict = (
+            f"按你（{pref_label}）的 {threshold:.0f} 个月回本风险阈值：当前静态回本 {fmonths(payback)}，"
+            f"超出阈值约 {payback - threshold:,.1f} 个月。"
+        )
+
+    rows: list[list[str]] = [
+        [
+            "静态回本（初始投入 ÷ 稳态月净利）",
+            fmonths(payback) + (f"（{calc.payback_note}）" if calc.payback_note and payback is not None else ""),
+            calc_tag,
+        ],
+        ["累计净现金流回正月份（含爬坡期）", fmonths(calc.cumulative_payback_month), calc_tag],
+        ["回本风险阈值（按风险偏好）", f"{threshold:.0f} 个月（{pref_label}）", rule_tag],
+    ]
+    if calc.break_even_daily_customers is not None:
+        rounded = calc.break_even_daily_customers_rounded
+        be_text = fnum(calc.break_even_daily_customers, 1) + " 人/日"
+        if rounded is not None:
+            be_text += f"（约 {rounded} 人/日）"
+        rows.append(["保本日客流", be_text, be_tag])
+    if calc.break_even_monthly_revenue is not None:
+        rows.append(["保本月营收", fmoney(calc.break_even_monthly_revenue), be_tag])
+    rows.append(["固定月成本", fmoney(calc.fixed_monthly_costs), calc_tag])
+    if calc.monthly_roi is not None or calc.annual_roi is not None:
+        rows.append(
+            ["月 ROI / 年化 ROI", f"{fpct(calc.monthly_roi)} / {fpct(calc.annual_roi)}", calc_tag]
+        )
+
+    budget = calc.budget if calc.budget is not None else (profile.budget if profile else None)
+    if budget is not None:
+        rows.append(["总预算", fmoney(budget), user_tag])
+        if calc.budget_status == "over" or calc.total_initial_investment > budget:
+            exceeded = calc.budget_exceeded or max(0.0, calc.total_initial_investment - budget)
+            rows.append(["预算状态", f"超支 {fmoney(exceeded)}", user_tag])
+        else:
+            remaining = calc.budget_remaining
+            if remaining is None:
+                remaining = max(0.0, budget - calc.total_initial_investment)
+            rows.append(["预算状态", f"预算内（剩余 {fmoney(remaining)}）", user_tag])
+
+    body = (
+        verdict
+        + "\n\n"
+        + "口径：静态回本 = 初始投入 ÷ 稳态月净利（未折现）；累计净现金流回正月份含爬坡期（若启用）。"
+        "保本日客流 = 固定月成本 ÷（客单价 × 营业天数 ×（1 - 变动成本率））。"
+    )
+    return ReportSection(
+        key="payback_breakeven",
+        title="回本与保本",
+        body=body,
+        level=2,
+        tables=[_table("回本与保本指标", ["指标", "数值", "来源"], rows)],
+    )
+
+
+def _build_scenarios_section(
+    calc: CalcResult,
+    profile: Optional[UserProfile],
+    index: _SourceIndex,
+    config: Mapping[str, Any],
+) -> ReportSection:
+    params_snapshot = calc.params_snapshot or {}
+    opt_mult = params_snapshot.get("optimistic_traffic_multiplier", 1.2)
+    pess_mult = params_snapshot.get("pessimistic_traffic_multiplier", 0.8)
+    opt_delta = params_snapshot.get("optimistic_material_delta", -0.02)
+    pess_delta = params_snapshot.get("pessimistic_material_delta", 0.02)
+    scenario_src = SourceRef.assumption(
+        f"三情景假设：客流 ×{opt_mult}/{pess_mult}（乐观/悲观）、食材率 "
+        f"{float(opt_delta) * 100:+.0f}/{float(pess_delta) * 100:+.0f} 个百分点",
+        note="三情景参数来自 CostParams（optimistic_*/pessimistic_*）",
+    )
+    scenario_tag = index.add(scenario_src)
+
+    need, need_detail = worst_case_cash_need(calc, config)
+    body_parts = [
+        "三情景按客流系数与食材成本率变动构造：乐观 / 中性 / 悲观。任何风险偏好下都必须查看悲观情景与最坏现金需求。",
+        f"最坏现金需求估算：约 {fmoney(need)}（{need_detail}）。",
+    ]
+    risk_preference = profile.risk_preference if profile is not None else None
+    if risk_preference == "conservative":
+        body_parts.append(
+            "当前为保守风险偏好：结论以悲观情景为锚，请把悲观情景当作决策的下限参考。"
+        )
+
+    rows: list[list[str]] = []
+    for key in _SCENARIO_ORDER:
+        scenario = calc.get_scenario(key)
+        if scenario is None:
+            continue
+        label = scenario.label or _SCENARIO_LABELS[key]
+        multiplier = scenario.assumptions.get("traffic_multiplier")
+        delta = scenario.assumptions.get("material_delta")
+        assumption_bits: list[str] = []
+        if multiplier is not None:
+            assumption_bits.append(f"客流 ×{multiplier}")
+        if delta is not None:
+            assumption_bits.append(f"食材率 {float(delta) * 100:+.0f} 个百分点")
+        rows.append(
+            [
+                label,
+                fnum(scenario.daily_customers, 0),
+                fmoney(scenario.monthly_revenue, symbol=False),
+                fmoney(scenario.monthly_total_cost, symbol=False),
+                fmoney(scenario.monthly_net_profit, symbol=False),
+                fmonths(scenario.payback_months),
+                fnum(scenario.break_even_daily_customers, 1)
+                if scenario.break_even_daily_customers is not None
+                else "—",
+                "；".join(assumption_bits) or "—",
+                scenario_tag,
+            ]
+        )
+    tables: list[dict[str, Any]] = []
+    if rows:
+        tables.append(
+            _table(
+                "三情景结果",
+                [
+                    "情景",
+                    "日客流（人/日）",
+                    "月营收（元）",
+                    "月总成本（元）",
+                    "月净利（元）",
+                    "回本（月）",
+                    "保本日客流（人/日）",
+                    "情景假设",
+                    "来源",
+                ],
+                rows,
+            )
+        )
+    else:
+        body_parts.append("测算结果未提供三情景数据（scenarios 为空）。")
+
+    pessimistic = calc.get_scenario("pessimistic")
+    if pessimistic is not None:
+        body_parts.append(
+            f"悲观情景：月净利 {fmoney(pessimistic.monthly_net_profit)}，"
+            f"静态回本 {fmonths(pessimistic.payback_months)}；"
+            "若实际经营接近该情景，请提前准备现金补位方案（如压缩人工或延迟扩张）。"
+        )
+    return ReportSection(
+        key="scenarios",
+        title="三情景（乐观 / 中性 / 悲观）",
+        body="\n\n".join(body_parts),
+        level=2,
+        tables=tables,
+    )
+
+
+def _build_sensitivity_section(
+    calc: CalcResult, index: _SourceIndex, config: Mapping[str, Any]
+) -> ReportSection:
+    body_parts: list[str] = []
+    tables: list[dict[str, Any]] = []
+
+    statements = conditional_statements(calc, config)
+    if statements:
+        body_parts.append(
+            "条件式结论（在其他假设不变的前提下，供你判断「什么条件下值得/不值得」）：\n"
+            + "\n".join(f"- {text}" for text in statements)
+        )
+
+    tornado = sorted(calc.tornado, key=lambda item: -(item.swing or 0.0))
+    if tornado:
+        top = tornado[0]
+        top_label = top.factor_label or top.factor
+        body_parts.append(
+            f"敏感度最高的是「{top_label}」：当它从 {fnum(top.low_value, 2)} 变到 {fnum(top.high_value, 2)} 时，"
+            f"月净利在 {fmoney(top.low_profit if top.low_profit is not None else top.low_target)} ~ "
+            f"{fmoney(top.high_profit if top.high_profit is not None else top.high_target)} 之间变化"
+            f"（摆幅 {fmoney(top.swing)}）。"
+        )
+        src_sens = SourceRef.assumption("敏感性假设：单因素档位扫描（档位围绕基准值自适应）")
+        sens_tag = index.add(src_sens)
+        trows: list[list[str]] = []
+        for item in tornado[:8]:
+            low_target = item.low_profit if item.low_profit is not None else item.low_target
+            high_target = item.high_profit if item.high_profit is not None else item.high_target
+            trows.append(
+                [
+                    item.factor_label or item.factor,
+                    f"{fnum(item.low_value, 2)} → {fnum(item.high_value, 2)}",
+                    fmoney(low_target),
+                    fmoney(high_target),
+                    fmoney(item.swing),
+                    item.note or "—",
+                    sens_tag,
+                ]
+            )
+        tables.append(
+            _table(
+                "敏感性排序（龙卷风，按摆幅降序）",
+                ["因素", "低档 → 高档", "偏低时月净利", "偏高时月净利", "摆幅", "说明", "来源"],
+                trows,
+            )
+        )
+
+    if calc.sensitivity:
+        src_points = SourceRef.assumption("敏感性假设：单因素档位扫描（含基准档位标记）")
+        point_tag = index.add(src_points)
+        prows: list[list[str]] = []
+        for point in calc.sensitivity[:16]:
+            prows.append(
+                [
+                    point.factor_label or point.factor,
+                    fnum(point.value, 2),
+                    fmoney(point.monthly_revenue, symbol=False),
+                    fmoney(point.monthly_net_profit, symbol=False),
+                    fmonths(point.payback_months),
+                    "基准" if point.is_base else "—",
+                    point_tag,
+                ]
+            )
+        tables.append(
+            _table(
+                "单因素敏感性明细",
+                ["因素", "档位值", "月营收（元）", "月净利（元）", "回本（月）", "标记", "来源"],
+                prows,
+            )
+        )
+
+    if not tornado and not calc.sensitivity and not statements:
+        body_parts.append("测算结果未提供敏感性数据（sensitivity / tornado 为空）。")
+
+    return ReportSection(
+        key="sensitivity",
+        title="敏感性结论",
+        body="\n\n".join(body_parts) or "测算结果未提供敏感性数据。",
+        level=2,
+        tables=tables,
+    )
+
+
+def _build_profile_section(
+    profile: Optional[UserProfile],
+    applied_rules: Sequence[AppliedRule],
+    rule_warnings: Sequence[str],
+    index: _SourceIndex,
+) -> ReportSection:
+    profile_bits: list[str] = []
+    if profile is not None:
+        budget_text = fmoney(profile.budget) if profile.budget is not None else "未提供"
+        profile_bits = [
+            f"总预算 {budget_text}",
+            f"经营经验 {EXPERIENCE_LABELS.get(profile.experience or '', profile.experience or '未提供')}",
+            f"在店程度 {INVOLVEMENT_LABELS.get(profile.involvement or '', profile.involvement or '未提供')}",
+            f"风险偏好 {RISK_LABELS.get(profile.risk_preference or '', profile.risk_preference or '未提供')}",
+        ]
+    body_parts = [
+        "用户画像：" + "；".join(profile_bits) + "。" if profile_bits else "未提供用户画像，未应用画像规则。",
+        (
+            "以下规则按画像给出参数调整/建议（阈值与数值来自 config/profile_rules.yaml），"
+            "每条记录保留调整前后值与理由。若「调整后」与本次测算所用参数不同，请按调整后的参数重新测算后再决策。"
+        ),
+    ]
+    if rule_warnings:
+        body_parts.append(
+            "画像规则提示：\n" + "\n".join(f"- {soften_absolute_wording(text)}" for text in rule_warnings)
+        )
+
+    tables: list[dict[str, Any]] = []
+    if applied_rules:
+        rows: list[list[str]] = []
+        for rule in applied_rules:
+            rows.append(
+                [
+                    rule.rule,
+                    rule.label,
+                    _field_label(rule.field),
+                    _fmt_rule_value(rule.before),
+                    _fmt_rule_value(rule.after),
+                    soften_absolute_wording(rule.reason),
+                    SEVERITY_LABELS.get(rule.severity, rule.severity or "—"),
+                    index.add(rule.source, "画像规则配置"),
+                ]
+            )
+        tables.append(
+            _table(
+                "画像规则适配记录",
+                ["规则", "标签", "影响字段", "调整前", "调整后", "理由", "严重级", "来源"],
+                rows,
+            )
+        )
+    else:
+        body_parts.append("当前画像信息不足，未应用任何画像规则。")
+
+    return ReportSection(
+        key="profile_adaptation",
+        title="画像适配说明",
+        body="\n\n".join(body_parts),
+        level=2,
+        tables=tables,
+    )
+
+
+def _comparison_value(row: ComparisonRow, value: Any) -> str:
+    if value is None:
+        return "不可回本" if row.key in ("payback_months", "cumulative_payback_month") else "—"
+    if isinstance(value, RangeValue):
+        if "元" in (row.unit or ""):
+            kind = "money"
+        elif "人/日" in (row.unit or ""):
+            kind = "people"
+        elif "月" in (row.unit or ""):
+            kind = "months"
+        else:
+            kind = "number"
+        return frange(value, kind)
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    if isinstance(value, (int, float)):
+        unit = row.unit or ""
+        if "元" in unit:
+            return fmoney(float(value), symbol=False)
+        if "人/日" in unit:
+            return f"{float(value):,.1f} 人/日"
+        if "月" in unit:
+            return f"{float(value):,.1f} 个月"
+        return fnum(float(value), 2) + (f" {unit}" if unit else "")
+    if isinstance(value, (list, tuple)):
+        return "；".join(str(v) for v in value) or "—"
+    return str(value)
+
+
+def _comparison_delta(row: ComparisonRow, delta: Optional[float]) -> str:
+    if delta is None:
+        return "—"
+    if abs(float(delta)) < 1e-9:
+        return "基准"
+    unit = row.unit or ""
+    if "元" in unit:
+        return ("+" if delta > 0 else "") + fmoney(float(delta))
+    if "人/日" in unit:
+        return f"{float(delta):+,.1f} 人/日"
+    if "月" in unit:
+        return f"{float(delta):+,.1f} 个月"
+    return f"{float(delta):+,.2f}"
+
+
+def _build_comparison_section(
+    comparisons: Optional[ComparisonResult],
+) -> Optional[ReportSection]:
+    if comparisons is None or (not comparisons.columns and not comparisons.rows):
+        return None
+    columns = comparisons.columns
+    headers = ["指标"] + [
+        col.label or col.plan_name or col.id or f"方案 {i + 1}" for i, col in enumerate(columns)
+    ]
+    rows: list[list[str]] = []
+    for row in comparisons.rows:
+        cells = [row.label or row.key]
+        for i in range(len(columns)):
+            value = row.values[i] if i < len(row.values) else None
+            cells.append(_comparison_value(row, value))
+        rows.append(cells)
+        deltas = list(row.delta_vs_baseline or [])
+        if row.kind in ("number", "range") and any(
+            d is not None and abs(float(d)) > 1e-9 for d in deltas
+        ):
+            delta_cells = [f"{row.label or row.key}（较基准差值）"]
+            for i in range(len(columns)):
+                delta = deltas[i] if i < len(deltas) else None
+                delta_cells.append(_comparison_delta(row, delta))
+            rows.append(delta_cells)
+
+    body_parts: list[str] = [
+        "对比表并列展示各方案/版本的测算结果（左侧第一列为基准），仅用于比较差异，不代表推荐结论；由你结合风险与核实结果决定。"
+    ]
+    if comparisons.highlights:
+        body_parts.append(
+            "要点：\n"
+            + "\n".join(f"- {soften_absolute_wording(text)}" for text in comparisons.highlights)
+        )
+    if comparisons.warnings:
+        body_parts.append(
+            "对比提示：\n"
+            + "\n".join(f"- {soften_absolute_wording(text)}" for text in comparisons.warnings)
+        )
+    return ReportSection(
+        key="comparison",
+        title="方案对比",
+        body="\n\n".join(body_parts),
+        level=2,
+        tables=[_table("方案对比", headers, rows)],
+    )
+
+
+def _build_risks_section(
+    risks: Sequence[RiskItem],
+    verification_checklist: Sequence[str],
+    index: _SourceIndex,
+) -> ReportSection:
+    counts = {"high": 0, "medium": 0, "low": 0}
+    for risk in risks:
+        counts[risk.severity] = counts.get(risk.severity, 0) + 1
+    if risks:
+        body_head = (
+            f"风险清单（按严重级排序）：共 {len(risks)} 项，其中高 {counts.get('high', 0)} 项、"
+            f"中 {counts.get('medium', 0)} 项、低 {counts.get('low', 0)} 项；每条风险都给出证据、说明与核实建议。"
+        )
+    else:
+        body_head = "当前参数下未触发风险规则（风险清单为空）；仍建议完成下面的核实清单后再决策。"
+    checklist_text = "最值得先核实的三件事：\n" + "\n".join(
+        f"{i + 1}. {text}" for i, text in enumerate(verification_checklist)
+    )
+    tables: list[dict[str, Any]] = []
+    if risks:
+        rows: list[list[str]] = []
+        for risk in risks:
+            rows.append(
+                [
+                    SEVERITY_LABELS.get(risk.severity, risk.severity),
+                    f"{risk.title}（{risk.code}）",
+                    soften_absolute_wording(risk.evidence),
+                    soften_absolute_wording(risk.message),
+                    soften_absolute_wording(risk.suggestion),
+                    index.add(risk.source, "风险规则库 config/profile_rules.yaml"),
+                ]
+            )
+        tables.append(
+            _table(
+                "风险清单",
+                ["严重级", "风险", "证据", "给用户的说明", "核实建议", "来源"],
+                rows,
+            )
+        )
+    return ReportSection(
+        key="risks_checklist",
+        title="风险与核实清单",
+        body=body_head + "\n\n" + checklist_text,
+        level=2,
+        tables=tables,
+    )
+
+
+def _collect_assumptions(
+    version: Optional[PlanVersion],
+    calc: CalcResult,
+    revenue: Optional[RevenueEstimate],
+) -> list[Assumption]:
+    items: list[Assumption] = []
+    if version is not None:
+        items.extend(version.assumptions or [])
+    if revenue is not None:
+        items.extend(revenue.assumptions or [])
+    pessimistic = calc.get_scenario("pessimistic")
+    optimistic = calc.get_scenario("optimistic")
+    if pessimistic is not None or optimistic is not None:
+        items.append(
+            Assumption(
+                text="三情景假设：乐观/中性/悲观由客流系数与食材成本率变动构造（参数见 CostParams）",
+                source=SourceRef.assumption("三情景假设（optimistic_*/pessimistic_* 参数）"),
+                field="scenarios",
+                value=calc.params_snapshot.get("pessimistic_traffic_multiplier")
+                if calc.params_snapshot
+                else None,
+                unit="倍",
+            )
+        )
+    items.append(
+        Assumption(
+            text="静态回本 = 初始投入 ÷ 稳态月净利（未折现）；累计净现金流回正含爬坡期（若启用）",
+            source=SourceRef.assumption("回本口径"),
+            field="payback_months",
+            value=calc.payback_months,
+            unit="月",
+        )
+    )
+    items.append(
+        Assumption(
+            text="保本日客流 = 固定月成本 ÷（客单价 × 营业天数 ×（1 - 变动成本率））",
+            source=SourceRef.assumption("保本口径"),
+            field="break_even_daily_customers",
+            value=calc.break_even_daily_customers,
+            unit="人/日",
+        )
+    )
+    # 去重（按 text + field + value）
+    seen: set[tuple[str, str, str]] = set()
+    out: list[Assumption] = []
+    for item in items:
+        key = (item.text, item.field, str(item.value))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
+def _build_appendix_section(
+    calc: CalcResult,
+    revenue: Optional[RevenueEstimate],
+    snapshot: Optional[SiteSnapshot],
+    assumptions: Sequence[Assumption],
+    index: _SourceIndex,
+    *,
+    is_mock: bool,
+    month: str,
+    store_label: str,
+) -> ReportSection:
+    body_bullets = [
+        "月度数字为稳态月基准值（不含爬坡期影响）；初始投入为一次性投入各项之和。",
+        "静态回本 = 初始投入 ÷ 稳态月净利（未折现）；累计净现金流回正月份为累计净现金流由负转正的月份（含爬坡期，若启用）。",
+        "保本日客流 = 固定月成本 ÷（客单价 × 营业天数 ×（1 - 变动成本率））；固定月成本含折旧摊销、税费附加等非营收比例项。",
+        "位置数据：客流指数 / uv_index / TGI 均为相对指数，不是人数、非实时；占比为 0~1 的小数；统计月份见「位置依据」。",
+    ]
+    if is_mock:
+        body_bullets.append(
+            "示例数据（mock）：带「示例数据」标注的来源不是真实 MCP 返回，仅用于离线演示与测试。"
+        )
+    limitation_bullets = [
+        "本报告不预测突发事件、政策变化与竞争格局突变；未考虑资金时间价值与通胀。",
+        "租金递增、免租期、转让费、加盟条款与实际装修报价可能与本报告参数不同，请以签约文本为准。",
+        "位置指数为相对指数且为月级汇总，不能替代实地计数；营收与净利为区间估算。",
+        "画像规则调整的是建议参数；若与本次测算参数不同，需重新测算后对比结论。",
+    ]
+    body_parts = [
+        "口径说明：\n" + "\n".join(f"- {text}" for text in body_bullets),
+        "模型局限：\n" + "\n".join(f"- {text}" for text in limitation_bullets),
+    ]
+    upstream_warnings: list[Any] = list(calc.warnings or [])
+    if revenue is not None:
+        upstream_warnings.extend(revenue.warnings or [])
+    if snapshot is not None:
+        upstream_warnings.extend(snapshot.warnings or [])
+    softened = _softened_texts(upstream_warnings)
+    if softened:
+        body_parts.append("上游模块提示（措辞已中性化）：\n" + "\n".join(f"- {text}" for text in softened))
+
+    tables: list[dict[str, Any]] = []
+    # 先登记假设来源，再生成来源明细表，保证 [S#] 编号与正文引用一致
+    arows: list[list[str]] = []
+    for item in assumptions:
+        value_text = _fmt_rule_value(item.value) if item.value is not None else "—"
+        arows.append(
+            [
+                soften_absolute_wording(item.text),
+                item.field or "—",
+                value_text,
+                item.unit or "—",
+                index.add(item.source, "模型假设"),
+            ]
+        )
+    source_rows = index.table_rows()
+    if source_rows:
+        tables.append(
+            _table(
+                "数据来源（[S#] 编号与正文引用一致）",
+                ["编号", "类型", "来源标签", "工具 / 链接", "统计月份", "是否示例数据"],
+                source_rows,
+                note=f"点位类型：{store_label}；统计月份：{month}。",
+            )
+        )
+    if arows:
+        tables.append(
+            _table("假设清单", ["假设", "字段", "取值", "单位", "来源"], arows)
+        )
+
+    return ReportSection(
+        key="sources_assumptions",
+        title="数据来源与假设附录",
+        body="\n\n".join(body_parts),
+        level=2,
+        tables=tables,
+    )
+
+
+def _section_disclaimer() -> ReportSection:
+    return ReportSection(key="disclaimer", title="免责声明", body=DISCLAIMER, level=2)
+
+
+# ---------------------------------------------------------------------------
+# Markdown 渲染
+# ---------------------------------------------------------------------------
+
+
+def _md_cell(value: Any) -> str:
+    text = "" if value is None else str(value)
+    return text.replace("|", "\\|").replace("\n", " ").strip()
+
+
+def _render_table(table: Mapping[str, Any]) -> list[str]:
+    headers = [str(h) for h in (table.get("headers") or [])]
+    if not headers:
+        return []
+    lines = [
+        "| " + " | ".join(_md_cell(h) for h in headers) + " |",
+        "| " + " | ".join("---" for _ in headers) + " |",
+    ]
+    for row in table.get("rows") or []:
+        cells = [str(c) for c in row]
+        cells += [""] * (len(headers) - len(cells))
+        lines.append("| " + " | ".join(_md_cell(c) for c in cells[: len(headers)]) + " |")
+    return lines
+
+
+def _render_item(item: Mapping[str, Any]) -> str:
+    label = str(item.get("label") or "").strip()
+    value = item.get("value")
+    unit = str(item.get("unit") or "").strip()
+    source = str(item.get("source") or "").strip()
+    text = ""
+    if label:
+        text += f"{label}："
+    if value is not None:
+        text += str(value)
+    if unit:
+        text += f" {unit}"
+    if source:
+        text += f"（来源：{source}）"
+    return f"- {text}"
+
+
+def _render_section(section: ReportSection) -> list[str]:
+    level = max(1, min(int(section.level or 2), 6))
+    lines: list[str] = [f"{'#' * level} {section.title}"]
+    if section.body:
+        lines.append("")
+        lines.append(section.body)
+    for table in section.tables:
+        lines.append("")
+        if table.get("title"):
+            lines.append(f"**{table['title']}**")
+            lines.append("")
+        lines.extend(_render_table(table))
+        if table.get("note"):
+            lines.append("")
+            lines.append(f"注：{table['note']}")
+    if section.items:
+        lines.append("")
+        for item in section.items:
+            lines.append(_render_item(item))
+    return lines
+
+
+def render_markdown(report: ReportData) -> str:
+    """把 ReportData 的结构化字段渲染为完整中文 Markdown（不读取 report.markdown）。"""
+    lines: list[str] = [f"# {report.title}"]
+    if report.subtitle:
+        lines.append("")
+        lines.append(f"> {report.subtitle}")
+    if report.generated_at:
+        lines.append(f"> 生成时间：{report.generated_at}")
+    lines.append("")
+    for section in report.sections:
+        lines.extend(_render_section(section))
+        lines.append("")
+    return "\n".join(lines).strip() + "\n"
+
+
+def to_markdown(report: ReportData | Mapping[str, Any]) -> str:
+    """把 ReportData 渲染为中文 Markdown（``report.markdown`` 已填时直接返回）。"""
+    if isinstance(report, Mapping):
+        report = ReportData.from_dict(report)
+    if not isinstance(report, ReportData):
+        raise RiaValidationError(f"to_markdown 需要 ReportData，收到 {type(report).__name__}")
+    if report.markdown and report.markdown.strip():
+        return report.markdown
+    return render_markdown(report)
+
+
+# ---------------------------------------------------------------------------
+# 对外入口
+# ---------------------------------------------------------------------------
 
 
 def build_report(
-    version: Optional[PlanVersion | Any],
-    calc: CalcResult,
-    revenue: Optional[RevenueEstimate] = None,
-    comparisons: Optional[ComparisonResult | Any] = None,
+    version: Optional[PlanVersion | Mapping[str, Any]],
+    calc: CalcResult | Mapping[str, Any],
+    revenue: Optional[RevenueEstimate | Mapping[str, Any]] = None,
+    comparisons: Optional[ComparisonResult | Mapping[str, Any]] = None,
 ) -> ReportData:
-    """生成完整中文报告（含来源/假设附录、风险清单、免责声明、markdown 全文）。"""
-    raise NotImplementedError("ria.report.builder.build_report 由 T6 实现")
+    """生成完整中文报告（含来源/假设附录、风险清单、免责声明、markdown 全文）。
 
+    - ``version`` 容忍 ``None`` / ``PlanVersion`` / 映射；``comparisons`` 容忍 ``None``；
+    - ``calc`` 必填（可为 ``CalcResult`` 或映射；``None`` 时回落 ``version.calc``）；
+    - 不重新计算财务数字：所有数字直接取自 ``calc`` / ``revenue`` / ``comparisons``。
+    """
+    version_obj = _as_version(version)
+    calc_obj = _as_calc(calc, version_obj)
+    revenue_obj = _as_revenue(revenue, version_obj)
+    comparisons_obj = _as_comparisons(comparisons)
+    snapshot_obj = _as_snapshot(None, version_obj)
+    config = load_profile_rules_config()
 
-def to_markdown(report: ReportData) -> str:
-    """把 ReportData 渲染为中文 Markdown 文本（build_report 应已填 report.markdown）。"""
-    raise NotImplementedError("ria.report.builder.to_markdown 由 T6 实现")
+    profile = version_obj.profile if version_obj is not None else UserProfile()
+    if version_obj is not None and version_obj.params is not None:
+        params = version_obj.params
+    elif calc_obj.params_snapshot:
+        params = CostParams.from_dict(calc_obj.params_snapshot)
+    else:
+        params = CostParams()
+
+    is_mock = _is_mock_data(calc_obj, revenue_obj, snapshot_obj)
+    index = _SourceIndex()
+
+    # 画像规则（只给建议参数与解释，不修改 calc 的数字）
+    outcome = apply_profile_rules(profile, params, calc=calc_obj)
+    applied_rules = list(outcome.rules)
+    rule_warnings = list(outcome.warnings)
+
+    # 风险规则库
+    unconfirmed = _collect_unconfirmed_fields(version_obj)
+    risks = evaluate_risks(
+        profile,
+        calc_obj,
+        revenue=revenue_obj,
+        snapshot=snapshot_obj,
+        params=params,
+        unconfirmed_fields=unconfirmed,
+    )
+    verification_checklist = top_verifications(
+        profile, calc_obj, revenue=revenue_obj, snapshot=snapshot_obj, risks=risks, config=config
+    )
+
+    site = snapshot_obj.site if snapshot_obj is not None else (
+        version_obj.site if version_obj is not None else None
+    )
+    store_type = (
+        params.store_type
+        or (profile.store_type or "")
+        or (site.type if site is not None else "")
+        or ""
+    )
+    store_label = STORE_TYPE_LABELS.get(store_type, "店型未指定")
+    brand = (
+        params.brand_name
+        or (profile.brand or "")
+        or (profile.category or "")
+        or "餐饮项目"
+    )
+    site_name = (
+        (site.name if site is not None else "")
+        or (revenue_obj.site_name if revenue_obj is not None else "")
+        or (profile.business_district if profile is not None else "")
+        or "点位未指定"
+    )
+    month = (
+        (snapshot_obj.month if snapshot_obj is not None else None)
+        or (revenue_obj.month if revenue_obj is not None else None)
+        or (site.month if site is not None else None)
+        or "未提供"
+    )
+    mock_text = "示例数据（mock）— 非真实 MCP 返回" if is_mock else "非示例数据（用户输入/公开资料/模型假设）"
+    title = f"{brand} 开店投资分析报告"
+    subtitle = f"{store_label} · {site_name} · 统计月份 {month} · {mock_text}"
+
+    summary = build_executive_summary(
+        profile,
+        calc_obj,
+        revenue=revenue_obj,
+        snapshot=snapshot_obj,
+        risks=risks,
+        is_mock=is_mock,
+        config=config,
+    )
+
+    key_metrics, key_metrics_section = _build_key_metrics(calc_obj, revenue_obj, profile, index)
+
+    sections: list[ReportSection] = [
+        _section_summary(summary),
+        key_metrics_section,
+        _build_location_section(
+            profile,
+            params,
+            snapshot_obj,
+            revenue_obj,
+            index,
+            is_mock=is_mock,
+            month=month,
+            site_name=site_name,
+            store_label=store_label,
+        ),
+        _build_cost_section(calc_obj, profile, index),
+        _build_payback_section(calc_obj, profile, index, config),
+        _build_scenarios_section(calc_obj, profile, index, config),
+        _build_sensitivity_section(calc_obj, index, config),
+        _build_profile_section(profile, applied_rules, rule_warnings, index),
+    ]
+    comparison_section = _build_comparison_section(comparisons_obj)
+    if comparison_section is not None:
+        sections.append(comparison_section)
+    sections.append(_build_risks_section(risks, verification_checklist, index))
+
+    assumptions = _collect_assumptions(version_obj, calc_obj, revenue_obj)
+    sections.append(
+        _build_appendix_section(
+            calc_obj,
+            revenue_obj,
+            snapshot_obj,
+            assumptions,
+            index,
+            is_mock=is_mock,
+            month=month,
+            store_label=store_label,
+        )
+    )
+    sections.append(_section_disclaimer())
+
+    meta: dict[str, Any] = {
+        "is_mock": is_mock,
+        "store_type": store_type,
+        "store_label": store_label,
+        "site_id": site.id if site is not None else None,
+        "site_name": site_name,
+        "month": month,
+        "version_id": version_obj.version_id if version_obj is not None else None,
+        "plan_id": version_obj.plan_id if version_obj is not None else None,
+        "version_label": version_obj.label if version_obj is not None else "",
+        "risk_preference": profile.risk_preference,
+        "experience": profile.experience,
+        "involvement": profile.involvement,
+        "risk_codes": [r.code for r in risks],
+        "high_risk_count": sum(1 for r in risks if r.severity == "high"),
+        "profile_rule_warnings": rule_warnings,
+        "unconfirmed_fields": unconfirmed,
+        "verification_checklist": verification_checklist,
+        "has_comparison": comparison_section is not None,
+    }
+
+    report = ReportData(
+        title=title,
+        subtitle=subtitle,
+        generated_at=now_iso(),
+        summary=summary,
+        key_metrics=key_metrics,
+        sections=sections,
+        risks=risks,
+        verification_checklist=verification_checklist,
+        sources=index.sources,
+        assumptions=assumptions,
+        applied_rules=applied_rules,
+        disclaimer=DISCLAIMER,
+        markdown="",
+        meta=meta,
+    )
+    report.markdown = render_markdown(report)
+    return report
