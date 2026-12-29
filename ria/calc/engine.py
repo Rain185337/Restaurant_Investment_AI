@@ -57,6 +57,15 @@ SCENARIO_LABELS: dict[str, str] = {
     "pessimistic": "悲观",
 }
 
+#: 参数来源（用户逐项填写）。
+USER_PARAMS_LABEL = "用户输入：一次性投入与月度经营参数"
+#: 参数来源（表单底值来自示例默认值，`params.extras["defaults_used"]` 为真时使用，见 docs/notes/T1.md 第 11 节）。
+DEFAULTS_USED_SOURCE_LABEL = "参数表单值（初始为示例默认值，需按实际核实）"
+DEFAULTS_USED_SOURCE_NOTE = (
+    "参数值是表单初始底值（示例默认值 / 示例基线），不是用户逐项填写的实际数字；"
+    "请按品牌方合同与当地行情核实后再决策"
+)
+
 #: 旧 API 的一次性投入明细（始终输出，顺序与旧 API 一致）。
 _LEGACY_INITIAL_KEYS: tuple[str, ...] = (
     "franchise_fee",
@@ -440,6 +449,29 @@ def _evaluate(state: _State, ramp: Sequence[float]) -> _Outcome:
 # ---------------------------------------------------------------------------
 
 
+def _defaults_used(cp: CostParams) -> bool:
+    """``params.extras["defaults_used"]`` 为真 → 参数底值是示例默认值（不是用户逐项填写）。"""
+    extras = cp.extras if isinstance(cp.extras, Mapping) else {}
+    return bool(extras.get("defaults_used"))
+
+
+def _item_source(cp: CostParams, *, label: str, formula: Optional[str] = None) -> SourceRef:
+    """明细行的来源标注。
+
+    - ``extras["defaults_used"]`` 为真：参数底值为示例默认值 → ``SourceRef.assumption``
+      （label 含「示例默认值」「需按实际核实」），避免把默认值误标成「用户输入」；
+    - 否则：有 ``formula`` 的派生项 → ``SourceRef.assumption(口径)``，其余 → ``SourceRef.user``。
+    """
+    if _defaults_used(cp):
+        return SourceRef.assumption(
+            DEFAULTS_USED_SOURCE_LABEL,
+            note=f"{label}：{DEFAULTS_USED_SOURCE_NOTE}",
+        )
+    if formula:
+        return SourceRef.assumption(formula)
+    return SourceRef.user(f"用户输入：{label}")
+
+
 def _build_initial_items(cp: CostParams, amounts: Mapping[str, float]) -> list[CostItem]:
     """一次性投入明细：旧 API 的 6 项始终输出，扩展项仅在有金额时输出。"""
     items: list[CostItem] = []
@@ -450,13 +482,13 @@ def _build_initial_items(cp: CostParams, amounts: Mapping[str, float]) -> list[C
         label = _INITIAL_LABELS[key]
         if key == "rent_deposit":
             note = f"{int(cp.deposit_months)} 个月 × {float(cp.monthly_rent):,.2f} 元/月"
-            source = SourceRef.assumption("口径：租金押金 = 月租金 × 押金月数")
+            source = _item_source(cp, label=label, formula="口径：租金押金 = 月租金 × 押金月数")
         elif key == "decoration_cost":
             note = f"{float(cp.store_area):g}㎡ × {float(cp.decoration_cost_per_sqm):,.2f} 元/㎡"
-            source = SourceRef.assumption("口径：装修工程 = 面积 × 装修单价")
+            source = _item_source(cp, label=label, formula="口径：装修工程 = 面积 × 装修单价")
         else:
             note = ""
-            source = SourceRef.user(f"用户输入：{label}")
+            source = _item_source(cp, label=label)
         items.append(
             CostItem(
                 key=key,
@@ -481,11 +513,11 @@ def _build_monthly_items(
         if key == "labor":
             amount = int(cp.employees) * float(cp.average_salary)
             note = f"{int(cp.employees)} 人 × {float(cp.average_salary):,.2f} 元/月"
-            source = SourceRef.assumption("口径：人工成本 = 员工数 × 人均月薪")
+            source = _item_source(cp, label=label, formula="口径：人工成本 = 员工数 × 人均月薪")
         elif key == "material":
             amount = state.monthly_revenue * state.material_rate
             note = f"月营收 × {state.material_rate:.2%}"
-            source = SourceRef.assumption("口径：食材成本 = 月营收 × 食材成本率")
+            source = _item_source(cp, label=label, formula="口径：食材成本 = 月营收 × 食材成本率")
         elif key == "depreciation":
             amount = depreciation
             note = (
@@ -493,16 +525,18 @@ def _build_monthly_items(
                 if int(cp.depreciation_months) > 0
                 else "未启用折旧摊销（depreciation_months=0）"
             )
-            source = SourceRef.assumption("口径：折旧摊销 = 可折旧资产合计 ÷ 折旧摊销月数")
+            source = _item_source(
+                cp, label=label, formula="口径：折旧摊销 = 可折旧资产合计 ÷ 折旧摊销月数"
+            )
         elif key in _MONTHLY_RATIO_FIELDS:
             rate = float(getattr(cp, _MONTHLY_RATIO_FIELDS[key]))
             amount = state.monthly_revenue * rate
             note = f"月营收 × {rate:.2%}"
-            source = SourceRef.assumption(f"口径：{label} = 月营收 × {rate:.2%}")
+            source = _item_source(cp, label=label, formula=f"口径：{label} = 月营收 × {rate:.2%}")
         else:
             amount = float(getattr(cp, _MONTHLY_FIXED_FIELDS[key]))
             note = ""
-            source = SourceRef.user(f"用户输入：{label}")
+            source = _item_source(cp, label=label)
         if key not in _LEGACY_MONTHLY_KEYS and amount == 0:
             continue
         items.append(
@@ -955,8 +989,16 @@ def compute(
             budget_status, budget_remaining, budget_exceeded = "over", 0.0, abs(difference)
 
     # ---- 来源汇总 ----
+    # 参数来源：extras["defaults_used"] 为真时是「示例默认值」而非用户逐项填写（见 docs/notes/T1.md 第 11 节）
+    if _defaults_used(cp):
+        params_source = SourceRef.assumption(
+            DEFAULTS_USED_SOURCE_LABEL,
+            note=f"一次性投入与月度经营参数：{DEFAULTS_USED_SOURCE_NOTE}",
+        )
+    else:
+        params_source = SourceRef.user(USER_PARAMS_LABEL)
     sources: list[SourceRef] = [
-        SourceRef.user("用户输入：一次性投入与月度经营参数"),
+        params_source,
         SourceRef.assumption(
             "三情景假设：日客流 ×"
             f"{float(cp.optimistic_traffic_multiplier):g}/1/×{float(cp.pessimistic_traffic_multiplier):g}，"
@@ -1021,4 +1063,11 @@ def compute(
     )
 
 
-__all__ = ["compute", "PAYBACK_HORIZON_MONTHS", "SCENARIO_LABELS"]
+__all__ = [
+    "compute",
+    "PAYBACK_HORIZON_MONTHS",
+    "SCENARIO_LABELS",
+    "USER_PARAMS_LABEL",
+    "DEFAULTS_USED_SOURCE_LABEL",
+    "DEFAULTS_USED_SOURCE_NOTE",
+]

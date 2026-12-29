@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from ria.agent.dialogue import (
     confirm_fields,
@@ -15,7 +15,13 @@ from ria.agent.dialogue import (
     reject_fields,
     suggest_defaults,
 )
-from ria.calc import compute, make_legacy_params, param_warnings, validate_params
+from ria.calc import (
+    compute,
+    make_legacy_params,
+    param_warnings,
+    revenue_inputs_order_value_is_valid,
+    validate_params,
+)
 from ria.contracts import (
     STORE_TYPE_LABELS,
     Assumption,
@@ -130,7 +136,10 @@ def build_params_from_confirmed(state: Any, base: Optional[CostParams] = None) -
 
     - 只读取 ``confirmed_payload()["cost_params"]``；
     - 未确认的店型 / 品牌 / 预算不使用示例基线冒充（置空 / None）；
-    - 其余数值参数用 ``make_legacy_params()`` 作为可编辑的示例基线默认值。
+    - ``daily_customers`` / ``average_order_value`` 默认置 ``0.0``：不把示例基线当成
+      「用户输入锚点」，交 T3 品类基准 / 消费画像或参考店校准决定（R3）；
+    - 其余成本数值使用 ``make_legacy_params()`` 作为示例默认值，并以
+      ``extras["defaults_used"] = True`` 标记「成本参数初始为示例默认值，需按实际核实」。
     """
     payload = state.confirmed_payload()
     confirmed = dict(payload.get("cost_params") or {})
@@ -145,6 +154,11 @@ def build_params_from_confirmed(state: Any, base: Optional[CostParams] = None) -
         data["brand_name"] = ""
     if "budget" not in confirmed:
         data["budget"] = None
+    data["daily_customers"] = 0.0
+    data["average_order_value"] = 0.0
+    extras = dict(data.get("extras") or {})
+    extras["defaults_used"] = True
+    data["extras"] = extras
     return CostParams.from_dict(data)
 
 
@@ -196,6 +210,9 @@ def quick_default_plan() -> dict[str, Any]:
         risk_preference="balanced",
     )
     params = make_legacy_params()
+    params.daily_customers = 0.0
+    params.average_order_value = 0.0
+    params.extras = {**dict(params.extras or {}), "defaults_used": True}
     return {
         "profile": profile,
         "params": params,
@@ -271,6 +288,10 @@ def apply_template_params(
     draft = build_plan_draft(store_type, profile)
     template = get_template(store_type)
     params = draft.params if isinstance(draft.params, CostParams) else make_legacy_params()
+    # 模板不提供日客流/客单价（交位置营收或用户手工填写），参数为示例默认值
+    params.daily_customers = 0.0
+    params.average_order_value = 0.0
+    params.extras = {**dict(params.extras or {}), "defaults_used": True}
     return params, list(draft.assumptions), template
 
 
@@ -309,7 +330,15 @@ def estimate_revenue(
 
 
 def apply_rules(profile: UserProfile, params: CostParams) -> ProfileRuleOutcome:
+    """计算用画像规则（不带 calc，避免循环依赖）。"""
     return apply_profile_rules(profile, params)
+
+
+def apply_rules_with_calc(
+    profile: UserProfile, params: CostParams, calc: CalcResult
+) -> ProfileRuleOutcome:
+    """展示/记录用画像规则（带 calc，含 ``budget_over`` 等预算规则，与报告一致）。"""
+    return apply_profile_rules(profile, params, calc=calc)
 
 
 def compute_with_rules(
@@ -329,10 +358,20 @@ def compute_with_rules(
     return outcome, calc
 
 
-def validate_cost_params(params: CostParams) -> tuple[Optional[CostParams], Optional[str]]:
-    """提交前校验；返回 (规范化参数, 中文错误消息)。"""
+def validate_cost_params(
+    params: CostParams, revenue_inputs: Optional[Mapping[str, Any]] = None
+) -> tuple[Optional[CostParams], Optional[str]]:
+    """提交前校验；返回 (规范化参数, 中文错误消息)。
+
+    已接入有效位置营收区间（客单价三档均 > 0）时，允许 ``params.average_order_value == 0``
+    （T1 D3：客单价/日客流由 ``revenue_inputs`` 提供；模板或对话默认不再冒充用户锚点）。
+    """
     try:
-        return validate_params(params), None
+        allow_zero = bool(
+            revenue_inputs is not None
+            and revenue_inputs_order_value_is_valid(revenue_inputs)
+        )
+        return validate_params(params, allow_zero_order_value=allow_zero), None
     except RiaValidationError as exc:
         return None, str(exc)
 
@@ -409,6 +448,9 @@ def save_version_from_state(
         "unconfirmed_fields": list(pending_fields or []),
         "source": "Streamlit 界面保存",
     }
+    if params is not None and isinstance(getattr(params, "extras", None), Mapping):
+        if "defaults_used" in params.extras:
+            extra["defaults_used"] = bool(params.extras.get("defaults_used"))
     version = svc.save_version(
         resolved_plan_id,
         label=label,
@@ -558,6 +600,7 @@ __all__ = [
     "make_reference_store",
     "estimate_revenue",
     "apply_rules",
+    "apply_rules_with_calc",
     "compute_with_rules",
     "validate_cost_params",
     "param_hints",

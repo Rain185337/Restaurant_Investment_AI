@@ -53,6 +53,7 @@ def _cb_load_sample() -> None:
     st.session_state["ria_template_label"] = ""
     st.session_state["ria_template_detail"] = None
     st.session_state["ria_template_assumptions"] = []
+    st.session_state["calc_defaults_confirmed"] = False
     widgets.init_param_widgets(plan["params"], overwrite=True)
     widgets.init_reference_widgets(plan["profile"])
     for key in ("ria_revenue", "ria_calc", "ria_profile_rules", "ria_report", "ria_compare_result"):
@@ -84,6 +85,7 @@ def _cb_apply_template() -> None:
     st.session_state["ria_template_label"] = label
     st.session_state["ria_template_detail"] = detail
     st.session_state["ria_template_assumptions"] = assumptions
+    st.session_state["calc_defaults_confirmed"] = False
     widgets.init_param_widgets(params, overwrite=True)
     for key in ("ria_revenue", "ria_calc", "ria_profile_rules", "ria_report"):
         st.session_state[key] = None
@@ -579,9 +581,30 @@ def render() -> None:
                 st.markdown(display.markdown_table(["要点", "内容"], detail_rows))
             st.caption("模板参数为可编辑的模型假设（示例参考区间），需按实际报价核实；不会改写已确认的用户画像。")
 
+    # ---- 成本参数来源核对（R3：示例默认值 → 用户核对） ----
+    st.subheader("成本参数来源核对")
+    defaults_confirmed = widgets.checkbox(
+        "我已按实际加盟 / 租金 / 装修 / 人工报价核对成本参数（勾选后不再标注为示例默认值）",
+        "calc_defaults_confirmed",
+        False,
+    )
+    if defaults_confirmed:
+        st.success(
+            "成本参数已核对：来源按「用户输入 / 已核对」标注（defaults_used=False）。"
+        )
+    else:
+        st.warning(
+            "示例默认值：成本参数初始为示例默认值，需按实际加盟 / 租金 / 装修 / 人工报价核实"
+            "（defaults_used=True；核对后请勾选上方确认项）。"
+        )
+
     # ---- 分组参数表单 ----
     _render_param_form(base_params)
     params = widgets.collect_params_from_widgets(base_params)
+    params.extras = {
+        **dict(params.extras or {}),
+        "defaults_used": not bool(defaults_confirmed),
+    }
 
     # ---- 位置驱动营收：先估算（营收区间可提供日客流/客单价；模板参数可为 0） ----
     snapshot = st.session_state.get("ria_snapshot")
@@ -645,17 +668,17 @@ def render() -> None:
             "当前可直接使用手动日客流/客单价参数测算。"
         )
 
-    # 已接入位置营收区间时：日客流/客单价以区间中位回填到参数副本（模板参数可能为 0）
-    validation_params = params
-    if est is not None:
-        merged = params.to_dict()
-        merged["daily_customers"] = est.daily_customers.base
-        merged["average_order_value"] = est.average_order_value.base
-        validation_params = CostParams.from_dict(merged)
-
-    validated, error = flows.validate_cost_params(validation_params)
+    # T1 D3：已接入有效营收区间时允许 params.average_order_value == 0（不把 est 中位回填进参数，
+    # 避免估算值被 T3 再当成「用户输入锚点」，也保持 defaults_used 语义）
+    revenue_inputs = est.to_financial_inputs() if est is not None else None
+    validated, error = flows.validate_cost_params(params, revenue_inputs=revenue_inputs)
     if error is not None:
         st.error(f"参数校验失败：{error}")
+        if snapshot is None and float(params.average_order_value or 0.0) <= 0:
+            st.info(
+                "尚未接入位置营收区间，且未手工填写日客流 / 客单价：请先在「点位与位置数据」查询点位快照，"
+                "或在「月度经营」中填写「日客流（人/日）」「客单价（元/人）」。"
+            )
         st.info("请修正上方参数；每次参数变动会自动重算。")
         st.session_state["ria_params"] = params
         st.session_state["ria_calc"] = None
@@ -664,6 +687,11 @@ def render() -> None:
         return
 
     params = validated if validated is not None else params
+    # 校验可能返回新对象：确保 defaults_used 标记保留在会话参数上
+    params.extras = {
+        **dict(params.extras or {}),
+        "defaults_used": not bool(defaults_confirmed),
+    }
     st.session_state["ria_params"] = params
     st.session_state["ria_revenue"] = est
 
@@ -677,30 +705,37 @@ def render() -> None:
         st.caption("已接入位置营收区间：日客流 / 客单价中位已用于校验与测算（以低/中/高区间为准）。")
         _render_revenue(est)
 
-    # ---- 画像规则 ----
+    # ---- 画像规则 + 计算（R4：计算用不带 calc 的规则；展示/记录用带 calc 的规则，与报告一致） ----
     st.subheader("画像规则适配（按画像调整参数）")
-    outcome: Optional[ProfileRuleOutcome] = None
+    compute_outcome: Optional[ProfileRuleOutcome] = None
     try:
-        outcome = flows.apply_rules(profile, params)
+        compute_outcome = flows.apply_rules(profile, params)
     except RiaValidationError as exc:
         st.error(f"画像规则应用失败：{exc}")
-    st.session_state["ria_profile_rules"] = outcome
-    sections.render_profile_rules(outcome)
 
-    # ---- 计算 ----
     calc: Optional[CalcResult] = None
-    effective_params = outcome.params if outcome is not None else params
+    effective_params = compute_outcome.params if compute_outcome is not None else params
     try:
         calc = compute(
             effective_params,
             profile,
-            revenue_inputs=est.to_financial_inputs() if est is not None else None,
+            revenue_inputs=revenue_inputs,
             level="base",
         )
     except RiaValidationError as exc:
         st.error(f"测算失败：{exc}")
     except Exception as exc:
         st.error(f"测算失败：{exc}")
+
+    display_outcome: Optional[ProfileRuleOutcome] = compute_outcome
+    if calc is not None:
+        try:
+            display_outcome = flows.apply_rules_with_calc(profile, params, calc)
+        except RiaValidationError as exc:
+            st.error(f"画像规则展示失败：{exc}")
+    st.session_state["ria_profile_rules"] = display_outcome
+    sections.render_profile_rules(display_outcome)
+
     st.session_state["ria_calc"] = calc
     if calc is not None:
         _render_calc(calc, est)
@@ -763,6 +798,9 @@ def render() -> None:
                 if calc_v is not None
                 else "缺少测算结果"
             )
+            badge = display.defaults_badge(version.params, version.calc)
+            if badge:
+                summary = f"{summary} ｜ {badge}"
             saved_list_rows.append(
                 [
                     str(plan.get("name") or "—"),

@@ -116,6 +116,7 @@ risks:
     working_capital_low: medium
     unconfirmed_fields: medium
     cost_item_missing: medium
+    cost_defaults_used: medium
 
 # ---------------- 结论建议（条件式 / 概率式表述） ----------------
 advice:
@@ -123,8 +124,12 @@ advice:
   pessimistic_cash_gap_months: 6
   # 无敏感性数据时，仅用于措辞提示的谈租金幅度
   rent_cut_pct_for_hint: 0.1
+  # 表单底值来自示例默认值（CostParams.extras.defaults_used=True）时的声明文案（R3）
+  defaults_used:
+    label: "参数来源：表单示例默认值（需按实际核实）"
+    assumption_text: "成本与经营参数初始为示例默认值（非用户逐项填写），需按实际核实加盟合同、租金报价、装修报价与人工行情后再决策"
   # 「最值得先核实的三件事」的兜底清单（风险驱动项不足 3 条时按顺序补齐）
   default_verifications:
-    - 核实加盟费、保证金、品牌权益金/管理费条款与设备清单报价（要求书面明细）
+    - 核实加盟费、押金/履约金、品牌权益金/管理费条款与设备清单报价（要求书面明细）
     - 确认营业天数、人均月薪与员工排班（含社保）是否符合当地实际
     - 确认装修报价与工期（含消防、办证与物业要求），并为开业延期预留缓冲

@@ -16,14 +16,16 @@ from ria.contracts import (
     RevenueEstimate,
     RiskItem,
     SiteSnapshot,
+    SourceRef,
     UserProfile,
     snapshot_competition_count,
     snapshot_competition_density,
     snapshot_traffic_index,
 )
+from ria.report.advice import soften_absolute_wording
 from ria.report.config import config_value, load_profile_rules_config, normalize_profile
 
-__all__ = ["evaluate_risks"]
+__all__ = ["evaluate_risks", "defaults_used_flag"]
 
 _SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 
@@ -76,6 +78,33 @@ def _as_params(value: Any, calc: CalcResult) -> CostParams:
 
 def _severity(config: Mapping[str, Any], key: str) -> str:
     return str(config_value(config, "risks", "severities", key))
+
+
+def defaults_used_flag(
+    params: Optional[CostParams | Mapping[str, Any]],
+    calc: Optional[CalcResult | Mapping[str, Any]] = None,
+) -> bool:
+    """成本/经营参数是否来自表单示例默认值（``extras["defaults_used"]`` 为真）。
+
+    优先看 ``params.extras``；``params`` 未携带该标记时回落 ``calc.params_snapshot["extras"]``。
+    """
+    extras: Any = None
+    if isinstance(params, CostParams):
+        extras = params.extras
+    elif isinstance(params, Mapping):
+        raw = params.get("extras")
+        extras = raw if isinstance(raw, Mapping) else None
+    if isinstance(extras, Mapping) and bool(extras.get("defaults_used")):
+        return True
+
+    snapshot = calc.params_snapshot if isinstance(calc, CalcResult) else None
+    if snapshot is None and isinstance(calc, Mapping):
+        snapshot = calc.get("params_snapshot")
+    if isinstance(snapshot, Mapping):
+        snap_extras = snapshot.get("extras")
+        if isinstance(snap_extras, Mapping) and bool(snap_extras.get("defaults_used")):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -174,7 +203,7 @@ def _risk_payback(
     worst = max([v for v in (payback, cumulative) if v is not None], default=None)
 
     if payback is None or worst is None:
-        reason = calc.payback_note or "静态回本为空"
+        reason = soften_absolute_wording(calc.payback_note or "静态回本为空")
         return [
             RiskItem(
                 code="PAYBACK_UNRECOVERABLE",
@@ -453,7 +482,7 @@ def _risk_location(
         )
 
     if revenue is not None and revenue.calibration == "uncalibrated":
-        note = revenue.calibration_note or "未提供参考店校准或品类基准"
+        note = soften_absolute_wording(revenue.calibration_note or "未提供参考店校准或品类基准")
         risks.append(
             RiskItem(
                 code="LOCATION_UNCALIBRATED",
@@ -490,6 +519,38 @@ def _risk_location(
             )
         )
     return risks
+
+
+def _risk_cost_defaults_used(
+    calc: CalcResult, params: CostParams, config: Mapping[str, Any]
+) -> list[RiskItem]:
+    """R3：参数底值来自表单示例默认值（``extras["defaults_used"]``）时提示核实。"""
+    if not defaults_used_flag(params, calc):
+        return []
+    return [
+        RiskItem(
+            code="COST_DEFAULTS_USED",
+            title="成本参数为示例默认值、未逐项确认",
+            severity=_severity(config, "cost_defaults_used"),
+            evidence=(
+                "CostParams.extras.defaults_used=True：一次性投入与月度经营参数初始为示例默认值，"
+                "未按实际情况逐项确认；CalcResult 参数来源已标为「参数表单值（初始为示例默认值，需按实际核实）」"
+            ),
+            message=(
+                "当前成本与经营参数是表单初始的示例默认值，不是按你的实际加盟合同、租金与装修报价填写，"
+                "测算结论可能偏离实际，不建议直接作为签约依据。"
+            ),
+            suggestion=(
+                "按实际加盟合同、租金/押金报价、装修与设备报价、当地人工行情逐项核实，"
+                "并在测算页确认参数（确认后重新测算）再看回本与风险。"
+            ),
+            value=True,
+            source=SourceRef.assumption(
+                "参数表单值（初始为示例默认值，需按实际核实）",
+                note="CostParams.extras.defaults_used=True（R3）",
+            ),
+        )
+    ]
 
 
 def _risk_unconfirmed_fields(
@@ -553,6 +614,7 @@ def evaluate_risks(
     risks.extend(_risk_cashflow(calc_obj, params_obj, config))
     risks.extend(_risk_rent_ratio(calc_obj, params_obj, config))
     risks.extend(_risk_cost_items(params_obj, config))
+    risks.extend(_risk_cost_defaults_used(calc_obj, params_obj, config))
     risks.extend(_risk_competition(snapshot_obj, config))
     risks.extend(_risk_location(snapshot_obj, revenue_obj, calc_obj, config))
     risks.extend(_risk_unconfirmed_fields(unconfirmed_fields, config))

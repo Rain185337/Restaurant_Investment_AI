@@ -17,43 +17,44 @@
 | 点位与位置数据 | 候选点解析（内置 mock / 真实 MCP `amap_v3_place_text` / 高德 REST 兜底）；客群画像、日型/小时客流（相对指数）、竞争数量/密度/明细、步行可达圈；mock/实时徽标与统计月份 | `ria/location/`、`amap_service.py`、`config/location_codes.yaml` |
 | 位置 → 经营假设 | 参考店校准 / 显式锚点 / 未校准（默认，因子=1 + 警告）；竞争/可达修正；客单价消费画像有限调整；日客流/客单价/月营收低中高区间 | `ria/revenue/`（`estimate`） |
 | 场景模板 | 商场店 / 社区店两套可编辑模板（面积/租金/人工/装修/加盟费/设备/竞争/营业时段/外卖占比等，逐项带来源） | `config/scenarios.yaml`、`ria/scenarios/`（`build_plan_draft`） |
-| 确定性测算 | 初始投入明细与合计、月 P&L（固定+变动成本）、折旧摊销、爬坡期、静态回本 vs 累计现金流回本、ROI、完整口径保本、三情景、自适应多因素敏感性与龙卷风、预算评估、参数校验（中文错误） | `ria/calc/`（`compute`）、`investment_calculator.py` |
-| 画像规则 + 风险 + 建议 | 预算/经验/在店程度/风险偏好规则（before → after + 理由）；15 个风险码（严重级/证据/建议）；条件式建议、最坏现金需求、最值得先核实的三件事；禁用绝对化承诺词 | `config/profile_rules.yaml`、`ria/report/`（`apply_profile_rules / evaluate_risks`） |
+| 确定性测算 | 初始投入明细与合计、月 P&L（固定+变动成本）、折旧摊销、爬坡期、静态回本 vs 累计现金流回本、ROI、完整口径保本、三情景、自适应多因素敏感性与龙卷风、预算评估、参数校验（中文错误）；成本参数来源按 `defaults_used` 标注（示例默认值 / 用户输入） | `ria/calc/`（`compute`、`validate_params`）、`investment_calculator.py` |
+| 画像规则 + 风险 + 建议 | 预算/经验/在店程度/风险偏好规则（before → after + 理由，含 `budget_over`）；**16 类风险码**（严重级/证据/建议，含 `COST_DEFAULTS_USED`）；条件式建议、最坏现金需求、最值得先核实的三件事；禁用绝对化承诺词 | `config/profile_rules.yaml`、`ria/report/`（`apply_profile_rules / evaluate_risks`） |
 | 多方案对比 | 同方案多版本 / 跨方案对比：初始投入、月营收区间、月净利区间、回本、保本、关键风险、与基准差值、差异小结 | `ria/plans/compare.py`、`PlanService.compare` |
 | 版本保存 / 回退 / 确认后应用 | SQLite 方案库（plans / versions / confirmations）；版本号自增；回退=复制成新版本（不改写历史）；`apply_version` 仅接受已确认版本并写审计 | `ria/plans/`（`PlanService`） |
-| 中文报告 | 12 章节 Markdown（执行摘要、关键指标、位置依据、成本拆分、回本与保本、三情景、敏感性、画像适配、方案对比、风险与核实清单、来源/假设附录、免责声明）；每个数字带 `[S#]` 来源编号 | `ria/report/builder.py`（`build_report / to_markdown`） |
-| 中文界面（5 视图） | 对话开户 / 点位与位置数据 / 测算与方案对比 / 报告 / 版本历史（Streamlit，只调服务层、不写公式） | `app.py`、`ria/ui/`（**T7 交付中**，见第 7 节状态说明） |
-| 离线演示与基线 | `scripts/demo.py` 纯命令行全流程；`python3 main.py` 旧基线数值不变 | `scripts/demo.py`、`main.py` |
+| 中文报告 | 12 章节 Markdown（执行摘要、关键指标、位置依据、成本拆分、回本与保本、三情景、敏感性、画像适配、方案对比、风险与核实清单、来源/假设附录、免责声明）；每个数字带 `[S#]` 来源编号；`defaults_used` 时附「参数来源声明」；品牌为占位词（如「待定」）时标题回退品类（如「奶茶 开店投资分析报告」） | `ria/report/builder.py`（`build_report / to_markdown`） |
+| 中文界面（5 视图） | 对话开户 / 点位与位置数据 / 测算与方案对比 / 报告 / 版本历史（Streamlit，只调服务层、不写公式、不直连 SQLite/网络）；含「成本参数来源核对」勾选（`defaults_used`）与版本/报告徽标 | `app.py` → `ria/ui/main.py::run_app()`；`ria/ui/`（11 个模块：`main / charts / display / flows / sections / widgets / views_dialogue / views_location / views_calc / views_report / views_history`） |
+| 离线演示与基线 | `scripts/demo.py` 纯命令行全流程；`python3 main.py` 旧基线数值不变；`scripts/smoke.sh` 一键离线冒烟（6 步） | `scripts/demo.py`、`main.py`、`scripts/smoke.sh` |
+| 自动化测试与验收 | 单元 / UI（AppTest）/ 集成 / E2E / 验收矩阵 / 冒烟：全量 **911 passed**（unit 792 · ui 38 · integration 20 · e2e 1 · acceptance 60）；23 项未完成清单全部 PASS、7 项基线回归通过 | `tests/**`、`docs/ACCEPTANCE.md`、`scripts/smoke.sh` |
 
 **目录结构概览**
 
 ```text
 Restaurant_Investment_AI/
-├── app.py                     # Streamlit 入口（T7 中文 5 视图）
+├── app.py                     # Streamlit 入口（调用 ria.ui.main.run_app，5 视图）
 ├── main.py                    # 旧命令行基线示例（输出数值与改造前一致）
 ├── investment_calculator.py   # 旧 API 兼容壳（委托 ria.calc）
 ├── amap_service.py            # 高德 REST 兜底（地理编码 / 分页周边 POI）
 ├── ria/
 │   ├── contracts.py           # 冻结的跨模块数据契约（只读）
-│   ├── calc/                  # T1 确定性财务引擎
+│   ├── calc/                  # T1 确定性财务引擎（compute / validate_params / defaults）
 │   ├── location/              # T2 位置数据层（MCP 客户端 / mock / 缓存 / 夹具）
 │   ├── revenue/               # T3 位置 → 经营假设模型
 │   ├── scenarios/             # T3 商场店 / 社区店模板
 │   ├── agent/                 # T4 中文对话状态机与槽位抽取（规则 + 可选 LLM）
 │   ├── plans/                 # T5 SQLite 方案库 / 对比 / 回退 / 应用
 │   ├── report/                # T6 画像规则 / 风险 / 建议 / 中文报告
-│   └── ui/                    # T7 界面组件
+│   └── ui/                    # T7 中文 5 视图（main / charts / display / flows / sections / widgets / views_*）
 ├── config/
 │   ├── cost_defaults.yaml     # 成本项参考区间与默认值（示例，需核实）
 │   ├── scenarios.yaml         # 商场店 / 社区店模板（模型假设）
-│   ├── profile_rules.yaml     # 画像规则与风险阈值
+│   ├── profile_rules.yaml     # 画像规则、风险阈值（含 COST_DEFAULTS_USED）与建议参数
 │   └── location_codes.yaml    # 餐饮/购物分类代码子集与别名
 ├── scripts/
-│   ├── demo.py                # 离线全流程演示（本仓库自带）
+│   ├── demo.py                # 离线全流程演示（8 步，不依赖 Streamlit）
 │   ├── record_fixtures.py     # 可选：真实 MCP 取数写夹具（默认拒绝联网）
-│   └── smoke.sh               # 一键冒烟脚本（T9 交付）
-├── tests/                     # unit/（已交付）+ ui/ integration/ e2e/ acceptance/（T7/T9）
-├── docs/                      # MODEL / DEMO / TESTING / SECURITY / FIXTURES / ARCHITECTURE + notes/T0–T9
+│   └── smoke.sh               # 一键离线冒烟（6 步：环境 → pytest → main 基线 → demo → AppTest → 密钥扫描）
+├── tests/                     # unit 792 · ui 38 · integration 20 · e2e 1 · acceptance 60（共 911）
+├── docs/                      # MODEL / DEMO / TESTING / SECURITY / FIXTURES / ARCHITECTURE / ACCEPTANCE + notes/T0–T9
 ├── data/                      # 运行数据（SQLite / 缓存 / 演示输出）——已 gitignore
 ├── requirements.txt / requirements-dev.txt
 ├── .env.example / .gitignore
@@ -61,8 +62,8 @@ Restaurant_Investment_AI/
 ```
 
 **文档索引**：`docs/MODEL.md`（公式/口径/规则表/默认值/局限）｜`docs/DEMO.md`（商场店 vs 社区店演示脚本）｜
-`docs/TESTING.md`（测试分层/命令/基线/覆盖率）｜`docs/SECURITY.md`（凭证/脱敏/轮换）｜`docs/FIXTURES.md`（夹具与真实取数）｜
-`docs/ARCHITECTURE.md`（架构与数据流）｜`docs/notes/T0.md …`（各任务交接记录）。
+`docs/TESTING.md`（测试分层/命令/基线/覆盖率/冒烟）｜`docs/SECURITY.md`（凭证/脱敏/轮换）｜`docs/FIXTURES.md`（夹具与真实取数）｜
+`docs/ARCHITECTURE.md`（架构与数据流）｜`docs/ACCEPTANCE.md`（T9 23 项验收矩阵与证据）｜`docs/notes/T0.md … T9.md`（各任务交接记录）。
 
 ---
 
@@ -105,20 +106,28 @@ python3 -m venv .venv
 cp .env.example .env
 ```
 
+代码实际读取的全部变量（共 18 个；以 `ria/**`、`scripts/**`、`amap_service.py` 中的 `os.getenv` / `os.environ` 为准）：
+
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `LOCATION_PROVIDER` | `mock` | 位置数据来源：`mock`（内置示例数据，离线）/ `mcp`（真实云睿 MCP） |
 | `RIA_LLM_PROVIDER` | `none` | 自然语言抽取：`none`（规则抽取，离线）/ `openai_compatible`（LLM 增强） |
 | `AMAP_MCP_URL` | 空 | 云睿 MCP 端点（仅真实模式，敏感） |
 | `AMAP_MCP_TOKEN` | 空 | 云睿 MCP Bearer 令牌（仅真实模式，敏感） |
-| `AMAP_API_KEY` | 空 | 高德 REST API Key（地址解析/周边 POI 兜底，可选，敏感） |
-| `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL` | 空 | OpenAI-compatible LLM 配置（可选；只做槽位建议，不参与计算） |
-| `RIA_DB_PATH` | `data/ria.db` | 方案库 SQLite 路径 |
+| `AMAP_API_KEY` | 空 | 高德 REST API Key（地址解析 / 周边 POI 兜底，可选，敏感） |
+| `LLM_API_KEY` | 空 | OpenAI-compatible LLM API Key（可选，敏感；只做槽位建议，不参与计算） |
+| `LLM_BASE_URL` | 空 | LLM 接口基址（可选） |
+| `LLM_MODEL` | 空 | LLM 模型名（可选） |
+| `RIA_DB_PATH` | `data/ria.db` | 方案库 SQLite 路径（`data/` 已 gitignore） |
 | `RIA_DATA_MONTH` | `202609` | 位置数据统计月份（`YYYYMM`） |
-| `RIA_LOCATION_CACHE` / `RIA_LOCATION_CACHE_PATH` / `RIA_LOCATION_CACHE_TTL_HOURS` | `1` / `data/location_cache.json` / `720` | 位置缓存开关、路径、TTL |
-| `RIA_LOCATION_MAX_CALLS` / `RIA_LOCATION_MAX_CREDITS` / `RIA_LOCATION_CREDIT_ESTIMATE` | `60` / `3000` / `2.5` | 真实调用次数/积分上限与估算 |
+| `RIA_LOCATION_CACHE` | `1` | `0` 关闭位置缓存包装（缓存命中不消耗 MCP 积分） |
+| `RIA_LOCATION_CACHE_PATH` | `data/location_cache.json` | 位置缓存 JSON 路径（测试经 `tests/conftest.py` 指向临时目录，不写 `data/`） |
+| `RIA_LOCATION_CACHE_TTL_HOURS` | `720` | 缓存有效期（小时，默认 30 天） |
+| `RIA_LOCATION_MAX_CALLS` | `60` | 单次运行最大真实 MCP 调用次数 |
+| `RIA_LOCATION_MAX_CREDITS` | `3000` | 最大积分额度（赛题额度 3000） |
+| `RIA_LOCATION_CREDIT_ESTIMATE` | `2.5` | 返回无 `chargeCnt` 时的单次积分估算 |
 | `RIA_LOCATION_REACH_MODES` | `walk` | 可达圈模式（`walk,bike,drive` 会增加真实调用） |
-| `RIA_REAL_MCP` | 未设置 | **仅手工脚本**（`mcp_probe` / `record_fixtures`）的真实取数开关，必须显式 `=1` |
+| `RIA_REAL_MCP` | 未设置（空） | 真实 MCP 联网开关（**仅进程环境变量生效，不从 `.env` 自动加载**）：`0/false/no/off` → 硬关闭真实调用（中文报错提示切回 mock，`scripts/smoke.sh` 默认导出 `=0`）；`1` → 允许真实调用，也是 `mcp_probe` / `record_fixtures` 的联网门禁；未设置时真实模式按凭证正常调用（pytest 环境下默认禁止真实联网，除非显式 `=1` 或注入离线 transport） |
 
 完整说明与安全要求见 `.env.example` 与 `docs/SECURITY.md`。**不填任何凭证也能跑通全部离线功能。**
 
@@ -126,7 +135,7 @@ cp .env.example .env
 
 ## 4. 快速开始
 
-### 4.1 离线 mock 模式（默认，一条命令启动界面）
+### 4.1 离线 mock 模式（默认，一条命令启动中文界面）
 
 ```bash
 cd /home/behd/projects/Restaurant_Investment_AI/Restaurant_Investment_AI
@@ -134,9 +143,16 @@ LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none .venv/bin/python -m streamlit run a
 ```
 
 浏览器打开提示的地址（默认 <http://localhost:8501>）。无头环境可加 `--server.headless true --server.port 8599`。
+界面为中文 5 视图（侧边栏导航）：**对话开户 / 点位与位置数据 / 测算与方案对比 / 报告 / 版本历史**；顶部与侧边栏固定显示
+「示例数据（mock，非实时）」「指数不是人数 / 月均非实时」「不构成投资建议」。
 
-- **无 LLM key**：`RIA_LLM_PROVIDER=none`（默认）→ 使用「**规则抽取模式**」，不访问任何 LLM 接口；界面/回复提示当前为规则抽取。
-- **mock 位置数据**：页面顶部显示「**示例数据（mock）**」徽标与统计月份（默认 `202609`）；日型/小时指数为相对指数、非人数、非实时。
+- **无 LLM key**：`RIA_LLM_PROVIDER=none`（默认）→ 使用「**规则抽取模式**」，不访问任何 LLM 接口；界面显示当前抽取模式。
+- **mock 位置数据**：页面显示「**示例数据（mock）**」徽标与统计月份（默认 `202609`）；日型/小时指数为相对指数、非人数、非实时。
+- **成本参数来源（`defaults_used`）**：界面初始成本参数为**示例默认值**（`defaults_used=True`）；在「测算与方案对比」勾选
+  「我已按实际加盟 / 租金 / 装修 / 人工报价核对成本参数」后转为**用户已核对**（`defaults_used=False`）。未核对时：
+  成本明细来源标为「参数表单值（初始为示例默认值，需按实际核实）」、风险清单出现 `COST_DEFAULTS_USED`、报告附「参数来源声明」。
+- **客单价 / 日客流口径**：界面默认 `daily_customers = average_order_value = 0`（不把示例数字冒充用户锚点），由位置营收区间
+  （T3 品类基准 × 消费画像 / 参考店校准）提供；无快照且未手工填写时会给中文校验提示（先查点位快照或手工填日客流/客单价）。
 
 ### 4.2 纯命令行离线演示（不依赖 Streamlit）
 
@@ -148,19 +164,21 @@ LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none .venv/bin/python -m streamlit run a
 输出 8 步：对话确认（商场店）→ 位置/营收/规则/测算/风险 → 对话确认（社区店，含 AI 推断待确认 → 用户确认）→
 位置/营收/规则/测算/风险 → 参考店校准示例（同尺度示例参考店）→ 方案保存/对比/回退/确认后应用 →
 中文报告摘要 → 完成说明。默认把演示库写到 `data/demo_<时间戳>.db`、报告写到 `data/demo_report_<时间戳>.md`（不污染 `data/ria.db`）。
+命令行与界面的客单价口径一致（均走 T3 品类基准）；CLI 的成本参数同样标记 `defaults_used=True`（示例默认值）。
 逐步脚本与预期数字见 `docs/DEMO.md`。
 
 ### 4.3 切换真实 MCP（可选）
 
 1. 在本地 `.env` 填写 `AMAP_MCP_URL` / `AMAP_MCP_TOKEN`（可选 `AMAP_API_KEY`）；确认 `.env` 未被跟踪（`git check-ignore -v .env`）。
-2. 先做只读检查（不消耗积分，`initialize + tools/list` ≤5 次请求）：
+2. 先做只读检查（不消耗积分，`initialize + tools/list` ≤5 次请求；未设 `RIA_REAL_MCP=1` 会直接拒绝联网）：
 
    ```bash
    RIA_REAL_MCP=1 .venv/bin/python -m ria.location.mcp_probe
    ```
 
-3. 切换运行模式：`LOCATION_PROVIDER=mcp .venv/bin/python -m streamlit run app.py`（或在 `scripts/demo.py` 之外的服务调用里设置 `LOCATION_PROVIDER=mcp`）。
-   页面/报告会显示「实时 MCP · 统计月份」；若凭证缺失/失效/额度用尽，会给出中文 `RiaUnavailableError` 提示，可随时切回 `LOCATION_PROVIDER=mock`。
+3. 切换运行模式：`LOCATION_PROVIDER=mcp .venv/bin/python -m streamlit run app.py`（或其它服务调用里设 `LOCATION_PROVIDER=mcp`）。
+   页面/报告会显示「实时 MCP · 统计月份」；若凭证缺失/失效/额度用尽，或进程环境设置了 `RIA_REAL_MCP=0`（硬关闭），
+   会给出中文 `RiaUnavailableError` 提示，可随时切回 `LOCATION_PROVIDER=mock`。
 4. 受控取数写夹具（默认拒绝联网，先 `--dry-run`）：见 `docs/FIXTURES.md` 第 4 节。
    真实调用受缓存与额度保护（默认 `RIA_LOCATION_MAX_CALLS=60`、`RIA_LOCATION_MAX_CREDITS=3000`、TTL 720 小时）。
 
@@ -168,16 +186,18 @@ LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none .venv/bin/python -m streamlit run a
 
 ## 5. 演示与测试命令
 
-| 目的 | 命令 | 期望 |
+| 目的 | 命令 | 期望（2026-12-29 最终实测） |
 |---|---|---|
-| 全量测试（离线） | `.venv/bin/python -m pytest -q` | 全部通过（当前 **720 passed**；T7/T9 新增用例后以实测为准） |
-| 覆盖率 | `.venv/bin/python -m pytest -q --cov=ria --cov-report=term-missing` | 目标：calc/revenue/plans ≥85%，agent/report ≥80%（当前合计约 87%） |
+| 一键离线冒烟 | `bash scripts/smoke.sh` | **6/6 PASS**，退出码 0（环境 → 全量 pytest → `main.py` 基线 → `demo.py --no-report` → Streamlit AppTest → 密钥扫描） |
+| 全量测试（离线） | `.venv/bin/python -m pytest -q` | **911 passed**（unit 792 / ui 38 / integration 20 / e2e 1 / acceptance 60），约 23–25s |
+| 覆盖率 | `.venv/bin/python -m pytest -q --cov=ria --cov-report=term-missing` | 目标：calc / revenue / plans ≥85%，agent / report ≥80%；当前 **TOTAL 87%**（calc 95.5% · revenue 89.1% · scenarios 92.4% · plans 95.8% · agent 85.1% · report 86.7% · ui 83.3% · location 84.0% · contracts 92.5%） |
 | 旧 API 基线 | `.venv/bin/python -m pytest tests/unit/test_calc_legacy.py -q` | 19 passed（305000 / 81000 / 63850 / 17150 / 17.7842566 等） |
 | 旧命令行基线 | `python3 main.py` | 退出码 0；数值与改造前一致（含三情景、保本 101.14→102、预算超支 5000、ROI 5.62%/67.48%） |
-| 离线完整演示 | `.venv/bin/python scripts/demo.py` | 退出码 0；8 步输出 + 报告 Markdown |
-| 冒烟脚本 | `bash scripts/smoke.sh` | **T9 将交付**（暂未提供）；T9 会串起 pytest、`main.py`、`scripts/demo.py`、Streamlit 启动与密钥扫描 |
-| UI 测试 | `.venv/bin/python -m pytest tests/ui -q` | **T7 将交付**（当前无 `tests/ui` 用例）；T7 用 `streamlit.testing.v1.AppTest` 覆盖 mock 全流程 |
+| 离线完整演示 | `.venv/bin/python scripts/demo.py`（或加 `--no-report`） | 退出码 0；8 步输出；报告标题「奶茶 开店投资分析报告」，含 `COST_DEFAULTS_USED` 与参数来源声明 |
+| UI 测试（AppTest） | `.venv/bin/python -m pytest tests/ui -q` | **38 passed**（5 视图、mock 全流程、参考店校准、`defaults_used` 勾选、规则表与报告一致、错误路径） |
+| 集成 / E2E / 验收 | `.venv/bin/python -m pytest tests/integration tests/e2e tests/acceptance -q` | 81 passed（20 + 1 + 60） |
 | 真实 MCP 冒烟（默认跳过） | `RIA_REAL_MCP=1 .venv/bin/python -m ria.location.mcp_probe` | 显式开关才联网；≤5 次只读请求；不打印凭证 |
+| 23 项验收证据 | 见 `docs/ACCEPTANCE.md` | 清单 7、8、10–30 全部 **PASS**（无 N/A）；7 项基线（1–6、9）回归通过 |
 
 更详细的测试分层、关键基线与复现步骤见 `docs/TESTING.md`。
 
@@ -191,6 +211,7 @@ LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none .venv/bin/python -m streamlit run a
 ```bash
 .venv/bin/python -m pytest -q
 .venv/bin/python scripts/demo.py
+bash scripts/smoke.sh
 ```
 
 不要往系统 Python 装包；网络受限时 `.venv` 已装好全部依赖，离线可用。
@@ -206,14 +227,15 @@ LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none .venv/bin/python -m streamlit run a
 
 **Q4：为什么默认「未校准」？和参考店校准有什么区别？**
 没有参考店或同口径锚点时，模型无法把「相对指数」换算成「人数」，因此默认 `uncalibrated`：**相对热度因子 = 1.0 + 明确警告**，
-日客流只由品类基准（示例配置）× 竞争修正 × 可达修正得到。提供**同口径同尺度**的参考店（日客流 + 日均客流指数，可加客单价）
+日客流只由品类基准（示例配置）× 竞争修正 × 可达修正得到。提供**同口径同尺度**的参考店（日客流 + 日均客流指数；客单价可选）
 或显式锚点后，才会按比例校准（`calibration=reference_store` / `category_benchmark`）。注意不要把 T0 小尺度样例的参考店指数
 套到 mock 快照（10^5~10^6）上，否则会放大客流；示例见 `docs/DEMO.md` 第 3.3 节。
 
 **Q5：会消耗 MCP 积分/费用吗？额度怎么保护？**
 默认 mock 不联网、不消耗积分。只有显式 `LOCATION_PROVIDER=mcp` 或 `RIA_REAL_MCP=1` 的手工脚本才调用真实 MCP（赛题额度 3000 积分）；
 调用前有缓存（默认 30 天 TTL，命中不扣积分）与额度保护（默认最多 60 次/3000 积分，超出中文报错并提示切回 mock）；
-`mcp_probe` 单次运行上限 5 次请求，`record_fixtures.py` 默认上限 12 次调用。观测计费：围栏常驻分析约 2.5 积分、点位数量约 0.5 积分。
+`mcp_probe` 单次运行上限 5 次请求，`record_fixtures.py` 默认上限 12 次调用。验收/演示环境可设 `RIA_REAL_MCP=0` 硬关闭真实调用。
+观测计费：围栏常驻分析约 2.5 积分、点位数量约 0.5 积分。
 
 **Q6：为什么商场店在示例里「不可回本」？**
 默认未校准 + mock 示例成本（商场店 60㎡：月租金 12,000、5 名员工、初始投入 347,000）下，示例营收中值 45,682 元/月低于保本营收
@@ -227,18 +249,33 @@ LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none .venv/bin/python -m streamlit run a
 
 **Q8：Streamlit 页面打不开或命令报错？**
 确认用 `.venv/bin/python -m streamlit run app.py`（系统 Python 无依赖）；端口占用时加 `--server.port 8599`；
-无头环境加 `--server.headless true`。若 `app.py`/`ria/ui` 正处于 T7 重写中，可先用 `scripts/demo.py` 完成离线全流程演示。
+无头环境加 `--server.headless true`。本机若有 `HTTP(S)_PROXY`，健康检查请用 `curl --noproxy '*' http://127.0.0.1:8599/_stcore/health`。
+若页面提示参数校验失败（如未接位置营收且日客流/客单价为 0），请先在「点位与位置数据」查询点位快照，或在「月度经营」手工填写日客流/客单价；
+也可用 `scripts/demo.py` 在命令行复现全流程。
+
+**Q9：报告里为什么出现 `COST_DEFAULTS_USED` 风险？怎么去掉？**
+说明成本与经营参数当前是表单初始的**示例默认值**（未按实际合同/报价核对）。在界面「测算与方案对比」勾选
+「我已按实际加盟 / 租金 / 装修 / 人工报价核对成本参数」后重新测算/保存（`defaults_used=False`），该风险与「参数来源声明」即消失，
+成本明细来源转为用户输入口径。
 
 ---
 
-## 7. 当前交付状态（供评审/后续任务知悉）
+## 7. 当前交付状态（W3 收尾，供评审知悉）
 
-- **已交付并验证（G1）**：T0 契约与基线；T1 计算引擎；T2 位置数据层（mock 默认 + 受控真实 MCP）；T3 营收模型与场景模板；
-  T4 对话抽取与确认门禁；T5 方案库/对比/版本；T6 画像规则/风险/报告；T8 文档、离线演示与依赖/安全基线。
-  当前全量测试 `720 passed`，`python3 main.py` 基线不变，`scripts/demo.py` 离线全流程通过。
-- **并行中**：T7（`app.py`、`ria/ui/**`、`tests/ui/**`）重写中文 5 视图；T9（`tests/integration|e2e|acceptance`、
-  `scripts/smoke.sh`、`docs/ACCEPTANCE.md`）做 23 项验收。
-- **已知缺陷登记（`docs/notes/T8.md`）**：D3 = `ria/calc/engine.py::compute` 在应用 `revenue_inputs` 之前先校验
-  `params.average_order_value > 0`，而 T3 `build_plan_draft().params` 的日客流/客单价为 0；`scripts/demo.py` 已用「先用营收中值预填」兜底，
-  建议 T1/T3 后续对齐（详见 `docs/ARCHITECTURE.md` 第 9 节）。
-- 安全与合规基线见 `docs/SECURITY.md`；数据来源与 mock 声明见 `docs/FIXTURES.md`；口径与公式见 `docs/MODEL.md`。
+- **全部工作包已交付**：
+  - **T0**：冻结契约 `ria/contracts.py`、仓库基线与公共样例；
+  - **T1–T6**：计算引擎、位置数据层、营收模型与场景模板、对话抽取与确认门禁、方案库/对比/版本、画像规则/风险/报告；
+  - **T7**：中文 5 视图界面（`app.py` → `ria/ui/` 11 个模块；`tests/ui` 38 条 AppTest；含「成本参数来源核对」`defaults_used`、参考店校准输入、规则表与报告一致）；
+  - **T8**：文档（README / MODEL / DEMO / TESTING / SECURITY / FIXTURES / ARCHITECTURE）、`scripts/demo.py` 离线演示、依赖与环境/安全基线；
+  - **T9**：`tests/integration`（20）、`tests/e2e`（1）、`tests/acceptance`（60）、`scripts/smoke.sh`、`docs/ACCEPTANCE.md`。
+- **验收结论**：`docs/ACCEPTANCE.md` 23 项未完成清单（7、8、10–30）**全部 PASS**、无 N/A（清单 16 的真实 MCP 在线冒烟为可选、本轮不执行，W1 已完成 5 次只读探测并记录于 `docs/notes/T2.md`）；7 项基线（1–6、9）回归通过。
+- **最终实测**：`.venv/bin/python -m pytest -q` → **911 passed**（0 xfailed）；覆盖率 **TOTAL 87%**；`bash scripts/smoke.sh` → **6/6 PASS**；
+  `python3 main.py` 基线不变；`scripts/demo.py` 退出码 0；Streamlit headless 启动健康检查 HTTP 200。
+- **已修复缺陷/需求（W1–W3，记录于各 `docs/notes/T*.md`）**：
+  D1（T3 锚点尺度 → 默认未校准、相对热度 1.0 + 警告）、D2（T4 自然表达）、D3（T1/T3：`compute` 在提供有效 `revenue_inputs` 时允许 `params.average_order_value == 0`，
+  `validate_params(..., allow_zero_order_value=...)` 同步支持；界面/CLI 默认 0/0 走品类基准）、D4/D5（D5：报告标题在品牌为占位词「待定」时回退品类/「餐饮项目」）、
+  D6（T6：含方案对比的报告对比表文本统一软化，禁用词 0 命中）、R3（成本参数示例默认值来源标注 + `COST_DEFAULTS_USED` + 报告参数来源声明 + 界面核对勾选）、
+  R4（界面画像规则表含 `budget_over`，与报告一致）。
+- **残余观察项**：真实 MCP / 真实 LLM 在线冒烟为可选、默认不执行；AppTest 不执行浏览器端下载/Plotly 交互（已用 session_state 载荷 + 纯函数单测补强）；
+  历史文档（`docs/notes/T0.md`、`T2.md` 与 `项目完成度评估.md` 的早期记录）中仍提到已删除的根目录遗留脚本 `test_amap.py`（W3 已删除，原因见 `docs/notes/T8.md` 第 11 节）。
+- 安全与合规基线见 `docs/SECURITY.md`；数据来源与 mock 声明见 `docs/FIXTURES.md`；口径与公式见 `docs/MODEL.md`；验收证据见 `docs/ACCEPTANCE.md`。

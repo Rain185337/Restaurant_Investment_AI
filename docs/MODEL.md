@@ -26,24 +26,27 @@
 | 完整口径保本 | `ria/calc/engine.py::_break_even` |
 | 三情景 | `ria/calc/engine.py::_scenarios`、`SCENARIO_LABELS` |
 | 多因素敏感性/龙卷风 | `ria/calc/engine.py::_FACTOR_SPECS`、`_sensitivity_and_tornado` |
-| 校验与业务提示 | `ria/calc/validation.py::validate_params`、`validate_revenue_inputs`、`param_warnings` |
+| 校验与业务提示 | `ria/calc/validation.py::validate_params`（可选 `allow_zero_order_value`）、`revenue_inputs_order_value_is_valid`、`validate_revenue_inputs`、`param_warnings` |
+| 参数来源标注（`defaults_used`） | `ria/calc/engine.py::_defaults_used`、`_item_source`、`USER_PARAMS_LABEL`、`DEFAULTS_USED_SOURCE_LABEL` |
 | 服务入口 `compute()` | `ria/calc/engine.py::compute` |
 | 位置→营收模型 `estimate()` | `ria/revenue/model.py::estimate` 及 `_compute_*` 内部函数 |
 | 品类基准与模型默认系数 | `ria/revenue/benchmarks.py::CATEGORY_BENCHMARKS`、`DEFAULT_MODEL_CONFIG` |
 | 场景模板（商场店/社区店） | `config/scenarios.yaml` → `ria/scenarios/templates.py::list_templates / get_template / build_plan_draft` |
 | 画像规则 | `config/profile_rules.yaml` → `ria/report/rules.py::apply_profile_rules` |
-| 风险规则 | `config/profile_rules.yaml` → `ria/report/risks.py::evaluate_risks` |
+| 风险规则（16 类） | `config/profile_rules.yaml` → `ria/report/risks.py::evaluate_risks`、`defaults_used_flag` |
 | 建议/免责/措辞软化 | `ria/report/advice.py::DISCLAIMER`、`worst_case_cash_need`、`conditional_statements`、`soften_absolute_wording` |
-| 报告构建 | `ria/report/builder.py::build_report / to_markdown / render_markdown` |
+| 报告构建（标题回退 / 参数来源声明 / 对比表软化） | `ria/report/builder.py::build_report / to_markdown / render_markdown`、`_resolve_report_subject`、`_collect_assumptions`、`_build_comparison_section` |
 | 方案库/对比 | `ria/plans/service.py::PlanService`、`ria/plans/compare.py::build_comparison` |
 
 **主要入口（冻结签名）**
 
 ```python
 from ria.calc import compute            # compute(params, profile=None, *, revenue_inputs=None, level="base") -> CalcResult
+from ria.calc import validate_params    # validate_params(params, *, allow_zero_order_value=False) -> CostParams
 from ria.revenue import estimate        # estimate(snapshot, profile, params=None, reference_store=None) -> RevenueEstimate
 from ria.scenarios import build_plan_draft
 from ria.report import apply_profile_rules, evaluate_risks, build_report
+from ria.report.risks import defaults_used_flag   # 参数底值是否示例默认值（params.extras → calc.params_snapshot 回落）
 ```
 
 ---
@@ -65,7 +68,12 @@ from ria.report import apply_profile_rules, evaluate_risks, build_report
 
 - 出处：`ria/calc/engine.py::_initial_amounts`（合计）、`_build_initial_items`（明细行）。
 - 每个 `CostItem` 带中文 `label`（`COST_PARAM_LABELS`）、`category="initial"`、`group="一次性投入"`、
-  公式 `note`（如 `40㎡ × 1,500.00 元/㎡`）与 `source`（用户输入 `SourceRef.user`，派生项 `SourceRef.assumption`）。
+  公式 `note`（如 `40㎡ × 1,500.00 元/㎡`）与 `source`（`ria/calc/engine.py::_item_source`）：
+  - `params.extras["defaults_used"]` 为假（默认/用户逐项填写）：派生项（租金押金、装修工程）为 `SourceRef.assumption(口径公式)`，
+    其余为 `SourceRef.user("用户输入：<label>")`；`CalcResult.sources[0]` 为 `SourceRef.user("用户输入：一次性投入与月度经营参数")`；
+  - `params.extras["defaults_used"]` 为真（成本参数是表单初始示例默认值，未逐项核对）：所有明细行与 `sources[0]` 统一标为
+    `SourceRef.assumption("参数表单值（初始为示例默认值，需按实际核实）")`（note 说明「请按品牌方合同与当地行情核实」）。
+  月度明细（§2.2）遵循同一规则（`_build_monthly_items` 同样调用 `_item_source`）。
 - 旧 API 基线：`80,000 + 30,000(押金 3×10,000) + 60,000(40㎡×1,500) + 100,000 + 15,000 + 20,000 = 305,000`
   （`ria/calc/defaults.py::make_legacy_params`，回归见 `tests/unit/test_calc_legacy.py`）。
 - 参考区间（示例）：`config/cost_defaults.yaml::items.*.range`（如加盟费 0/50,000/200,000；装修 800/1,500/3,000 元/㎡）。
@@ -212,8 +220,13 @@ from ria.report import apply_profile_rules, evaluate_risks, build_report
 - `monthly_revenue_range` 优先取 `monthly_revenue` 档，缺失时用 `daily_customers × average_order_value × 营业天数`；
   若出现非单调（如变动成本率过高）则跳过该区间并提示。
 - `params_snapshot` 记录实际生效的客流与客单价（便于复算）。
-- ⚠️ 注意：`validate_params` 在应用 `revenue_inputs` **之前**执行，因此 `params.average_order_value` 必须 > 0
-  （T3 模板 `build_plan_draft().params` 的日客流/客单价为 0，需先用营收中值预填；已在 `docs/notes/T8.md` 登记缺陷 D3）。
+- **默认 0 口径与 D3 修复**：T3 模板 `build_plan_draft().params` 与界面/CLI 默认的 `daily_customers = average_order_value = 0`
+  （不把示例数字冒充用户锚点），由位置营收区间提供。`compute` 在应用区间前会先用 `revenue_inputs_order_value_is_valid`
+  探针判断 `revenue_inputs` 是否给出了有效客单价（`average_order_value` 三档均 > 0 且合法）：有效时允许
+  `params.average_order_value == 0`（负值仍拒绝；随后用区间档位覆盖），无效/未提供区间且客单价为 0 时仍抛中文
+  「客单价必须大于 0…」。`validate_params(params, *, allow_zero_order_value=False)` 提供同一可选开关供界面提交前校验使用
+  （界面按「已接入有效营收区间」决定是否放行；无快照且未手工填写时给中文错误并提示先查询点位快照或填写日客流/客单价）。
+  无需再把营收中值回填进 `params`（避免估算值被 T3 再次当作「用户输入锚点」）。
 
 ---
 
@@ -269,6 +282,8 @@ from ria.report import apply_profile_rules, evaluate_risks, build_report
   - **尺度要求**：显式锚点必须与候选点综合指数同口径、同统计范围、同尺度；跨范围/跨月份的指数不可直接比较。
 - **未校准**（默认路径）：`relative_heat = 1.0`（低/中/高均 1.0），`calibration_note` 写明原因与公式，
   `warnings` 含「未校准：缺少同口径基准（参考店 / 同城均值 / 显式锚点）；相对热度按 1.0 处理…」。
+  `estimate` 不会因上游 `params.daily_customers / average_order_value == 0` 而启用隐式锚点：客单价只用参考店 / 用户输入（>0）/ 品类基准，
+  日客流按上表三档优先级决定。
 
 ### 4.4 竞争修正（竞争增强不抬高营收）
 
@@ -299,11 +314,14 @@ low/high = base × (1 ∓ 5%)
 ### 4.6 客单价（锚点 + 消费画像有限调整）
 
 ```
-锚点优先级：参考店 average_order_value（±10%）> 用户输入 params.average_order_value（±10%）> 品类基准区间
+锚点优先级：参考店 average_order_value（>0，±10%）> 用户输入 params.average_order_value（>0，±10%）> 品类基准区间
 消费画像倾斜度 tilt = (p_high − p_low) ÷ Σp        # 优先 dining_consumption_level，其次 consumption_level
 factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
 客单价区间 = 锚点区间 × factor
 ```
+
+> 上游默认把 `params.average_order_value` 置 0（界面/CLI 不把示例基线当用户锚点）→ 走「品类基准区间 × 消费画像」；
+> 提供同口径参考店且给出客单价时，参考店客单价优先作锚点（未给客单价则仍取品类基准）。
 
 - 出处：`ria/revenue/model.py::_compute_aov`、`_consumption_tilt`；系数在 `DEFAULT_MODEL_CONFIG`
   （`aov_consumption_strength=0.30`、`aov_max_adjustment=0.18`、`aov_user_band=0.10`、`aov_reference_band=0.10`）。
@@ -417,6 +435,7 @@ factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
 ## 7. 风险规则表（T6：`config/profile_rules.yaml::risks` → `ria/report/risks.py::evaluate_risks`）
 
 阈值全部在 `config/profile_rules.yaml::risks`（改 YAML 即改行为，代码不硬编码阈值）；输出按严重级 `high → medium → low` 排序（同级保持规则顺序）。
+共 **16 类**风险码（`config/profile_rules.yaml::risks.severities` 给出默认严重级；`COST_DEFAULTS_USED` 为 R3 新增）。
 
 | code | 严重级 | 触发条件 | 核实建议（suggestion 要点） |
 |---|---|---|---|
@@ -435,15 +454,27 @@ factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
 | `LOCATION_UNCALIBRATED` | medium | `revenue.calibration == "uncalibrated"` | 补参考店（日客流/指数/客单价）或用品类基准重新校准 |
 | `MOCK_DATA` | medium | snapshot / revenue / calc 任一来源 `is_mock=True`（含 `snapshot.site.is_mock`） | 配置云睿 MCP 并切换 `LOCATION_PROVIDER=mcp` 重新取数，或实地计数 |
 | `UNCONFIRMED_FIELDS` | medium | `unconfirmed_fields` 非空 | 逐项确认或修改 AI 推断字段后再生成最终版本 |
+| `COST_DEFAULTS_USED` | medium | 参数底值来自表单示例默认值：`CostParams.extras["defaults_used"]` 为真（`params` 未携带该标记时回落 `calc.params_snapshot["extras"]["defaults_used"]`；`ria/report/risks.py::defaults_used_flag`） | 按实际加盟合同、租金/押金报价、装修与设备报价、当地人工行情逐项核实，并在测算页勾选「成本参数来源核对」后重新测算（`defaults_used=False` 后该风险消失） |
 
 - 每条 `RiskItem` 含 `code / title / severity / evidence / message / suggestion / value / source`；
   不修改入参，兼容契约对象与字典；`params=None` 时回落 `calc.params_snapshot`。
+- **`COST_DEFAULTS_USED` 与报告联动（R3）**：`defaults_used_flag(params, calc)` 为真时，`build_report` 会
+  ① 在 `ReportData.assumptions` 追加一条 `field="defaults_used"`、`source=SourceRef.assumption("参数来源：表单示例默认值（需按实际核实）")`
+  的假设（文案取 `config/profile_rules.yaml::advice.defaults_used.assumption_text`）；② 在「数据来源与假设附录」加入「参数来源声明（R3）：…」；
+  ③ 写 `ReportData.meta["defaults_used"]=True`；同时风险清单出现 `COST_DEFAULTS_USED`、成本明细来源显示「参数表单值（初始为示例默认值，需按实际核实）」。
+  T1 引擎侧来源标注见 §2.1；界面「成本参数来源核对」勾选（`defaults_used=False`）后以上声明与风险均消失。
 - 回本阈值：保守 24 / 均衡 36 / 进取 48 个月（`risks.payback_threshold_months`）；画像为空用 `default`（36）。
 - **最坏现金需求**（`ria/report/advice.py::worst_case_cash_need`）= 初始投入 + `max(0, −悲观月净利) × 6` 个月
   （`advice.pessimistic_cash_gap_months`）；**最值得先核实的三件事**由风险驱动、不足 3 条用 `advice.default_verifications` 补齐。
-- 措辞：禁止绝对化（`FORBIDDEN_ABSOLUTE_WORDS = 保证/稳赚/一定赚钱/肯定赚/包赚/必然/绝对`），外部文本统一经
-  `soften_absolute_wording` 软化；结论为条件式表述（「在当前假设下…」「若月租金能谈到…」），不替用户拍板。
+- 措辞：禁止绝对化（`FORBIDDEN_ABSOLUTE_WORDS = 保证/稳赚/一定赚钱/肯定赚/包赚/必然/绝对`），外部文本（含对比表
+  列标签/行标签/单元格/差值与其 `to_dict()` 结构化输出，D6 修复）统一经 `soften_absolute_wording` 软化：
+  先做上下文替换（「不是保证值」→「不构成承诺」、「无法保证」→「无法承诺」等，避免「不是承诺值」这类别扭表达），
+  再做词面替换（`保证(?!金)` 保护「加盟保证金/履约金」行业术语）；结论为条件式表述（「在当前假设下…」「若月租金能谈到…」），不替用户拍板。
 - 免责声明固定（`ria/report/advice.py::DISCLAIMER`）：含「不构成投资建议」与模型局限说明。
+- 报告标题（D5 修复，`ria/report/builder.py::_resolve_report_subject`）：`params.brand_name` → `profile.brand` → `profile.category`
+  逐级取首个非空且**非占位词**的值（占位集合含：待定 / 未定 / 还没定 / 没想好 / 暂未确定 / 待确认 / 暂无 / 无 / 未知 / TBD / TBA / NA / N/A / none / null，
+  忽略空白与中英文标点差异）；全部缺失/占位时回退 `餐饮项目`。即品牌写「待定」、品类为「奶茶」→ 标题「奶茶 开店投资分析报告」；
+  真实品牌（如「CoCo都可」「7-11」）原样保留；`meta["report_subject"]` 记录取值。
 
 ---
 
@@ -453,7 +484,7 @@ factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
 |---|---|---|---|
 | `config/cost_defaults.yaml` | 41 个成本项默认值、行业经验参考区间（`items.*.range`）、来源说明、`default_depreciable_asset_keys` | T1 | 默认值必须与 `CostParams` 一致；参考区间为**离线整理的行业经验示例**，不是权威统计；`store_type_defaults` 为空（店型差异在 `scenarios.yaml`） |
 | `config/scenarios.yaml` | 商场店/社区店场景模板（14 个数值区间 + 6 个结构段落 + 来源） | T3 | 全部 `kind=assumption` 模型假设；可编辑；非真实报价 |
-| `config/profile_rules.yaml` | 画像规则与风险阈值、结论建议参数 | T6 | 阈值/数值全部在 YAML；`risks.severities` 给出各风险码默认严重级 |
+| `config/profile_rules.yaml` | 画像规则与风险阈值、结论建议参数、`advice.defaults_used` 声明文案 | T6 | 阈值/数值全部在 YAML；`risks.severities` 给出 16 个风险码默认严重级（含 `cost_defaults_used: medium`）；`advice.default_verifications` 不含禁用词 |
 | `config/location_codes.yaml` | 餐饮/购物分类代码子集 + 中文别名 + 来源/验证标注 | T2 | 仅 `050300`（探测实测）与 `060101`（HTML 官方示例）标 `verified: true`；品牌代码未收录（不臆造） |
 | `ria/revenue/benchmarks.py` | 品类基准日客流/客单价区间、模型默认系数 | T3 | 代码内配置（`CATEGORY_BENCHMARKS`、`DEFAULT_MODEL_CONFIG`），可被 `extras.revenue_model` 覆盖 |
 
@@ -494,4 +525,12 @@ factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
 10. **`dining_consumption_level` 桶键**：T2 夹具为价格段桶键（0-49/50-99/…），当前客单价倾斜度会回落到 `consumption_level`。
 11. **规则与数字的一致性**：画像规则只产出建议参数与解释，不自动改已保存版本；需上层按
     `apply_profile_rules` → 重算 → `build_report` 的顺序使用，报告中的规则记录与 `calc` 数字才对应同一组参数。
+    界面展示/记录用 `apply_profile_rules(profile, params, calc=calc)`（含 `budget_over`），计算本身用不带 `calc` 的规则（R4，与报告一致）。
 12. **模板占位点位**：`build_plan_draft` 的占位点位不是真实候选点；演示/生产流程须用位置层解析真实候选点替换。
+13. **成本参数初始为示例默认值（`defaults_used`）**：界面/CLI 模板默认的成本参数来自示例默认值/示例基线，**不是**用户逐项核实的实际报价；
+    在核对前会以 `CostParams.extras["defaults_used"]=True` 标注（来源为 assumption「参数表单值（初始为示例默认值，需按实际核实）」、
+    风险 `COST_DEFAULTS_USED`、报告附录「参数来源声明」）。勾选界面核对项（或调用方显式设 `defaults_used=False`）后才视为用户已核对口径；
+    因此未核对时的测算结论只能用于演示与量级判断，决策前必须按当地合同/报价核实。
+14. **默认 0 口径（D3 修复后）**：`daily_customers` / `average_order_value` 默认 0，由位置营收区间（T3 品类基准 × 消费画像，或同口径参考店/用户
+    显式锚点）提供；`compute` 仅在提供有效 `revenue_inputs` 时允许 `params.average_order_value == 0`，否则仍按「客单价必须大于 0」拒绝，
+    界面会提示先查询点位快照或手工填写日客流/客单价。没有位置营收区间时不能仅凭模板参数完成测算。

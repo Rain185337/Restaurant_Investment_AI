@@ -53,9 +53,9 @@ from ria.report.advice import (
     top_verifications,
     worst_case_cash_need,
 )
-from ria.report.config import load_profile_rules_config, payback_threshold_months
+from ria.report.config import config_value, load_profile_rules_config, payback_threshold_months
 from ria.report.formatting import fmoney, fmonths, fnum, fpct, frange
-from ria.report.risks import evaluate_risks
+from ria.report.risks import defaults_used_flag, evaluate_risks
 from ria.report.rules import apply_profile_rules
 
 __all__ = ["build_report", "to_markdown", "render_markdown"]
@@ -580,7 +580,7 @@ def _build_location_section(
         body_parts.append(
             "营收预估校准方式："
             f"{_CALIBRATION_LABELS.get(revenue.calibration, revenue.calibration)}"
-            f"（{revenue.calibration_note or '未提供说明'}）；营收与客流为区间估算，不是实测营业额。"
+            f"（{soften_absolute_wording(revenue.calibration_note or '未提供说明')}）；营收与客流为区间估算，不是实测营业额。"
         )
         revenue_rows: list[list[str]] = []
 
@@ -722,7 +722,7 @@ def _build_payback_section(
 
     if payback is None:
         verdict = (
-            f"按当前参数，静态口径下无法回本（{calc.payback_note or '稳态月净利不足以回本'}）；"
+            f"按当前参数，静态口径下无法回本（{soften_absolute_wording(calc.payback_note or '稳态月净利不足以回本')}）；"
             f"你（{pref_label}）的回本风险阈值为 {threshold:.0f} 个月。"
         )
     elif payback <= threshold:
@@ -739,7 +739,12 @@ def _build_payback_section(
     rows: list[list[str]] = [
         [
             "静态回本（初始投入 ÷ 稳态月净利）",
-            fmonths(payback) + (f"（{calc.payback_note}）" if calc.payback_note and payback is not None else ""),
+            fmonths(payback)
+            + (
+                f"（{soften_absolute_wording(calc.payback_note)}）"
+                if calc.payback_note and payback is not None
+                else ""
+            ),
             calc_tag,
         ],
         ["累计净现金流回正月份（含爬坡期）", fmonths(calc.cumulative_payback_month), calc_tag],
@@ -1077,24 +1082,27 @@ def _build_comparison_section(
     if comparisons is None or (not comparisons.columns and not comparisons.rows):
         return None
     columns = comparisons.columns
+    # D6：来自 comparison 的文本（列标签 / 行标签 / 单元格 / 差值）统一先软化禁用词再渲染
     headers = ["指标"] + [
-        col.label or col.plan_name or col.id or f"方案 {i + 1}" for i, col in enumerate(columns)
+        soften_absolute_wording(col.label or col.plan_name or col.id or f"方案 {i + 1}")
+        for i, col in enumerate(columns)
     ]
     rows: list[list[str]] = []
     for row in comparisons.rows:
-        cells = [row.label or row.key]
+        row_label = soften_absolute_wording(row.label or row.key)
+        cells = [row_label]
         for i in range(len(columns)):
             value = row.values[i] if i < len(row.values) else None
-            cells.append(_comparison_value(row, value))
+            cells.append(soften_absolute_wording(_comparison_value(row, value)))
         rows.append(cells)
         deltas = list(row.delta_vs_baseline or [])
         if row.kind in ("number", "range") and any(
             d is not None and abs(float(d)) > 1e-9 for d in deltas
         ):
-            delta_cells = [f"{row.label or row.key}（较基准差值）"]
+            delta_cells = [f"{row_label}（较基准差值）"]
             for i in range(len(columns)):
                 delta = deltas[i] if i < len(deltas) else None
-                delta_cells.append(_comparison_delta(row, delta))
+                delta_cells.append(soften_absolute_wording(_comparison_delta(row, delta)))
             rows.append(delta_cells)
 
     body_parts: list[str] = [
@@ -1167,16 +1175,49 @@ def _build_risks_section(
     )
 
 
+def _softened_assumption(item: Assumption) -> Assumption:
+    """假设文案软化禁用词（返回副本，不修改上游对象；数字与口径含义不变）。"""
+    text = soften_absolute_wording(item.text)
+    note = soften_absolute_wording(item.note) if item.note else ""
+    if text == item.text and note == (item.note or ""):
+        return item
+    return Assumption(
+        text=text,
+        source=item.source,
+        field=item.field,
+        value=item.value,
+        unit=item.unit,
+        note=note,
+    )
+
+
 def _collect_assumptions(
     version: Optional[PlanVersion],
     calc: CalcResult,
     revenue: Optional[RevenueEstimate],
+    config: Mapping[str, Any],
+    *,
+    defaults_used: bool = False,
 ) -> list[Assumption]:
     items: list[Assumption] = []
     if version is not None:
-        items.extend(version.assumptions or [])
+        items.extend(_softened_assumption(a) for a in (version.assumptions or []))
     if revenue is not None:
-        items.extend(revenue.assumptions or [])
+        items.extend(_softened_assumption(a) for a in (revenue.assumptions or []))
+    if defaults_used:
+        # R3：参数底值来自表单示例默认值 → 显式声明，避免读者误以为金额都来自用户输入
+        items.append(
+            Assumption(
+                text=str(config_value(config, "advice", "defaults_used", "assumption_text")),
+                source=SourceRef.assumption(
+                    str(config_value(config, "advice", "defaults_used", "label")),
+                    note="CostParams.extras.defaults_used=True（R3：参数底值为表单示例默认值）",
+                ),
+                field="defaults_used",
+                value=True,
+                unit="",
+            )
+        )
     pessimistic = calc.get_scenario("pessimistic")
     optimistic = calc.get_scenario("optimistic")
     if pessimistic is not None or optimistic is not None:
@@ -1231,6 +1272,7 @@ def _build_appendix_section(
     is_mock: bool,
     month: str,
     store_label: str,
+    defaults_declaration: str = "",
 ) -> ReportSection:
     body_bullets = [
         "月度数字为稳态月基准值（不含爬坡期影响）；初始投入为一次性投入各项之和。",
@@ -1248,10 +1290,11 @@ def _build_appendix_section(
         "位置指数为相对指数且为月级汇总，不能替代实地计数；营收与净利为区间估算。",
         "画像规则调整的是建议参数；若与本次测算参数不同，需重新测算后对比结论。",
     ]
-    body_parts = [
-        "口径说明：\n" + "\n".join(f"- {text}" for text in body_bullets),
-        "模型局限：\n" + "\n".join(f"- {text}" for text in limitation_bullets),
-    ]
+    body_parts: list[str] = []
+    if defaults_declaration:
+        body_parts.append("参数来源声明（R3）：" + defaults_declaration)
+    body_parts.append("口径说明：\n" + "\n".join(f"- {text}" for text in body_bullets))
+    body_parts.append("模型局限：\n" + "\n".join(f"- {text}" for text in limitation_bullets))
     upstream_warnings: list[Any] = list(calc.warnings or [])
     if revenue is not None:
         upstream_warnings.extend(revenue.warnings or [])
@@ -1511,7 +1554,17 @@ def build_report(
         sections.append(comparison_section)
     sections.append(_build_risks_section(risks, verification_checklist, index))
 
-    assumptions = _collect_assumptions(version_obj, calc_obj, revenue_obj)
+    defaults_used = defaults_used_flag(params, calc_obj)
+    assumptions = _collect_assumptions(
+        version_obj, calc_obj, revenue_obj, config, defaults_used=defaults_used
+    )
+    defaults_declaration = ""
+    if defaults_used:
+        defaults_declaration = (
+            str(config_value(config, "advice", "defaults_used", "assumption_text"))
+            + "。CalcResult 里的参数来源已标为「参数表单值（初始为示例默认值，需按实际核实）」，"
+            "不是用户逐项填写的实际数字（对应风险清单 COST_DEFAULTS_USED）。"
+        )
     sections.append(
         _build_appendix_section(
             calc_obj,
@@ -1522,12 +1575,14 @@ def build_report(
             is_mock=is_mock,
             month=month,
             store_label=store_label,
+            defaults_declaration=defaults_declaration,
         )
     )
     sections.append(_section_disclaimer())
 
     meta: dict[str, Any] = {
         "is_mock": is_mock,
+        "defaults_used": defaults_used,
         "report_subject": report_subject,
         "store_type": store_type,
         "store_label": store_label,

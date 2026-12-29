@@ -88,6 +88,14 @@ def run_dialogue_to_plan(at: Any) -> None:
     assert at.session_state["ria_plan_id"]
 
 
+def fill_manual_traffic(at: Any, daily: float = 150.0, aov: float = 18.0) -> None:
+    """无位置快照时手动填写日客流/客单价（R3 后默认 0，不冒充用户锚点）。"""
+    at.number_input(key="param_daily_customers").set_value(float(daily)).run()
+    assert_clean(at, "填写日客流")
+    at.number_input(key="param_average_order_value").set_value(float(aov)).run()
+    assert_clean(at, "填写客单价")
+
+
 def goto_view(at: Any, view_name: str) -> None:
     at.sidebar.radio(key="nav_view").set_value(view_name).run()
     assert_clean(at, f"切换到视图 {view_name}")
@@ -120,5 +128,6 @@ __all__ = [
     "run_dialogue_demo_sentence",
     "run_dialogue_to_plan",
     "goto_view",
+    "fill_manual_traffic",
     "run_location_mock_mall",
 ]

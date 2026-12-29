@@ -194,13 +194,15 @@ def _version_status_text(version: PlanVersion) -> str:
 
 def _version_summary(version: PlanVersion) -> str:
     site_name = version.site.name if version.site is not None else "未选点"
+    badge = display.defaults_badge(version.params, version.calc)
+    suffix = f" ｜ {badge}" if badge else ""
     calc = version.calc
     if calc is None:
-        return f"{site_name} ｜ 缺少测算结果"
+        return f"{site_name} ｜ 缺少测算结果{suffix}"
     return (
         f"{site_name} ｜ 初始投入 {display.fmt_money(calc.total_initial_investment)} ｜ "
         f"月净利 {display.fmt_money(calc.monthly_net_profit)} ｜ "
-        f"静态回本 {display.fmt_months(calc.payback_months)}"
+        f"静态回本 {display.fmt_months(calc.payback_months)}{suffix}"
     )
 
 
@@ -220,9 +222,17 @@ def _render_version_detail(svc: Any, plan_id: str, version: PlanVersion) -> None
                 ["父版本", version.parent_version_id or "无（初始版本）"],
                 ["备注", version.notes or "—"],
                 ["保存来源", str((version.extra or {}).get("source") or "—")],
+                [
+                    "成本参数来源",
+                    display.defaults_badge(version.params, version.calc) or "未标注",
+                ],
             ],
         )
     )
+    if display.defaults_used_flag(version.params, version.calc) is True:
+        st.warning(
+            "示例默认值：该版本的成本参数来自示例默认值（defaults_used=True），尚未按实际报价核对。"
+        )
 
     # 父子链
     chain = flows.parent_chain(svc, version)

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from ria.calc import compute
+from ria.calc import compute, validate_params
 from ria.contracts import (
     CalcResult,
     CostParams,
@@ -660,6 +660,87 @@ def test_params_snapshot_and_result_serialization_round_trip():
     assert restored.tornado[0].factor == result.tornado[0].factor
     assert set(restored.scenarios) == {"optimistic", "neutral", "pessimistic"}
     assert len(restored.initial_investment_items) == 6
+
+
+def test_defaults_used_flag_marks_param_sources_as_sample_defaults():
+    """R3：表单底值来自示例默认值时（extras.defaults_used），不得把参数标成「用户输入」。"""
+    result = compute(params(extras={"defaults_used": True}))
+    param_source = result.sources[0]
+
+    assert param_source.kind == "assumption"
+    assert "示例默认值" in param_source.label and "需按实际核实" in param_source.label
+    assert "用户输入" not in param_source.label
+    assert param_source.note
+    # 整个来源清单里不应再出现用户输入来源
+    assert all(source.kind != "user" for source in result.sources)
+    assert all("用户输入" not in (source.label or "") for source in result.sources)
+
+    items = result.initial_investment_items + result.monthly_cost_items
+    assert items
+    for item in items:
+        assert item.source is not None
+        assert item.source.kind == "assumption", item.key
+        assert "示例默认值" in item.source.label, item.key
+        assert "需按实际核实" in item.source.label, item.key
+        assert "用户输入" not in item.source.label, item.key
+    # 派生项公式仍在明细 note 里，信息不丢
+    assert result.initial_item("decoration_cost").note == "40㎡ × 1,500.00 元/㎡"
+    assert result.monthly_item("material").note == "月营收 × 35.00%"
+
+    # 数值与 warnings 不受来源标注影响
+    baseline = compute(params())
+    for field in (
+        "total_initial_investment",
+        "monthly_revenue",
+        "monthly_total_cost",
+        "monthly_net_profit",
+        "payback_months",
+        "cumulative_payback_month",
+        "break_even_daily_customers",
+        "break_even_monthly_revenue",
+        "fixed_monthly_costs",
+    ):
+        assert getattr(result, field) == pytest.approx(getattr(baseline, field), abs=TOL), field
+    assert result.warnings == baseline.warnings == []
+
+
+def test_defaults_used_flag_is_preserved_in_params_snapshot():
+    result = compute(params(extras={"defaults_used": True}))
+
+    assert result.params_snapshot["extras"]["defaults_used"] is True
+    assert CalcResult.from_dict(result.to_dict()).params_snapshot["extras"]["defaults_used"] is True
+
+
+def test_missing_or_false_defaults_used_keeps_user_sources():
+    baseline = compute(params())
+    explicit_false = compute(params(extras={"defaults_used": False}))
+    other_extras = compute(params(extras={"note": "x"}))
+
+    for result in (baseline, explicit_false, other_extras):
+        assert result.sources[0].kind == "user"
+        assert result.sources[0].label == "用户输入：一次性投入与月度经营参数"
+        assert result.initial_item("franchise_fee").source.kind == "user"
+        assert result.initial_item("franchise_fee").source.label == "用户输入：加盟费"
+        assert result.monthly_item("rent").source.kind == "user"
+        # 口径派生项保持原样的 assumption(口径) 来源
+        assert result.initial_item("rent_deposit").source.kind == "assumption"
+        assert result.initial_item("rent_deposit").source.label == "口径：租金押金 = 月租金 × 押金月数"
+        assert result.monthly_item("labor").source.kind == "assumption"
+
+
+def test_defaults_used_in_mapping_is_accepted_and_propagated():
+    payload = {**params().to_dict(), "extras": {"defaults_used": True, "form_version": "v2"}}
+
+    validated = validate_params(payload)
+    assert validated.extras["defaults_used"] is True
+
+    result = compute(payload)
+    assert result.sources[0].kind == "assumption"
+    assert "示例默认值" in result.sources[0].label
+    assert result.params_snapshot["extras"] == {"defaults_used": True, "form_version": "v2"}
+    assert result.monthly_net_profit == pytest.approx(17150, abs=TOL)
+    # extras 不触发未知键提示
+    assert not any("未知参数键" in warning for warning in result.warnings)
 
 
 def test_sources_cover_user_input_scenarios_sensitivity_and_ranges():

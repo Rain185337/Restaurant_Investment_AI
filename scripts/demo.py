@@ -209,6 +209,12 @@ def build_case(
         if key in params.to_dict() and value is not None
     }
     params = replace(params, **overrides)
+    # R3 口径：模板默认的成本参数是「示例默认值」，不是用户逐项核对的实际报价；
+    # 界面测算页有「成本参数来源核对」勾选框（勾选后 defaults_used=False），此处保持未核对状态。
+    params = replace(
+        params,
+        extras={**dict(params.extras or {}), "defaults_used": True},
+    )
 
     provider, site = pick_site(store_type)
     snapshot = provider.fetch_snapshot(site, month)
@@ -234,15 +240,9 @@ def build_case(
 
     est = estimate(snapshot, profile, params=params)
     outcome = apply_profile_rules(profile, params)
-    # 缺陷 D3 兜底（已登记给 Lead，归属 T1/T3 接口衔接）：T3 模板 params 的日客流/客单价为 0，
-    # 而 T1 compute 在应用 revenue_inputs 之前先校验 params.average_order_value > 0；
-    # 这里先用营收预估中值预填 params，再把低/中/高区间传给 revenue_inputs。
-    filled = replace(
-        outcome.params,
-        daily_customers=float(est.daily_customers.base),
-        average_order_value=float(est.average_order_value.base),
-    )
-    calc = compute(filled, profile=profile, revenue_inputs=est.to_financial_inputs())
+    # T1 D3（已修复）：模板 params 的 daily_customers / average_order_value 默认为 0（不冒充用户锚点），
+    # 提供有效 revenue_inputs 时 compute 允许 params.average_order_value == 0，无需再回填 est 中值。
+    calc = compute(outcome.params, profile=profile, revenue_inputs=est.to_financial_inputs())
     risks = evaluate_risks(
         profile,
         calc,
@@ -291,6 +291,16 @@ def print_rules_and_calc(case: dict[str, Any]) -> None:
     print(f"  —— 画像规则（{len(outcome.rules)} 条，确定性、带理由）——")
     for rule in outcome.rules:
         print(f"    - {rule.rule}：{rule.field} {rule.before} → {rule.after}（{rule.reason[:46]}）")
+    params_extras = dict(getattr(outcome.params, "extras", None) or {})
+    defaults_used = bool(params_extras.get("defaults_used"))
+    print(
+        "  —— 成本参数来源："
+        + (
+            "示例默认值（defaults_used=True，需按实际核实；界面勾选核对后转用户确认）——"
+            if defaults_used
+            else "已核对 / 用户输入——"
+        )
+    )
     print("  —— 测算结果（稳态月口径；新增成本项/爬坡/折旧默认关闭）——")
     print(
         f"  初始投入：{_money(calc.total_initial_investment)} ｜ 月营收：{_money2(calc.monthly_revenue)}"
@@ -363,8 +373,16 @@ def _save(svc: PlanService, plan_id: str, case: dict[str, Any], label: str) -> A
         calc=case["calc"],
         confirmations=list(case["dialogue"]["payload"]["confirmations"]),
         notes="离线演示（mock 示例数据，非真实经营预测）",
-        extra={"demo": True, "store_type": case["store_type"], "is_mock": True},
+        extra=_version_extra(case),
     )
+
+
+def _version_extra(case: dict[str, Any]) -> dict[str, Any]:
+    extra: dict[str, Any] = {"demo": True, "store_type": case["store_type"], "is_mock": True}
+    extras = getattr(case["outcome"].params, "extras", None)
+    if isinstance(extras, dict) and "defaults_used" in extras:
+        extra["defaults_used"] = bool(extras.get("defaults_used"))
+    return extra
 
 
 def run_plans(
@@ -460,6 +478,12 @@ def run_report(
         f"指数不是人数 {'有' if '不是人数' in report.markdown else '无'} ｜ "
         f"不构成投资建议 {'有' if '不构成投资建议' in report.markdown else '无'}"
     )
+    risk_codes = {r.code for r in report.risks}
+    print(
+        f"  成本参数来源声明：meta.defaults_used={report.meta.get('defaults_used')} ｜ "
+        f"COST_DEFAULTS_USED 风险 {'有' if 'COST_DEFAULTS_USED' in risk_codes else '无'} ｜ "
+        f"附录「参数来源声明」{'有' if '参数来源声明' in report.markdown else '无'}"
+    )
     print(f"  Markdown 长度：{len(report.markdown)} 字符")
     if report_path is not None:
         report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -545,6 +569,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print("  · 指数不是人数：日型/小时客流指数仅用于相对热度与校准，日客流为估算区间。")
     print("  · 默认未校准：相对热度 = 1.0 并给出警告；参考店校准需与候选点同口径同尺度。")
     print("  · 画像规则只调整建议参数（爬坡/管理成本/悲观情景），不改变确定性财务公式。")
+    print("  · 成本参数初始为示例默认值（defaults_used=True → COST_DEFAULTS_USED 风险与参数来源声明）；")
+    print("    在界面「测算与方案对比」勾选「成本参数来源核对」后转用户确认（defaults_used=False）。")
     print("  · 本演示不访问网络、不调用真实 MCP / LLM；输出不构成投资建议。")
     print(f"  · 演示库：{db_path}")
     if report_path is not None:

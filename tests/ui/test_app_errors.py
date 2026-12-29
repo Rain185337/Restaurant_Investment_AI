@@ -5,6 +5,7 @@ from ria.plans.service import PlanService
 from ria.ui import flows
 from tests.ui.helpers import (
     assert_clean,
+    fill_manual_traffic,
     goto_view,
     new_app,
     run_location_mock_mall,
@@ -17,6 +18,10 @@ def test_calc_invalid_area_shows_chinese_error_and_recovers():
     goto_view(at, "测算与方案对比")
     at.button(key="calc_load_sample_btn").click().run()
     assert_clean(at, "载入示例方案")
+    # R3：默认日客流/客单价为 0，未接入快照时需手动填写后才可测算
+    assert at.session_state["ria_calc"] is None
+    assert any("客单价必须大于 0" in e.value for e in at.error)
+    fill_manual_traffic(at)
     assert at.session_state["ria_calc"] is not None
 
     at.number_input(key="param_store_area").set_value(0.0).run()
@@ -36,7 +41,15 @@ def test_calc_invalid_aov_and_material_ratio_show_chinese_errors():
     at.button(key="calc_load_sample_btn").click().run()
     assert_clean(at, "载入示例方案")
 
-    # 无快照时手动客单价为 0 → 中文校验错误
+    # 无快照且默认客单价为 0 → 中文校验错误（R3：不再用示例 18 元冒充锚点）
+    assert any("客单价必须大于 0" in e.value for e in at.error)
+    assert at.session_state["ria_calc"] is None
+    assert "未手工填写日客流 / 客单价" in texts(at)
+
+    fill_manual_traffic(at)
+    assert at.session_state["ria_calc"] is not None
+
+    # 手动把客单价改回 0 → 中文校验错误
     at.number_input(key="param_average_order_value").set_value(0.0).run()
     assert_clean(at, "客单价 0")
     assert any("客单价必须大于 0" in e.value for e in at.error)
@@ -105,6 +118,8 @@ def test_unconfirmed_version_apply_rejected_with_chinese_message():
     goto_view(at, "测算与方案对比")
     at.button(key="calc_load_sample_btn").click().run()
     assert_clean(at, "载入示例方案")
+    fill_manual_traffic(at)
+    assert at.session_state["ria_calc"] is not None
     # 默认不勾选「保存时即确认」→ 草稿版本
     at.button(key="calc_save_btn").click().run()
     assert_clean(at, "保存草稿版本")
@@ -131,6 +146,8 @@ def test_compare_with_one_version_shows_chinese_error():
     goto_view(at, "测算与方案对比")
     at.button(key="calc_load_sample_btn").click().run()
     assert_clean(at, "载入示例方案")
+    fill_manual_traffic(at)
+    assert at.session_state["ria_calc"] is not None
     at.button(key="calc_save_btn").click().run()
     assert_clean(at, "保存 1 个版本")
     assert not at.error
@@ -142,17 +159,24 @@ def test_compare_with_one_version_shows_chinese_error():
 
 
 def test_calc_view_template_without_snapshot_still_computes():
-    # 无位置快照时套用模板：沿用已有日客流/客单价，不因模板 0 值卡死
+    # 无位置快照时：用户已手工填写的日客流/客单价在套用模板后保留，不因模板 0 值卡死
     at = new_app().run()
     goto_view(at, "测算与方案对比")
     at.button(key="calc_load_sample_btn").click().run()
     assert_clean(at, "载入示例方案")
+    fill_manual_traffic(at)
+    assert at.session_state["ria_calc"] is not None
     at.selectbox(key="calc_template_select").set_value("社区店").run()
     at.button(key="calc_apply_template_btn").click().run()
     assert_clean(at, "无快照套用模板")
     assert not at.error
+    params = at.session_state["ria_params"]
+    assert params.daily_customers == 150.0 and params.average_order_value == 18.0
     calc = at.session_state["ria_calc"]
     assert calc is not None and calc.total_initial_investment > 0
     page = texts(at)
     assert "已套用「社区店」模板参数" in page
     assert "尚未查询点位快照" in page
+    # 套用模板后回到示例默认值（未核对）
+    assert params.extras["defaults_used"] is True
+    assert at.session_state["calc_defaults_confirmed"] is False

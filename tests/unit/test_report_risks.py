@@ -378,3 +378,58 @@ def test_evaluate_risks_is_deterministic():
         sample_snapshot_mall(),
     )
     assert [r.to_dict() for r in first] == [r.to_dict() for r in second]
+
+
+# ---------------------------------------------------------------------------
+# R3：成本参数为表单示例默认值（extras["defaults_used"]）
+# ---------------------------------------------------------------------------
+
+
+def test_cost_defaults_used_risk_present_with_details():
+    params = sample_cost_params()
+    params.extras = {"defaults_used": True}
+    risks = evaluate_risks(sample_user_profile(), sample_calc_result(), params=params)
+    item = next(r for r in risks if r.code == "COST_DEFAULTS_USED")
+    assert item.severity == "medium"
+    assert item.title
+    assert "示例默认值" in item.evidence and "未" in item.evidence
+    assert "示例默认值" in item.message
+    assert "核实" in item.suggestion and "确认" in item.suggestion
+    assert item.source is not None and "示例默认值" in item.source.label
+    assert item.value is True
+
+
+def test_cost_defaults_used_absent_when_flag_missing_or_false():
+    missing = evaluate_risks(
+        sample_user_profile(), sample_calc_result(), params=sample_cost_params()
+    )
+    assert "COST_DEFAULTS_USED" not in _codes(missing)
+
+    params = sample_cost_params()
+    params.extras = {"defaults_used": False}
+    explicit_false = evaluate_risks(sample_user_profile(), sample_calc_result(), params=params)
+    assert "COST_DEFAULTS_USED" not in _codes(explicit_false)
+
+
+def test_cost_defaults_used_reads_calc_snapshot_when_params_lack_flag():
+    calc = sample_calc_result()
+    calc.params_snapshot["extras"] = {"defaults_used": True}
+    risks = evaluate_risks(sample_user_profile(), calc, params=sample_cost_params())
+    assert "COST_DEFAULTS_USED" in _codes(risks)
+
+    risks_from_mapping = evaluate_risks(
+        sample_user_profile(),
+        {**sample_calc_result().to_dict(), "params_snapshot": {**sample_calc_result().params_snapshot, "extras": {"defaults_used": True}}},
+    )
+    assert "COST_DEFAULTS_USED" in _codes(risks_from_mapping)
+
+
+def test_cost_defaults_used_risk_has_no_forbidden_words():
+    from ria.report.advice import FORBIDDEN_ABSOLUTE_WORDS
+
+    params = sample_cost_params()
+    params.extras = {"defaults_used": True}
+    risks = evaluate_risks(sample_user_profile(), sample_calc_result(), params=params)
+    item = next(r for r in risks if r.code == "COST_DEFAULTS_USED")
+    text = item.title + item.evidence + item.message + item.suggestion
+    assert [w for w in FORBIDDEN_ABSOLUTE_WORDS if w in text] == []

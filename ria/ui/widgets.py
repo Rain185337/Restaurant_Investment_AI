@@ -112,6 +112,7 @@ def init_session_state() -> None:
     ss["ria_report"] = None
     ss["ria_report_source_label"] = ""
     ss["ria_report_calibration"] = ""
+    ss["ria_report_defaults_used"] = None
     ss["ria_download_filename"] = ""
     ss["ria_download_markdown"] = ""
     ss["ria_compare_result"] = None
@@ -124,6 +125,7 @@ def init_session_state() -> None:
     ss["loc_query"] = ""
     ss["loc_city"] = ""
     ss["loc_type"] = "不限"
+    ss["calc_defaults_confirmed"] = False
 
 
 # ---------------------------------------------------------------------------

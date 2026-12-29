@@ -531,3 +531,118 @@ def test_placeholder_brand_variants_are_filtered(sample_calc, placeholder):
 def test_placeholder_category_also_falls_back_to_default(sample_calc, placeholder):
     report = build_report(_brand_version(brand="待定", category=placeholder), sample_calc)
     assert report.title == "餐饮项目 开店投资分析报告"
+
+
+# ---------------------------------------------------------------------------
+# D6：comparison 文本（列/行标签、单元格、列表值、highlights）统一软化禁用词
+# ---------------------------------------------------------------------------
+
+
+def test_comparison_texts_are_softened_d6(sample_calc, sample_revenue):
+    from tests.fixtures.samples import sample_comparison_result
+
+    comparison = sample_comparison_result()
+    # 模拟 T5 compare() 把 T3 警告（含「…不是保证值」）放进 key_risks，并夹带其它禁用词
+    for row in comparison.rows:
+        if row.key == "key_risks":
+            row.values = [
+                [
+                    "日客流、客单价、月营收均为估算区间，不是保证值。",
+                    "稳赚不赔，保证收益，必然盈利，绝对可靠，包赚，一定赚钱，肯定赚",
+                ],
+                ["示例：位置数据为 mock 样例"],
+            ]
+        if row.key == "initial_investment":
+            row.label = "初始投入（保证准确）"
+            row.note = "保证备注：不得出现在报告里"
+    comparison.columns[0].label = "商场店方案（稳赚）"
+    comparison.highlights = ["稳赚不赔的对比要点，不是保证值"]
+    comparison.warnings = ["保证对比无误"]
+
+    report = build_report(sample_plan_version(), sample_calc, sample_revenue, comparison)
+    md = report.markdown
+    dumped = json.dumps(report.to_dict(), ensure_ascii=False)
+    for name, text in (("markdown", md), ("to_dict", dumped)):
+        hits = [w for w in FORBIDDEN_ABSOLUTE_WORDS if w in text]
+        assert hits == [], f"D6：{name} 出现禁用词 {hits}"
+
+    # 否定句改为中性说法，不出现「不是承诺值」
+    assert "不构成承诺" in md
+    assert "不是承诺值" not in md
+    # 文字主体与数字口径保留
+    assert "日客流、客单价、月营收均为估算区间" in md
+    assert "305,000" in md and "236,000" in md
+    assert "商场店方案（稳健获利）" in md
+    assert "保证备注" not in md
+
+
+def test_comparison_section_table_cells_have_no_forbidden_words(sample_calc, sample_revenue):
+    from tests.fixtures.samples import sample_comparison_result
+
+    comparison = sample_comparison_result()
+    for row in comparison.rows:
+        if row.key == "key_risks":
+            row.values = [["示例：营收为估算区间，不是保证值。"], ["示例：位置数据为 mock 样例"]]
+    report = build_report(sample_plan_version(), sample_calc, sample_revenue, comparison)
+    section = report.section("comparison")
+    assert section is not None
+    table = section.tables[0]
+    for text in [table.get("note", "")] + list(table["headers"]) + [
+        cell for row in table["rows"] for cell in row
+    ]:
+        assert [w for w in FORBIDDEN_ABSOLUTE_WORDS if w in (text or "")] == []
+
+
+# ---------------------------------------------------------------------------
+# R3：成本参数为表单示例默认值（extras["defaults_used"]）在报告中显式声明
+# ---------------------------------------------------------------------------
+
+
+def test_defaults_used_true_adds_risk_assumption_and_declaration(sample_calc, sample_revenue):
+    version = sample_plan_version()
+    version.params.extras = {**(version.params.extras or {}), "defaults_used": True}
+    report = build_report(version, sample_calc, sample_revenue)
+
+    assert report.meta["defaults_used"] is True
+    assert "COST_DEFAULTS_USED" in report.meta["risk_codes"]
+    risk = next(r for r in report.risks if r.code == "COST_DEFAULTS_USED")
+    assert risk.severity == "medium"
+    assert "示例默认值" in risk.evidence
+
+    added = [a for a in report.assumptions if a.field == "defaults_used"]
+    assert len(added) == 1
+    assert added[0].source is not None and added[0].source.kind == "assumption"
+    assert "示例默认值" in added[0].text and "需按实际核实" in added[0].text
+
+    md = report.markdown
+    assert "参数来源声明" in md
+    assert "示例默认值" in md and "需按实际核实" in md
+    assert "COST_DEFAULTS_USED" in md
+    # 结构化输出也带声明，且全文无禁用词
+    structured = report.to_dict()
+    assert any(a["field"] == "defaults_used" for a in structured["assumptions"])
+    dumped = json.dumps(structured, ensure_ascii=False)
+    for name, text in (("markdown", md), ("to_dict", dumped)):
+        assert [w for w in FORBIDDEN_ABSOLUTE_WORDS if w in text] == [], name
+
+
+def test_defaults_used_missing_or_false_has_no_risk_and_no_declaration(sample_calc, sample_revenue):
+    for extras in ({}, {"defaults_used": False}):
+        version = sample_plan_version()
+        version.params.extras = dict(extras)
+        report = build_report(version, sample_calc, sample_revenue)
+        assert report.meta["defaults_used"] is False
+        assert "COST_DEFAULTS_USED" not in report.meta["risk_codes"]
+        assert not [a for a in report.assumptions if a.field == "defaults_used"]
+        assert "示例默认值" not in report.markdown
+        assert "参数来源声明" not in report.markdown
+
+
+def test_defaults_used_read_from_calc_params_snapshot(sample_calc):
+    calc = sample_calc_result()
+    calc.params_snapshot["extras"] = {"defaults_used": True}
+    report = build_report(None, calc)
+    assert report.meta["defaults_used"] is True
+    assert "COST_DEFAULTS_USED" in report.meta["risk_codes"]
+    assert "参数来源声明" in report.markdown
+    assert "示例默认值" in report.markdown

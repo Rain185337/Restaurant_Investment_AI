@@ -75,6 +75,9 @@ def _cb_build_report() -> None:
     st.session_state["ria_report_calibration"] = (
         version.revenue.calibration if version.revenue is not None else ""
     )
+    st.session_state["ria_report_defaults_used"] = display.defaults_used_flag(
+        version.params, version.calc
+    )
     st.session_state["ria_download_filename"] = filename
     st.session_state["ria_download_markdown"] = markdown
     widgets.push_flash(
@@ -96,6 +99,11 @@ def _render_report(report: ReportData) -> None:
         badges.append("未校准（缺少参考店与同口径基准）")
     elif calib:
         badges.append(display.calibration_label(calib))
+    defaults_used = st.session_state.get("ria_report_defaults_used")
+    if defaults_used is True:
+        badges.append("示例默认值（成本参数未核对）")
+    elif defaults_used is False:
+        badges.append("成本参数已核对")
 
     st.subheader("报告预览")
     st.markdown(f"### {report.title or '开店投资分析报告'}")
@@ -103,13 +111,17 @@ def _render_report(report: ReportData) -> None:
         st.markdown(report.subtitle)
     st.markdown(
         f"**生成时间**：{report.generated_at or '—'} ｜ **数据性质**：{badges[0]}"
-        + (f" ｜ **营收校准**：{badges[1]}" if len(badges) > 1 else "")
+        + "".join(f" ｜ **标注**：{badge}" for badge in badges[1:])
     )
     st.warning("重要提示：" + display.DISCLAIMER_BANNER)
     st.info(display.INDEX_NOTE)
     if meta.get("is_mock"):
         st.warning(
             "本报告基于示例数据（mock，非实时）生成：mock / 未校准 / 指数不是人数 等提示已保留在正文与来源附录中。"
+        )
+    if defaults_used is True:
+        st.warning(
+            "示例默认值：本报告的成本参数来自示例默认值（defaults_used=True），尚未按实际加盟/租金/装修/人工报价核对，请核实后再作决策。"
         )
 
     filename = str(st.session_state.get("ria_download_filename") or "")

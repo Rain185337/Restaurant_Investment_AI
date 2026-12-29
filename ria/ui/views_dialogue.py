@@ -66,6 +66,7 @@ def _cb_reset() -> None:
         ("ria_profile_rules", None),
         ("ria_report", None),
         ("ria_compare_result", None),
+        ("calc_defaults_confirmed", False),
     ):
         st.session_state[key] = value
     widgets.push_flash("info", "已清空对话与当前方案状态（点位快照与已保存版本保留）。")
@@ -172,6 +173,7 @@ def _cb_generate_plan() -> None:
     st.session_state["ria_confirmations"] = plan["confirmations"]
     st.session_state["ria_pending_fields"] = plan["pending_fields"]
     st.session_state["ria_generated"] = True
+    st.session_state["calc_defaults_confirmed"] = False
     # 让后续界面控件反映刚生成的参数与参考店
     widgets.init_param_widgets(plan["params"], overwrite=True)
     widgets.init_reference_widgets(profile)

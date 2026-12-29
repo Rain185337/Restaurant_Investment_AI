@@ -134,7 +134,20 @@ RIA_REAL_MCP=1 .venv/bin/python scripts/record_fixtures.py \
 
 - 缓存文件默认 `data/location_cache.json`（`RIA_LOCATION_CACHE_PATH` 可改；`RIA_LOCATION_CACHE=0` 关闭），
   TTL 默认 720 小时（`RIA_LOCATION_CACHE_TTL_HOURS`）；键 = `sha256(provider, tool, 规范化参数, month)`。
+- 测试隔离：`tests/conftest.py` 默认把 `RIA_LOCATION_CACHE_PATH` 指向临时目录（`tests/{ui,integration,e2e,acceptance}/conftest.py`
+  另把 DB/缓存指向 `tmp_path` 并固定 `RIA_REAL_MCP=0`），因此跑 `pytest` 不会在 `data/` 落缓存；
+  `scripts/smoke.sh` 同样把 DB/缓存放到 `mktemp` 临时目录并在退出时清理。
 - 统计月份 `RIA_DATA_MONTH`（默认 `202609`）；mock 夹具 `fixture_month=202609`，月份不一致时 `warnings` 会提示。
+
+### 4.4 `RIA_REAL_MCP` 语义（与脚本/Provider 一致）
+
+| 值（进程环境变量） | `McpLocationProvider`（`LOCATION_PROVIDER=mcp`） | `mcp_probe` / `record_fixtures` |
+|---|---|---|
+| 未设置 / 空 | 非测试环境按 `.env` 凭证正常调用；pytest 环境默认拒绝真实联网（中文报错，除非注入离线 transport） | 拒绝联网并退出（中文提示） |
+| `0` / `false` / `no` / `off` | **硬关闭**（中文 `RiaUnavailableError`，提示切回 `LOCATION_PROVIDER=mock`）；`scripts/smoke.sh` 默认导出 `=0` | 拒绝联网 |
+| `1` / `true` / `yes` / `on` | 允许真实调用（含 pytest 内显式真实冒烟） | 允许联网（仍受 `MAX_REQUESTS=5` / `DEFAULT_MAX_CALLS=12` 与缓存/额度保护） |
+
+> `RIA_REAL_MCP` 只读进程环境变量（不从 `.env` 自动加载）；`.env` 只用于 `AMAP_MCP_URL/AMAP_MCP_TOKEN` 等凭证兜底。
 
 ## 5. 如何新增夹具
 
@@ -157,6 +170,7 @@ RIA_REAL_MCP=1 .venv/bin/python scripts/record_fixtures.py \
 - **禁止把 `AMAP_MCP_TOKEN` / `AMAP_MCP_URL` / `AMAP_API_KEY` / `LLM_API_KEY` 写入夹具、`tool_registry.json`、日志、报告或文档**；
   夹具只保留「工具名 + 参数 + 统计月份 + 是否 mock + 取数时间」。
 - `ria/location/mcp_client.py::_redact` 会把错误信息中的 token 替换为 `***`；`tool_registry.json` 只含 `Authorization: Bearer <AMAP_MCP_TOKEN>` 占位说明。
-- `tests/unit/test_location_registry.py` 含密钥扫描用例（对仓库文件检查常见凭证形态）；T9 另有集成级密钥扫描（见 `docs/TESTING.md`）。
-- 真实取数失败（缺凭证 / 鉴权失败 / 网络不可用 / 额度用尽）都会转成中文 `RiaUnavailableError` 并提示切回 `LOCATION_PROVIDER=mock`；
-  离线演示不依赖任何真实取数。
+- `tests/unit/test_location_registry.py` 含密钥扫描用例（对仓库文件检查常见凭证形态）；T9 另有验收级密钥扫描
+  （`tests/acceptance/test_acceptance_security.py`）与 `scripts/smoke.sh` 第 6 步（见 `docs/TESTING.md`、`docs/SECURITY.md`）。
+- 真实取数失败（缺凭证 / 鉴权失败 / 网络不可用 / 额度用尽 / `RIA_REAL_MCP=0` 硬关闭）都会转成中文 `RiaUnavailableError`
+  并提示切回 `LOCATION_PROVIDER=mock`；离线演示不依赖任何真实取数。

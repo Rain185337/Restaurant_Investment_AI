@@ -17,6 +17,15 @@ os.environ.setdefault("LOCATION_PROVIDER", "mock")
 os.environ.setdefault("RIA_LLM_PROVIDER", "none")
 os.environ.setdefault("RIA_DATA_MONTH", "202609")
 
+# 测试缓存隔离（Lead，G3 前修复）：默认把位置缓存写到临时目录，避免污染仓库 data/
+import tempfile as _tempfile  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+
+os.environ.setdefault(
+    "RIA_LOCATION_CACHE_PATH",
+    str(_Path(_tempfile.mkdtemp(prefix="ria-test-cache-")) / "location_cache.json"),
+)
+
 from tests.fixtures.samples import (  # noqa: E402
     sample_calc_result,
     sample_calc_result_community,

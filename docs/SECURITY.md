@@ -28,11 +28,11 @@ git log --all --oneline -- .env    # 应无输出（历史上也从未提交）
 `.env.example` 与真实 `.env` 分开维护：`.env.example` 只列变量名、默认值与说明，**所有值留空或为公开默认值**；
 不要把本地 `.env` 中的地址/token 复制到 `.env.example`、`docs/`、`tests/` 或 `config/`。
 
-## 2. 变量清单（`.env.example` 已列全）
+## 2. 变量清单（`.env.example` 已列全，共 18 个；以代码实际读取为准）
 
 | 变量 | 默认 | 是否敏感 | 说明 |
 |---|---|---|---|
-| `AMAP_MCP_URL` | 空 | **是**（可暴露内部端点） | 云睿 MCP 端点（本地 `.env` 配置） |
+| `AMAP_MCP_URL` | 空 | **是**（可暴露内部端点） | 云睿 MCP 端点（本地 `.env` 配置；`mcp_client` 在环境变量缺失时读 `.env`） |
 | `AMAP_MCP_TOKEN` | 空 | **是** | 云睿 MCP Bearer 令牌（请求头 `Authorization: Bearer <token>`） |
 | `AMAP_API_KEY` | 空 | **是** | 高德 REST API Key（地址解析/周边 POI 兜底，可选） |
 | `LLM_API_KEY` | 空 | **是** | OpenAI-compatible LLM API Key（可选，仅对话抽取增强） |
@@ -43,16 +43,17 @@ git log --all --oneline -- .env    # 应无输出（历史上也从未提交）
 | `RIA_DB_PATH` | `data/ria.db` | 否 | 方案库 SQLite 路径 |
 | `RIA_DATA_MONTH` | `202609` | 否 | 位置数据统计月份 `YYYYMM` |
 | `RIA_LOCATION_CACHE` | `1` | 否 | `0` 关闭位置缓存包装 |
-| `RIA_LOCATION_CACHE_PATH` | `data/location_cache.json` | 否 | 缓存 JSON 路径 |
+| `RIA_LOCATION_CACHE_PATH` | `data/location_cache.json` | 否 | 缓存 JSON 路径（测试经 `tests/conftest.py` 指向临时目录） |
 | `RIA_LOCATION_CACHE_TTL_HOURS` | `720` | 否 | 缓存有效期（小时） |
 | `RIA_LOCATION_MAX_CALLS` | `60` | 否 | 单次运行最大真实调用次数 |
 | `RIA_LOCATION_MAX_CREDITS` | `3000` | 否 | 最大积分额度（赛题额度 3000） |
 | `RIA_LOCATION_CREDIT_ESTIMATE` | `2.5` | 否 | 返回无 `chargeCnt` 时的单次积分估算 |
 | `RIA_LOCATION_REACH_MODES` | `walk` | 否 | 可达圈模式（扩展会增加真实调用） |
-| `RIA_REAL_MCP` | 未设置 | 否 | **仅** `mcp_probe` / `record_fixtures` 的真实取数门禁（显式 `=1`） |
+| `RIA_REAL_MCP` | 空（未设置） | 否 | 真实 MCP 联网开关（**仅进程环境变量生效，不从 `.env` 自动加载**）：`0/false/no/off` → 硬关闭真实调用（`McpLocationProvider` 抛中文 `RiaUnavailableError` 提示切回 mock；`scripts/smoke.sh` 默认导出 `=0`；pytest 默认禁止真实联网）；`1` → 允许真实调用，也是 `mcp_probe` / `record_fixtures` 的联网门禁（未设 `=1` 两脚本拒绝联网）；未设置时真实模式按凭证正常调用 |
 
 凭证解析顺序（`ria/location/mcp_client.py::_resolve_credential`）：显式参数 > 环境变量 > 本地 `.env`；
 `amap_service.py::_load_dotenv_if_available` 仅用 `load_dotenv(override=False)` 补缺，不覆盖已设置的环境变量。
+`RIA_REAL_MCP` 只由 `ria/location` 的代码直接读进程环境变量（`os.getenv`），不经过 `.env` 兜底。
 
 ## 3. 日志 / 报告 / 异常不打印 token（已实现并有单测）
 
@@ -112,12 +113,16 @@ for p in pathlib.Path(".").rglob("*"):
 print("凭证值命中数：", hits)
 PY
 
-# 4) 单元测试内置的密钥扫描用例
+# 4) 单元/验收测试内置的密钥扫描用例
 .venv/bin/python -m pytest tests/unit/test_location_registry.py tests/unit/test_location_mcp_client.py -q
+.venv/bin/python -m pytest tests/acceptance/test_acceptance_security.py -q
+
+# 5) 一键冒烟（含第 6 步「密钥与 .env 安全检查」；也可单独运行）
+bash scripts/smoke.sh
 ```
 
 判定标准：第 1 步命中 `.gitignore` 且 `git ls-files` 无 `.env`；第 2、3 步零命中（`tests/` 中不出现真实值）；
-第 4 步全绿。T8 的扫描结果记录在 `docs/notes/T8.md`；T9 在验收阶段会再跑一次（`scripts/smoke.sh` / 验收矩阵）。
+第 4、5 步全绿。扫描结果记录在 `docs/notes/T8.md` 与 `docs/ACCEPTANCE.md` §6（T9 验收 + `scripts/smoke.sh` 步骤 6 均自动执行）。
 
 ## 5. 若 token 曾泄露：轮换流程
 
@@ -142,14 +147,17 @@ PY
    - 不在群聊/报告/提交信息中出现任何凭证片段；必要时通知项目 Lead 与所有协作者在本机同步更换。
 6. **记录**
    - 在 `docs/notes/T#.md`（或事故记录）写明：发现时间、泄露范围、吊销/重建时间、额度核对结果、扫描结果；**不写凭证值**。
+   - 参考事件：`docs/notes/T7.md` §7 记录了一次手工 AppTest 探索误触发的真实 MCP 抓取（未打印/记录 token，临时缓存已删除，未写入仓库）；
+     该事件属「使用审计」范畴而非凭证泄露，但提示应在手工探索时显式设置 `RIA_REAL_MCP=0` 或使用 mock 模式，并在云睿控制台核对积分。
 
 ## 6. 数据最小化与 mock 声明
 
 - **不采集个人信息**：位置数据只使用月级/月均聚合指数与分布（uv 指数、年龄/性别/消费分布、竞争数量、可达面积），
   不采集任何个人身份信息、不接真实客户/经营系统、不访问真实门店数据。
 - **最小请求**：默认 `LOCATION_PROVIDER=mock` 不联网；真实 MCP 只用于 9 项 MVP 核心能力，
-  由 `RIA_LOCATION_MAX_CALLS` / `RIA_LOCATION_MAX_CREDITS` / 缓存 TTL / `RIA_REAL_MCP=1` 门禁共同约束；
-  探测脚本单次 ≤5 次请求、取数脚本 ≤12 次调用。
+  由 `RIA_LOCATION_MAX_CALLS` / `RIA_LOCATION_MAX_CREDITS` / 缓存 TTL / `RIA_REAL_MCP` 门禁共同约束
+  （`=0` 硬关闭；`mcp_probe` / `record_fixtures` 需 `=1`；pytest 环境默认拒绝联网）；
+  探测脚本单次 ≤5 次请求、取数脚本 ≤12 次调用。验收与演示脚本 `scripts/smoke.sh` 固定导出 `RIA_REAL_MCP=0`。
 - **mock 明确标注**：mock 位置数据的 `SiteSnapshot.is_mock=True`、`SourceRef.is_mock=True`，
   `warnings` 含「示例数据（mock）」「指数不是人数、非实时」；报告副标题/位置章节/附录、UI 顶部都显示 mock 徽标。
 - **指数口径**：不把指数说成人数、不把月均说成实时；任何「指数→人数」换算只通过同口径参考店或显式锚点，并给出区间与警告。

@@ -174,6 +174,33 @@ def source_month_text(source: Optional[SourceRef]) -> str:
     return str(source.month)
 
 
+def defaults_used_flag(params: Any, calc: Any = None) -> Optional[bool]:
+    """读取 ``CostParams.extras["defaults_used"]``（True=成本参数为示例默认值，未核对）。
+
+    优先看 ``params.extras``；未携带时回落 ``calc.params_snapshot["extras"]``（与 T6
+    ``ria.report.risks.defaults_used_flag`` 口径一致）。
+    """
+    extras = getattr(params, "extras", None) if params is not None else None
+    if isinstance(extras, Mapping) and "defaults_used" in extras:
+        return bool(extras.get("defaults_used"))
+    snapshot = getattr(calc, "params_snapshot", None) if calc is not None else None
+    if isinstance(snapshot, Mapping):
+        snap_extras = snapshot.get("extras")
+        if isinstance(snap_extras, Mapping) and "defaults_used" in snap_extras:
+            return bool(snap_extras.get("defaults_used"))
+    return None
+
+
+def defaults_badge(params: Any, calc: Any = None) -> str:
+    """成本参数来源徽标：示例默认值（未核对）/ 已核对；无标记返回空串。"""
+    flag = defaults_used_flag(params, calc)
+    if flag is True:
+        return "示例默认值（成本参数未核对）"
+    if flag is False:
+        return "成本参数已核对"
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # 槽位展示
 # ---------------------------------------------------------------------------
@@ -830,6 +857,8 @@ __all__ = [
     "source_label",
     "source_kind_tag",
     "source_month_text",
+    "defaults_used_flag",
+    "defaults_badge",
     "slot_value_text",
     "ordered_slot_ids",
     "slot_groups",

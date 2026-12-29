@@ -1,0 +1,241 @@
+# 验收报告（ACCEPTANCE）
+
+> 任务：**T9（qa-e2e，Wave 3）** · 交付物：`tests/integration/**`、`tests/e2e/**`、`tests/acceptance/**`、`scripts/smoke.sh`、`docs/ACCEPTANCE.md`、`docs/notes/T9.md`
+> 范围：对 30 项基础功能中的 **23 项未完成清单**逐项验收（7、8、10–30），并对 7 项已完成基线（1、2、3、4、5、6、9）做回归；
+> 全部默认离线（`LOCATION_PROVIDER=mock`、`RIA_LLM_PROVIDER=none`、`RIA_REAL_MCP=0`、`RIA_DATA_MONTH=202609`），不调用真实 MCP / LLM / 外网，数据库与缓存写入临时目录。
+
+---
+
+## 1. 环境信息
+
+| 项 | 值 |
+|---|---|
+| 验收日期 | 2026-12-29（Asia/Shanghai） |
+| 工作目录 | `/home/behd/projects/Restaurant_Investment_AI/Restaurant_Investment_AI` |
+| 项目 venv | `.venv/`（Python 3.12.3，`uv` 创建） |
+| 系统 Python | Python 3.12.3（`python3 main.py` 纯标准库路径） |
+| 运行依赖（`requirements.txt`，固定版本） | streamlit 1.69.0 · pandas 3.1.2 · plotly 7.3.0 · requests 2.34.2 · python-dotenv 1.2.5 · PyYAML 6.0.5 |
+| 开发/测试依赖（`requirements-dev.txt`） | 上列 + pytest 9.2.0 · pytest-cov 7.1.0 |
+| 位置数据模式 | `LOCATION_PROVIDER=mock`（T2 内置示例夹具；全部 `is_mock=True`，非真实 MCP、非实时） |
+| 抽取模式 / 真实开关 | `RIA_LLM_PROVIDER=none`（规则抽取）· `RIA_REAL_MCP=0`（真实 MCP 硬关闭） |
+| 数据月份 | `RIA_DATA_MONTH=202609` |
+| 全新 venv 复现 | `/tmp/ria-t9-verify`（`uv venv --python 3.12` + `uv pip install -r requirements-dev.txt`，见 §2） |
+
+> 说明：本环境系统 Python 无 pip/ensurepip，依赖装在项目 `.venv/`；`python3 main.py`、`python3 -c "import ria.contracts"` 等纯标准库路径仍可用系统 Python 运行。
+
+---
+
+## 2. 执行命令与结果汇总
+
+| 检查项 | 命令 | 结果 |
+|---|---|---|
+| 全量测试（含 T9 新增） | `.venv/bin/python -m pytest -q` | ✅ **911 passed, 0 xfailed**（约 23s；D6 已修复，原 xfail 用例转 PASS） |
+| 分层测试（T9 新增） | `.venv/bin/python -m pytest tests/integration tests/e2e tests/acceptance -q` | ✅ **81 passed**（集成 20 / E2E 1 / 验收 60；约 5.5s） |
+| 覆盖率 | `.venv/bin/python -m pytest --cov=ria --cov-report=term-missing -q` | ✅ 911 passed；TOTAL **87%**（calc 95% / revenue 89% / scenarios 92% / plans 96% / agent 85% / report 87% / location 84% / ui 83%），见下方「覆盖率实测」 |
+| 旧基线（系统 Python） | `python3 main.py` | ✅ 退出码 0；305000 / 81000 / 63850 / 17150 / 17.784256… / 保本 101.14→102 / 月保本营收 54615.38 / 超支 5000 / 三情景 29624·17150·5324 |
+| 离线演示 | `.venv/bin/python scripts/demo.py --db /tmp/… --no-report` | ✅ 退出码 0；8 步全流程；输出含「示例数据」「指数不是人数」「不构成投资建议」 |
+| 一键冒烟脚本 | `bash scripts/smoke.sh` | ✅ **6/6 步骤 PASS**（环境 → pytest 911 passed → main 基线 → demo → Streamlit AppTest → 密钥扫描），退出码 0 |
+| Streamlit 短时启动 | `RIA_DB_PATH=/tmp/… RIA_LOCATION_CACHE_PATH=/tmp/… .venv/bin/python -m streamlit run app.py --server.headless true --server.port 8732` + `curl --noproxy '*' http://127.0.0.1:8732/_stcore/health` | ✅ `/_stcore/health` HTTP **200**（2s 内）、`/` HTTP **200**；验证后已 kill 进程并清理临时 DB / 日志，无残留进程（注意本机有 HTTP(S)_PROXY，需 `--noproxy '*'`） |
+| 全新 venv 复现 | `uv venv /tmp/ria-t9-verify --python 3.12 && uv pip install --python /tmp/ria-t9-verify/bin/python -r requirements-dev.txt` → `/tmp/ria-t9-verify/bin/python -m pytest -q`、`scripts/demo.py --no-report`、`main.py` | ✅ 见下方「全新 venv 复现结果」 |
+| 密钥与数据检查 | 见 §6（`git check-ignore .env`、全仓真实值比对、`.env.example`、`git status --short`、`data/` 清理） | ✅ 通过（0 命中；`data/` 无运行残留） |
+| 暂存区检查 | `git diff --cached --name-only` | ✅ 空（未执行任何 git 写操作） |
+
+### 覆盖率实测
+
+`.venv/bin/python -m pytest --cov=ria --cov-report=term-missing -q`（含单元 / UI / 集成 / E2E / 验收全部用例）：
+
+| 模块 | 关键文件覆盖率（term-missing 实测） | 目标 | 结论 |
+|---|---|---|---|
+| `ria.calc` | **95%**：engine 97% / validation 96% / defaults 83% | ≥ 85% | ✅ |
+| `ria.revenue` + `ria.scenarios` | **89%** + **92%**：model 89% / benchmarks 100% / templates 92% | ≥ 85% | ✅ |
+| `ria.plans` | **96%**：compare 96% / service 95% / schema 97% | ≥ 85% | ✅ |
+| `ria.agent` | **85%**：dialogue 91% / extract 82% / fields 82% / llm 85% / state 89% | ≥ 80% | ✅ |
+| `ria.report` | **87%**：rules 94% / risks 87% / builder 87% / advice 84% / config 79% / formatting 74% | ≥ 80% | ✅ |
+| 参考：`ria.location` / `ria.ui` | 84% / 83% | 未单列 | 参考 |
+| **TOTAL** | **87%**（10,242 statements，未覆盖 1,013；含 branch 覆盖） | — | — |
+
+### 全新 venv 复现结果
+
+参考 README 第 2 节「方式 A」：
+
+```bash
+rm -rf /tmp/ria-t9-verify
+uv venv /tmp/ria-t9-verify --python 3.12
+uv pip install --python /tmp/ria-t9-verify/bin/python -r requirements-dev.txt
+/tmp/ria-t9-verify/bin/python -m pytest -q
+/tmp/ria-t9-verify/bin/python scripts/demo.py --db /tmp/ria_t9_demo.db --no-report
+/tmp/ria-t9-verify/bin/python main.py
+```
+
+结果（实测）：
+
+| 步骤 | 结果 |
+|---|---|
+| `uv venv /tmp/ria-t9-verify --python 3.12` | ✅ Using CPython 3.12.3 |
+| `uv pip install --python /tmp/ria-t9-verify/bin/python -r requirements-dev.txt` | ✅ 安装成功（streamlit 1.69.0 / pandas 3.1.2 / plotly 7.3.0 / requests 2.34.2 / python-dotenv 1.2.5 / PyYAML 6.0.5 / pytest 9.2.0 / pytest-cov 7.1.0；`test_item26` 断言 installed == requirements 版本通过） |
+| `/tmp/ria-t9-verify/bin/python -m pytest -q` | ✅ **911 passed, 0 xfailed**（23.9s） |
+| `/tmp/ria-t9-verify/bin/python scripts/demo.py --db /tmp/... --no-report` | ✅ 退出码 0（8 步全流程，含 mock/指数/免责声明） |
+| `/tmp/ria-t9-verify/bin/python main.py` | ✅ 退出码 0；初始投入 305000.0 / 月净利 17150.0 / 回本 17.784256559766764 |
+
+### 新增测试分层与数量（T9 交付）
+
+| 层级 | 文件 | 说明 |
+|---|---|---|
+| 契约测试 | `tests/integration/test_contracts_provider.py`、`tests/integration/test_contracts_services.py` | LocationProvider 协议 / SiteSnapshot 规范键；冻结签名（compute / estimate / dialogue 五入口 / report / PlanService）；旧 API 兼容与 `main.py` 基线子进程 |
+| 集成测试 | `tests/integration/test_pipeline.py`（含 D6 回归用例，已转 PASS） | mock snapshot → estimate → apply_profile_rules → compute → evaluate_risks → build_report → PlanService 保存/确认/对比/回退/应用 → 再读回一致；未校准无失真；同口径参考店校准；D3 模板直接链路；画像规则对照；报告无绝对词（含方案对比） |
+| E2E（AppTest） | `tests/e2e/test_full_flow_e2e.py`、`tests/e2e/helpers.py`、`tests/e2e/conftest.py` | 对话原句 → 确认 → 两候选点查询 → 套用/调整参数 → 测算 → 保存 v1/v2 → 对比 → 回退 v3 → 确认/应用 → 报告 + 中文文案 / 无未捕获异常 |
+| 验收矩阵 | `tests/acceptance/test_acceptance_matrix.py` | 清单 7 / 8 / 10–24 / 29（`test_itemNN_*`，含 D6 对比表软化、R3 defaults_used 风险与来源、R4 budget_over） |
+| 验收·基线 | `tests/acceptance/test_baseline_regression.py` | 清单 1 / 2 / 3 / 4 / 5 / 6 / 9 |
+| 验收·UI | `tests/acceptance/test_acceptance_ui.py` | 清单 28（中文 5 视图 / 中文报告 / 下载文件名 / 无绝对词） |
+| 验收·文档与依赖 | `tests/acceptance/test_acceptance_docs.py` | 清单 25 / 26 / 27 |
+| 验收·安全 | `tests/acceptance/test_acceptance_security.py` | 清单 30（`.env` 未入库 / 全仓扫描 / `.env.example` / 脱敏 / mock 标识） |
+| 冒烟脚本 | `scripts/smoke.sh` | 离线一键：环境 → pytest → `main.py` → `demo.py --no-report` → AppTest → 密钥扫描；中文分节 + PASS/FAIL 汇总 |
+
+---
+
+## 3. 23 项验收矩阵（清单 7、8、10–30）
+
+> 结果口径：**PASS** = 自动化测试 + 可复现命令/文档证据齐全；N/A 需说明原因（本轮无 N/A）。
+
+| 清单项 | 功能 | 主责 | 结果 | 证据（测试 / 命令 / 文档） | 备注 |
+|---:|---|---|---|---|---|
+| 7 | 参数敏感性分析 | T1（协作 T7） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item07_sensitivity_adaptive_tiers_and_tornado`；`tests/unit/test_calc_sensitivity.py`；`tests/e2e/test_full_flow_e2e.py`（龙卷风图）；`docs/MODEL.md` §2.8 | 自适应档位：基准 150 → 90/120/150/180/210，基准 500 → 300/400/500/600/700；龙卷风 5 因子按 `swing` 降序，`initial_investment` 目标为 `payback_months` |
+| 8 | 参数校验与边界 | T1（协作 T7） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item08_validation_rejects_invalid_params_with_chinese_messages`（11 组）、`::test_item08_validation_rejects_bad_level_and_range_with_chinese_messages`；`tests/unit/test_calc_validation.py`；`tests/ui/test_app_errors.py`（中文错误展示） | 面积 0 / 客单价 0 / 负值 / 非整数 / 食材率 / 税率 / 营业天数 / 档位 / 区间非法均为中文 `RiaValidationError` |
+| 10 | 自然语言收集 8 类信息 | T4（协作 T7） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item10_chinese_utterances_extract_fields`（14 条中文语句）、`::test_item10_demo_sentence_collects_eight_categories_through_dialogue`；`tests/unit/test_agent_extract.py`（149 条）；`tests/ui/test_app_dialogue.py`；`tests/e2e/test_full_flow_e2e.py` | 演示原句抽齐 8 类信息；品牌不误抽；店型为规则推断（待确认） |
+| 11 | 多轮澄清 / 补全 / 默认建议 | T4（协作 T3/T7） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item11_multi_turn_clarification_defaults_and_confirmation`；`tests/unit/test_agent_dialogue.py`（10 轮追问）；`tests/ui/test_app_dialogue.py` | 一次只问一个关键缺项、不重复追问；默认建议带来源且保持 `ai_inferred_unconfirmed`，确认后才进入 `confirmed_payload()` |
+| 12 | AI 解读 / 通俗建议 | T6（协作 T7） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item12_report_plain_language_advice_and_disclaimer`、`::test_item12_report_with_comparison_has_no_forbidden_words`；`tests/integration/test_pipeline.py::test_report_with_comparison_softens_absolute_words_d6`（D6 回归，已 PASS）；`tests/unit/test_report_builder.py`（62）、`test_report_advice.py`（7）；`tests/e2e/test_full_flow_e2e.py` 报告页 | 条件式建议（「若月租金…」「若日客流…可能…」）+ 最值得先核实三件事 + 免责声明；**D6 已修复关闭**：报告含方案对比时对比表列/行/单元格/差值均经 `soften_absolute_wording`（保证→承诺 等），全文禁用词 0 命中 |
+| 13 | 按画像调整参数与报告 | T6（协作 T4/T7） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item13_profile_rules_adjust_params_and_report`；`tests/integration/test_pipeline.py::test_profile_rules_change_compute_results`；`tests/acceptance/test_acceptance_ui.py`、`tests/e2e/test_full_flow_e2e.py`（界面规则表）；`tests/ui/test_app_flow.py::test_profile_rules_include_budget_over_and_match_report`；`docs/notes/T6.md` | 新手/老手（爬坡 3 vs 0 月）；全职/兼职/托管（店长费 0 / 3600 / 6000）；保守/进取（悲观客流 0.75 vs 0.8）；报告 `profile_adaptation` + `applied_rules`；**R4 已修复**：界面规则表带 `calc`（含 `budget_over`），与报告 `AppliedRule` 一致；默认未核对成本参数标为示例默认值（R3） |
+| 14 | 多方案对比 | T5（协作 T7） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item14_multi_plan_comparison`；`tests/integration/test_pipeline.py::test_full_pipeline_dialogue_to_plan_roundtrip`；`tests/unit/test_plans_compare.py`；`tests/e2e/test_full_flow_e2e.py`（并排表）；`tests/ui/test_app_flow.py` | 6 行指标（投入 / 营收区间 / 净利区间 / 回本 / 保本 / 关键风险）、基线 delta、显式基准列、不可回本为 `None`、固定免责；对比只读不变量 |
+| 15 | 保存 / 版本 / 回退 / 确认后应用 | T5（协作 T4/T7） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item15_save_version_rollback_and_confirmed_apply`；`tests/integration/test_pipeline.py`；`tests/unit/test_plans_service.py`；`tests/e2e/test_full_flow_e2e.py`（历史页） | SQLite 往返（新实例重开一致）、版本号自增 v1/v2/v3、回退复制生成新版本（`parent_version_id` 指向来源、旧版本不变、不删除）、未确认 apply 中文拒绝、确认后 apply 写审计 |
+| 16 | 云睿 MCP 接入 | T2（协作 T7） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item16_mcp_mock_and_real_switch`；`tests/integration/test_contracts_provider.py`；`tests/unit/test_location_mcp_client.py`、`test_location_charge.py`；真实只读探测记录 `docs/notes/T2.md` §2 | mock 默认离线可用；`RIA_REAL_MCP=0` 硬关闭并给中文提示；`mcp_probe` 未设 `RIA_REAL_MCP=1` 拒绝联网；**真实 MCP 冒烟为可选、本轮不执行**（T2 已于 W1 完成 5 次只读探测，累计 3.0 积分） |
+| 17 | 地址解析 / AOI / 围栏 / 候选点 | T2（协作 T7） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item17_address_resolution_candidates_and_codes`；`tests/unit/test_location_validation.py`（52）、`test_location_codes.py`（11）、`test_location_amap.py`（19）；`tests/e2e/test_full_flow_e2e.py` 两候选点查询 | 关键词/店型打分排序、中文品类→分类代码（050300 实测 verified / 050700 标注未实测）、月份/半径/WKT 中文校验、候选点列表/选择/查询 |
+| 18 | 客群画像展示并进入模型 | T2+T3（协作 T7） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item18_demographics_feed_revenue_model`；`tests/unit/test_revenue_adjustments.py`；`tests/ui/test_app_views.py`（客群画像卡片/图表）；`docs/MODEL.md` §4.6 | 消费水平倾斜度 → 客单价有限调整（±18%：高位 1.18 / 低位 0.82）；画像键齐全；假设说明来源；TGI / 年龄 / 性别展示 |
+| 19 | 日型 / 时段客流规律 | T2+T3（协作 T7） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item19_day_type_and_hourly_traffic_feed_model`；`tests/unit/test_revenue_calibration.py`；`tests/e2e/test_full_flow_e2e.py` 位置页日型/小时 | 日型权重 70/25/5 进入综合日指数（工作日重 vs 周末重结果不同）；高峰时段识别 17/18/19 点与占比；小时键 0–23；指数不是人数 |
+| 20 | 竞争供给分析 | T2+T3（协作 T7） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item20_competition_adjustment_monotonic`；`tests/unit/test_revenue_adjustments.py`；`tests/integration/test_contracts_provider.py`；UI `tests/ui/test_app_views.py` | 数量/密度/半径/明细截断标记；竞争越强修正单调不增（1.0 → <1.0，下限 0.70）；假设注明「点位数量可能包含同一商场分区」 |
+| 21 | 可达性分析 | T2+T3（协作 T7） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item21_reach_adjustment_monotonic_and_store_weights`；`tests/unit/test_revenue_adjustments.py`；`tests/ui/test_app_views.py` | 步行 15 分钟覆盖面积越大修正越高；社区店权重 1.0 > 商场店 0.5（同面积 1.10 vs 1.05）；单位 km²、非人数 |
+| 22 | 位置驱动营收区间 / 保本 / 回本 | T1+T3（协作 T7） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item22_location_driven_revenue_ranges_breakeven_payback`；`tests/integration/test_pipeline.py::test_uncalibrated_without_anchor_has_no_scale_distortion`、`::test_reference_store_same_scale_calibration`；`tests/e2e/test_full_flow_e2e.py` | 两站点同口径下客流/营收取值不同；三区间（日客流/客单价/月营收）进入 `compute` 与报告；默认未校准有警示；社区店模板正回本 / 商场店模板负净利 `payback=None` + 中文 `payback_note` |
+| 23 | 来源 / 口径 / 假设展示 | T6（协作 T2/T3/T7） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item23_source_traceability_across_pipeline`；`tests/integration/test_pipeline.py::test_report_disclaimer_sources_and_no_absolute_words`；`tests/acceptance/test_acceptance_ui.py`（示例默认值来源 + 核对后转用户确认）；`tests/unit/test_calc_engine.py`（`defaults_used` 4 条）；`docs/MODEL.md` | `SourceRef` 贯穿快照 → 营收 → 计算（成本明细/汇总）→ 报告（`[S#]` 编号 + 附录）；mock 徽标；「指数不是人数 / 非实时」固定提示；每个关键指标有来源；**R3 已修复**：`defaults_used=True` 时成本明细/汇总来源为「参数表单值（初始为示例默认值，需按实际核实）」（`assumption`，不再误标「用户输入」），勾选核对后转回用户确认（`user`） |
+| 24 | 商场店 / 社区店两场景演示 | T3（协作 T7/T8） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item24_two_scene_templates_and_chains`；`tests/unit/test_scenarios.py`（22）；`scripts/demo.py`（8 步，退出码 0）；`docs/DEMO.md`；`tests/e2e/test_full_flow_e2e.py`（模板切换） | 两套模板字段/段落/来源完整且可编辑；两链路可算并体现成本/回本差异；命令行演示与 UI 5 视图路径见 `docs/DEMO.md` / `docs/notes/T7.md` |
+| 25 | 模型 / 参数 / 测试说明文档 | T8（协作 T1/T3/T6/T9） | PASS | `tests/acceptance/test_acceptance_docs.py::test_item25_docs_exist_and_match_model_defaults_and_commands`；`README.md`、`docs/{MODEL,DEMO,TESTING,SECURITY,FIXTURES,ARCHITECTURE}.md`、`docs/notes/T0–T9.md` | 文档引用的代码/配置路径均存在；公式/默认值与代码一致；过时状态已由 T8 在 W3 定稿刷新（911 passed、16 类风险、`defaults_used`、`COST_DEFAULTS_USED`，见 `docs/notes/T8.md` §11） |
+| 26 | 依赖与可复现启动 | T0+T8（协作 T9） | PASS | `tests/acceptance/test_acceptance_docs.py::test_item26_dependencies_pinned_and_entrypoints_available`；`bash scripts/smoke.sh`；全新 venv 复现（§2）；`streamlit run app.py` headless 健康检查 HTTP 200（§2） | `requirements*.txt` 固定版本与实际安装一致；入口 `app.py` / `main.py` / `scripts/demo.py` / `scripts/smoke.sh` 可用；默认离线一条命令可启动 |
+| 27 | 自动化测试 | T9（协作全部） | PASS | `.venv/bin/python -m pytest -q` → **911 passed, 0 xfailed**；覆盖率见 §2；`tests/unit`（792）+ `tests/ui`（38）+ T9 新增 **81** 收集项（集成 20 / E2E 1 / 验收 60）；`bash scripts/smoke.sh` 6/6 PASS；本文件 | 原 1 xfailed（D6）已修复并转 PASS；23 项与 7 项基线逐项有证据 |
+| 28 | 中文界面与中文报告 | T7（协作 T9） | PASS | `tests/acceptance/test_acceptance_ui.py::test_item28_chinese_ui_and_chinese_report`；`tests/e2e/test_full_flow_e2e.py`；`tests/ui/**`（38 条）；报告下载文件名 `开店投资分析报告_<站点>_<日期>.md` | 5 视图导航/按钮/图表中文轴与图例/错误提示/报告 Markdown/下载名全中文；**R3 界面**：日客流/客单价默认 0（不回填 est 中位）、成本默认值标「示例默认值」并提供「成本参数来源核对」勾选（勾选后转用户确认）；`st.download_button` 实际下载内容受 AppTest 限制，用 session_state 下载内容 == `report.markdown` + 纯函数单测组合覆盖 |
+| 29 | 风险提示 / 免责 / 确认机制 | T6（协作 T4/T5/T7） | PASS | `tests/acceptance/test_acceptance_matrix.py::test_item29_risk_rules_disclaimer_and_confirmation_gate`；`tests/unit/test_report_risks.py`（24）；`tests/unit/test_agent_dialogue.py`；`tests/ui/test_app_errors.py`；`tests/acceptance/test_acceptance_ui.py`、`tests/e2e/test_full_flow_e2e.py`（草稿 apply 被拒、报告含 `COST_DEFAULTS_USED`） | **16 类风险规则**（新增 `COST_DEFAULTS_USED`：成本参数为示例默认值未核对；`defaults_used=True` 时触发，`False`/缺失不触发），high→medium→low 排序，中文证据/说明/建议；未确认字段风险；确认门禁；免责声明（不构成投资建议 + 模型局限）在报告与 UI 可见；未确认版本 apply 中文拒绝；报告与 UI 同步展示默认值来源与 `COST_DEFAULTS_USED` |
+| 30 | 凭证与密钥安全 | T2+T8（协作 Lead/T9） | PASS | `tests/acceptance/test_acceptance_security.py::test_item30_git_ignores_env_and_has_no_staged_or_data_files`、`::test_item30_local_env_values_never_appear_in_repository_files`、`::test_item30_env_example_has_no_real_values_and_lists_all_variables`、`::test_item30_mcp_errors_redact_token_and_outputs_have_no_credentials`；`docs/SECURITY.md`；`scripts/smoke.sh` 步骤 6 | `.env` 被忽略且未入库/无历史；本地真实值全仓比对 0 命中（不打印值）；`.env.example` 敏感项留空、变量列全；MCP 异常 token → `***`；报告无凭证/Bearer；泄露轮换说明齐全；mock 标识齐全 |
+
+**N/A 说明**：本轮 23 项全部有可复现实证并判定 PASS，**无 N/A 项**。唯一「可选、本轮不执行」的是清单 16 的**真实 MCP 在线冒烟**（需显式 `RIA_REAL_MCP=1` 且消耗积分；T2 已在 Wave 1 完成 5 次只读探测并记录于 `docs/notes/T2.md` §2，本轮按任务书不再真实调用；离线 mock 与门禁测试已覆盖）。
+
+---
+
+## 4. 基线 7 项回归（清单 1、2、3、4、5、6、9）
+
+基线由 `tests/unit/test_calc_legacy.py`（T1 建立，T9 维护）逐项固化（容差 `1e-6`）；T9 在 `tests/acceptance/test_baseline_regression.py` 再以验收视角固化，并以 `python3 main.py`（§2）与 `scripts/smoke.sh` 步骤 3 重复验证。旧 API 兼容由 `tests/integration/test_contracts_services.py::test_legacy_investment_calculator_exports_and_baseline`、`::test_main_py_runs_with_legacy_baseline` 覆盖。
+
+| 清单项 | 功能 | 基线值 | 结果 | 证据 |
+|---:|---|---|---|---|
+| 1 | 初始投入明细与合计 | 305,000 = 80,000 + 30,000 + 60,000 + 100,000 + 15,000 + 20,000 | PASS | `tests/acceptance/test_baseline_regression.py::test_baseline_item01_initial_investment_breakdown`；`tests/unit/test_calc_legacy.py` |
+| 2 | 月营收 / 成本 / 净利 | 81,000 / 63,850 / 17,150（净利率 21.17%） | PASS | `tests/acceptance/test_baseline_regression.py::test_baseline_item02_monthly_revenue_cost_profit`；`tests/unit/test_calc_legacy.py` |
+| 3 | 回本 / 静态 ROI | 17.7842565598 个月；月 ROI 5.623%，年化 67.475% | PASS | `tests/acceptance/test_baseline_regression.py::test_baseline_item03_payback_and_roi`；`tests/unit/test_calc_legacy.py` |
+| 4 | 盈亏平衡 | 日客流 101.1396 → 取整 102；月保本营收 54,615.3846；固定月成本 35,500 | PASS | `tests/acceptance/test_baseline_regression.py::test_baseline_item04_break_even`；`tests/unit/test_calc_legacy.py` |
+| 5 | 预算评估 | 预算 300,000 时 `over`，超支 5,000 | PASS | `tests/acceptance/test_baseline_regression.py::test_baseline_item05_budget_assessment`；`tests/unit/test_calc_legacy.py` |
+| 6 | 乐观 / 中性 / 悲观 | 月净利 29,624 / 17,150 / 5,324；回本 10.2957 / 17.7843 / 57.2878 个月 | PASS | `tests/acceptance/test_baseline_regression.py::test_baseline_item06_three_scenarios`；`tests/unit/test_calc_legacy.py` |
+| 9 | 参数调整重算 | 日客流 / 食材率 / 月租金变化后结果确定性重算；非法参数中文拒绝 | PASS | `tests/acceptance/test_baseline_regression.py::test_baseline_item09_param_change_recomputes_stable_results`；`tests/e2e/test_full_flow_e2e.py`（月租金 5500→5200 → 月净利 +300 自动重算）；`tests/ui/test_app_views.py` |
+
+> 有意差异（已在 `docs/MODEL.md`、`docs/notes/T1.md` 记录）：参数校验更严格（中文错误）；敏感性档位围绕基准自适应（基线 150 → 90~210），其余旧 API 默认结果不变。
+
+---
+
+## 5. 缺陷清单、残余风险与说明
+
+### 5.1 缺陷清单（编号 / 严重级 / 归属 / 状态）
+
+| 编号 | 严重级 | 归属 | 现象与复现 | 期望 / 实际 | 状态 |
+|---|---|---|---|---|---|
+| **D6** | 低 | **T6**（`ria/report/builder.py`） | mock 全链路：对话/模板 → `estimate` → `apply_profile_rules` → `compute` → `PlanService.save_version` 两个版本 → `svc.compare([v1,v2])` → `build_report(version, calc, revenue, comparisons)`。复现用例：`tests/integration/test_pipeline.py::test_report_with_comparison_softens_absolute_words_d6` | 期望：报告全文不含 `FORBIDDEN_ABSOLUTE_WORDS`（保证/稳赚/一定赚钱/肯定赚/包赚/必然/绝对）。原实际：`report.markdown` 的「方案对比」表「关键风险」行直接渲染 `compare()` 的 `key_risks` 文本（来自 T3 营收 warnings「…不是保证值」），未经过 `soften_absolute_wording`，markdown 出现「保证」 | **已修复关闭（T6 W3 修复；T9 复核通过）** |
+
+**D6 关闭证据**：
+- T6 修复：`ria/report/builder.py::_build_comparison_section` 对列标签/行标签/单元格/差值统一 `soften_absolute_wording`（另 `advice.py` 优化否定句软化：`不是保证值` → `不构成承诺`，行业术语「保证金」不误改）；T6 新增 `tests/unit/test_report_advice.py`（7 条）与 `test_report_builder.py` 回归。
+- T9 复核：移除 `test_report_with_comparison_softens_absolute_words_d6` 的 `@pytest.mark.xfail` 后该用例 **PASS**；验收新增 `tests/acceptance/test_acceptance_matrix.py::test_item12_report_with_comparison_has_no_forbidden_words`（向对比表 `key_risks` 注入全部禁用词后报告 markdown 0 命中且保留中性措辞「承诺收益/通常盈利/完全可靠」）也 PASS。
+- 复跑命令：`.venv/bin/python -m pytest tests/integration/test_pipeline.py::test_report_with_comparison_softens_absolute_words_d6 tests/acceptance/test_acceptance_matrix.py::test_item12_report_with_comparison_has_no_forbidden_words -q` → 2 passed。
+
+### 5.2 W3 回归修复验证（D6 / R3 / R4）
+
+| 项 | 归属 | 修复要点 | T9 验收证据 |
+|---|---|---|---|
+| **D6**（已关闭） | T6 | 对比表列/行/单元格/差值禁用词软化；否定句软化不再产生「不是承诺值」 | `tests/integration/test_pipeline.py::test_report_with_comparison_softens_absolute_words_d6`（PASS）；`tests/acceptance/test_acceptance_matrix.py::test_item12_report_with_comparison_has_no_forbidden_words`；`tests/unit/test_report_advice.py` |
+| **R3**（报告/来源/UI） | T6 + T1 + T7 | 新增第 16 类风险 `COST_DEFAULTS_USED`（`params.extras.defaults_used=True` 时提示成本参数为示例默认值未核对）+ 报告假设/meta/UI 徽标；T1 `defaults_used=True` 时成本明细/汇总来源改为 `参数表单值（初始为示例默认值，需按实际核实）`（`assumption`，不再误标「用户输入」）；T7 界面日客流/客单价默认 0、不再回填 est 中位，新增「成本参数来源核对」勾选（勾选后 `defaults_used=False` 转用户确认） | `tests/acceptance/test_acceptance_matrix.py::test_item29_risk_rules_disclaimer_and_confirmation_gate`（COST_DEFAULTS_USED + T1 来源联动 + 报告 meta）；`tests/acceptance/test_acceptance_ui.py`（默认示例值/核对勾选/报告 `COST_DEFAULTS_USED`）；`tests/e2e/test_full_flow_e2e.py`（版本 `defaults_used=True`、报告风险与徽标）；`tests/unit/test_report_risks.py`（24）、`tests/unit/test_calc_engine.py`（161）、`tests/ui/**`（38） |
+| **R4**（界面规则表） | T7 | 界面规则表带 `calc`（`apply_rules_with_calc`，含 `budget_over`），与报告 `AppliedRule` 一致 | `tests/acceptance/test_acceptance_matrix.py::test_item13_profile_rules_adjust_params_and_report`（带 calc 的 `budget_over`）；`tests/acceptance/test_acceptance_ui.py`（预算 305,000 > 300,000 → 规则表含 `budget_over`/「超预算」）；`tests/e2e/test_full_flow_e2e.py`（商场店模板 `budget_over`）；`tests/ui/test_app_flow.py::test_profile_rules_include_budget_over_and_match_report` |
+
+### 5.3 残余风险与已知边界
+
+1. **真实 MCP / 真实 LLM 在线路径本轮不执行**：按任务书与 T2/T4 记录，默认离线；真实 MCP 门禁（`RIA_REAL_MCP=0` 硬关闭、`mcp_probe` 无开关拒绝联网）与脱敏均有测试；真实 LLM 仅离线注入验证。后续若做在线冒烟，需显式开关并记录积分。
+2. **Streamlit 浏览器端交互限制**：AppTest 不执行真实浏览器（Plotly 悬浮、滚动、`st.download_button` 实际下载内容不可读）；已用「AppTest 页面流程 + session_state 下载载荷 == report.markdown + 纯函数单测」组合覆盖，并在 `tests/e2e` 文件头说明边界。
+3. **默认未校准口径**：演示原句（无参考店/无锚点）为 `uncalibrated`，相对热度 = 1.0 并警告；社区店模板可看到正回本，商场店模板净利为负（`payback=None` + 中文说明）。这是 T3/T1 的正确口径，不是缺陷；正回本位置差异演示用「社区店模板」或「同口径参考店校准」（见 `docs/DEMO.md`）。
+4. **文档状态文字已由 T8 定稿**：`README.md` / `docs/{MODEL,DEMO,TESTING,SECURITY,FIXTURES,ARCHITECTURE}.md` 中与 W3 修复相关的状态（测试总数 911 passed、`COST_DEFAULTS_USED` 16 类风险、`defaults_used`/默认值核对说明、`test_amap.py` 清理等）已由 T8 在 W3 定稿刷新（见 `docs/notes/T8.md` §11）；T9 仅维护本文件与 `docs/notes/T9.md`。
+5. **T2 夹具小时客流仅 17/18/19 点、`dining_consumption_level` 为价格段桶键**：T2/T3 已在各自 notes 说明；模型按可用数据降级并给 warning，T9 集成测试按实际行为断言。
+6. **数据清理**：所有 T9 测试使用 `tmp_path` / 临时目录；`tests/conftest.py` 已由 Lead 隔离缓存路径（`RIA_LOCATION_CACHE_PATH`），既有单测不再写 `data/`；验收交付前 `data/` 已清空。旧仓库根目录 `test_amap.py`（遗留手工脚本）由 T8 清理（不在 T9 路径）。`git status --short` 仅显示 T9 新增交付物。
+
+---
+
+## 6. 安全与密钥扫描结论
+
+| 检查 | 方法（不打印任何凭证值） | 结果 |
+|---|---|---|
+| `.env` 未入库 | `git check-ignore -v .env`；`git ls-files \| grep -x .env`；`git log --all --oneline -- .env` | ✅ 命中 `.gitignore`；未跟踪；无历史提交 |
+| 全仓真实值比对 | 读取本地 `.env` 中敏感变量值，在内存中逐文件比对（排除 `.env` / `.git` / `.venv` / `__pycache__` / `.pytest_cache` / `data` / `.pi` / `.coverage`） | ✅ 凭证值命中 **0**（`tests/acceptance/test_acceptance_security.py` + `scripts/smoke.sh` 步骤 6） |
+| `.env.example` 无真实值 | 解析赋值行，敏感项（`AMAP_MCP_URL` / `AMAP_MCP_TOKEN` / `AMAP_API_KEY` / `LLM_API_KEY`）必须为空；变量清单齐全 | ✅ 全部留空；包含全部 18+ 变量（含 `RIA_REAL_MCP`）；默认 `LOCATION_PROVIDER=mock` / `RIA_LLM_PROVIDER=none` |
+| 异常/日志/报告不打印 token | 离线注入 transport 返回含 token 的错误 → 异常消息含 `***` 且不含 token；报告 markdown/summary/disclaimer 不含 `Bearer` / `AMAP_MCP_TOKEN` / 本地真实值 | ✅ `tests/acceptance/test_acceptance_security.py::test_item30_mcp_errors_redact_token_and_outputs_have_no_credentials` |
+| mock 数据标识 | `SiteSnapshot.is_mock`、`SourceRef.is_mock`、`est.is_mock`、报告 `meta.is_mock`、markdown「示例数据 / 指数不是人数 / 非实时」、UI 徽标 | ✅ 集成 / E2E / 验收 UI 断言 |
+| 暂存区与运行数据 | `git diff --cached --name-only` 为空；`git status --short` 仅 T9 新增文件；`data/` 无测试残留 | ✅ |
+| 轮换与扫描说明 | `docs/SECURITY.md` 第 4/5 节（扫描命令、泄露轮换 6 步） | ✅ 文档在库 |
+
+**真实模式说明**：真实云睿 MCP / 高德 REST / LLM 需要本地 `.env` 凭证并显式切换（`LOCATION_PROVIDER=mcp`、`RIA_REAL_MCP=1` 仅用于受控脚本）；默认 mock 模式不联网、不消耗积分。T2 在 W1 已完成 5 次只读探测（`initialize`、`tools/list`、`place_text`、点位数量 0.5 分、围栏常驻 2.5 分，累计 3.0 积分 / 3000），记录于 `docs/notes/T2.md` §2；T9 本轮未发起任何真实调用。
+
+---
+
+## 7. 复现步骤（评审可直接执行）
+
+```bash
+cd /home/behd/projects/Restaurant_Investment_AI/Restaurant_Investment_AI
+
+# 1) 一键离线冒烟（环境 → 全量 pytest → main.py 基线 → demo.py → AppTest → 密钥扫描）
+bash scripts/smoke.sh
+
+# 2) 全量测试 + 覆盖率
+.venv/bin/python -m pytest -q
+.venv/bin/python -m pytest --cov=ria --cov-report=term-missing -q
+
+# 3) 分层测试
+.venv/bin/python -m pytest tests/integration tests/e2e -q
+.venv/bin/python -m pytest tests/acceptance -q
+
+# 4) 旧基线 / 离线演示
+python3 main.py
+.venv/bin/python scripts/demo.py --db /tmp/ria_demo.db --no-report
+
+# 5) Streamlit 短时启动（本机有代理变量，curl 需 --noproxy '*'）
+RIA_REAL_MCP=0 LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none \
+  RIA_DB_PATH=/tmp/ria_ui_smoke.db RIA_LOCATION_CACHE_PATH=/tmp/ria_ui_cache.json \
+  .venv/bin/python -m streamlit run app.py --server.headless true --server.port 8732 &
+curl --noproxy '*' -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8732/_stcore/health
+# 验证后 kill 该进程并删除 /tmp/ria_ui_smoke.db /tmp/ria_ui_cache.json
+
+# 6) 全新 venv 复现（README 方式 A）
+rm -rf /tmp/ria-t9-verify
+uv venv /tmp/ria-t9-verify --python 3.12
+uv pip install --python /tmp/ria-t9-verify/bin/python -r requirements-dev.txt
+/tmp/ria-t9-verify/bin/python -m pytest -q
+/tmp/ria-t9-verify/bin/python scripts/demo.py --db /tmp/ria_t9_demo.db --no-report
+/tmp/ria-t9-verify/bin/python main.py
+```
+
+---
+
+## 8. 验收结论
+
+- **23 项未完成清单**：7、8、10–30 全部 **PASS**（无 N/A 项；真实 MCP 在线冒烟为可选、本轮不执行，已有 W1 探测与离线门禁证据）。
+- **7 项基线**（1、2、3、4、5、6、9）：全部回归通过（`tests/unit/test_calc_legacy.py` + `tests/acceptance/test_baseline_regression.py` + `python3 main.py`）。
+- **自动化测试**：`.venv/bin/python -m pytest -q` → **911 passed, 0 xfailed**；`bash scripts/smoke.sh` 6/6 PASS；全新 venv（911 passed）与 Streamlit headless 启动复现通过；覆盖率 TOTAL 87%。
+- **缺陷**：**无未关闭缺陷**。D6（低，T6）已由 T6 修复并由 T9 复核关闭（原 xfail 用例已转 PASS，含对比报告禁用词 0 命中）；W3 的 R3/R4 修复（`COST_DEFAULTS_USED` 第 16 类风险、`defaults_used` 来源标注、界面规则表 `budget_over`）均已回归验证（§5.2）。
+- **安全**：`.env` 未入库、凭证全仓 0 命中、`.env.example` 无真实值、异常/报告脱敏、mock 标识齐全。
+- **最终判定**：**通过验收（G3 条件满足）**。

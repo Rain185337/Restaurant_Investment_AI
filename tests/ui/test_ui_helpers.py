@@ -125,6 +125,10 @@ def test_generate_plan_payload_confirmation_gate():
     assert plan["params"].store_area == 40.0
     assert plan["params"].budget == 300000.0
     assert plan["params"].brand_name == ""
+    # R3：日客流/客单价默认 0（不把示例基线当用户锚点）+ defaults_used 标记
+    assert plan["params"].daily_customers == 0.0
+    assert plan["params"].average_order_value == 0.0
+    assert plan["params"].extras["defaults_used"] is True
     assert plan["plan_name"].startswith("成都春熙路")
     assert isinstance(plan["payload"]["assumptions"], list)
     assert isinstance(plan["payload"]["confirmations"], list)
@@ -140,7 +144,9 @@ def test_quick_default_plan_and_template_switch():
     quick = flows.quick_default_plan()
     assert isinstance(quick["profile"], UserProfile)
     assert isinstance(quick["params"], CostParams)
-    assert quick["params"].daily_customers == 150.0
+    assert quick["params"].daily_customers == 0.0
+    assert quick["params"].average_order_value == 0.0
+    assert quick["params"].extras["defaults_used"] is True
 
     options = flows.template_options()
     assert options.get("商场店") == "mall"
@@ -149,6 +155,8 @@ def test_quick_default_plan_and_template_switch():
     params, assumptions, detail = flows.apply_template_params("community", quick["profile"])
     assert params.store_type == "community"
     assert params.monthly_rent == 5500.0
+    assert params.daily_customers == 0.0 and params.average_order_value == 0.0
+    assert params.extras["defaults_used"] is True
     assert assumptions and detail.get("label") == "社区店"
     assert detail.get("store_type") == "community"
 
@@ -180,21 +188,37 @@ def test_reference_store_and_estimate_and_compute(
     )
     assert flows.make_reference_store(0, 100) is None
     assert flows.make_reference_store(150, 0) is None
-    ref = flows.make_reference_store(150, 1160.67, 18.0, store_name="测试参考店")
+    ref = flows.make_reference_store(150, 1160.67, 0.0, store_name="测试参考店")
     assert ref is not None and ref.daily_customers == 150.0 and ref.traffic_index == 1160.67
+    assert ref.average_order_value is None
 
-    est = flows.estimate_revenue(snapshot, profile, sample_params, ref)
+    # R3：UI 参数不再把示例基线客单价当用户锚点（aov=0），AOV 锚点来自品类基准
+    zero_data = sample_params.to_dict()
+    zero_data["daily_customers"] = 0.0
+    zero_data["average_order_value"] = 0.0
+    zero_data["extras"] = {"defaults_used": True}
+    ui_params = CostParams.from_dict(zero_data)
+
+    est = flows.estimate_revenue(snapshot, profile, ui_params, ref)
     assert est.calibration == "reference_store"
     assert est.monthly_revenue.low <= est.monthly_revenue.base <= est.monthly_revenue.high
     assert any("指数不是人数" in w or "相对指数" in w for w in est.warnings)
+    assert est.average_order_value.source is not None
+    assert est.average_order_value.source.kind == "benchmark"
+    # 品类基准奶茶 12/16/22 × 消费画像 1.048 → 12.58 / 16.77 / 23.06
+    assert est.average_order_value.low == pytest.approx(12.58, abs=0.02)
+    assert est.average_order_value.base == pytest.approx(16.77, abs=0.02)
+    assert est.average_order_value.high == pytest.approx(23.06, abs=0.02)
 
-    # 未校准（无参考店）时必须有「未校准」提示且相对热度为 1.0
-    est_uncal = flows.estimate_revenue(snapshot, profile, sample_params, None)
+    # 未校准（无参考店）时必须有「未校准」提示且相对热度为 1.0；AOV 仍来自品类基准
+    est_uncal = flows.estimate_revenue(snapshot, profile, ui_params, None)
     assert est_uncal.calibration == "uncalibrated"
     assert any("未校准" in w for w in est_uncal.warnings)
     assert est_uncal.relative_heat is not None and est_uncal.relative_heat.base == 1.0
+    assert est_uncal.average_order_value.source.kind == "benchmark"
+    assert est_uncal.average_order_value.base == pytest.approx(16.77, abs=0.02)
 
-    outcome, calc = flows.compute_with_rules(profile, sample_params, est)
+    outcome, calc = flows.compute_with_rules(profile, ui_params, est)
     assert outcome.rules, "首次开店/全职/保守画像应触发生成规则的记录"
     assert {rule.field for rule in outcome.rules}
     assert calc.total_initial_investment > 0
@@ -297,6 +321,95 @@ def test_charts_use_chinese_axis_labels_and_split_tornado_units(
     assert len(figures) == 2, "月净利（元/月）与回本周期（月）应分图展示"
     assert any("月净利（元/月）" in t for t in titles)
     assert any("回本周期（月）" in t for t in titles)
+
+
+def test_defaults_used_badge_and_zero_aov_validation(
+    sample_snapshot_mall_fixture, sample_params
+):
+    defaulted = CostParams(extras={"defaults_used": True})
+    checked = CostParams(extras={"defaults_used": False})
+    assert display.defaults_used_flag(defaulted) is True
+    assert display.defaults_used_flag(checked) is False
+    assert display.defaults_used_flag(CostParams()) is None
+    assert display.defaults_badge(defaulted) == "示例默认值（成本参数未核对）"
+    assert display.defaults_badge(checked) == "成本参数已核对"
+    assert display.defaults_badge(CostParams()) == ""
+
+    data = sample_params.to_dict()
+    data["daily_customers"] = 0.0
+    data["average_order_value"] = 0.0
+    data["extras"] = {"defaults_used": True}
+    zero_params = CostParams.from_dict(data)
+
+    # 无有效营收区间：客单价 0 仍被中文拒绝
+    validated, error = flows.validate_cost_params(zero_params)
+    assert validated is None and error and "客单价必须大于 0" in error
+
+    # 有效营收区间（三档客单价 > 0）：T1 D3 允许 params 客单价为 0
+    snapshot = sample_snapshot_mall_fixture
+    profile = UserProfile(category="奶茶", store_type="mall")
+    est = flows.estimate_revenue(snapshot, profile, zero_params, None)
+    inputs = est.to_financial_inputs()
+    validated, error = flows.validate_cost_params(zero_params, revenue_inputs=inputs)
+    assert error is None and isinstance(validated, CostParams)
+    assert validated.average_order_value == 0.0
+    assert validated.extras["defaults_used"] is True
+    outcome, calc = flows.compute_with_rules(profile, validated, est)
+    assert calc.monthly_revenue_range is not None
+    assert calc.total_initial_investment > 0
+
+
+def test_save_version_persists_defaults_used_flag(
+    sample_snapshot, sample_profile, sample_params, sample_revenue, sample_calc
+):
+    data = sample_params.to_dict()
+    data["extras"] = {"defaults_used": True}
+    params = CostParams.from_dict(data)
+    svc = flows.plan_service()
+    plan_id, version = flows.save_version_from_state(
+        svc,
+        plan_id=None,
+        plan_name="defaults_used 落库测试",
+        label="v1",
+        profile=sample_profile,
+        params=params,
+        site=sample_snapshot.site,
+        snapshot=sample_snapshot,
+        revenue=sample_revenue,
+        calc=sample_calc,
+    )
+    assert version.params is not None
+    assert version.params.extras.get("defaults_used") is True
+    assert version.extra.get("defaults_used") is True
+    reloaded = svc.get_version(version.version_id)
+    assert reloaded.params.extras.get("defaults_used") is True
+
+    data = sample_params.to_dict()
+    data["extras"] = {"defaults_used": False}
+    params2 = CostParams.from_dict(data)
+    _, version2 = flows.save_version_from_state(
+        svc,
+        plan_id=plan_id,
+        label="v2",
+        profile=sample_profile,
+        params=params2,
+        site=sample_snapshot.site,
+        snapshot=sample_snapshot,
+        revenue=sample_revenue,
+        calc=sample_calc,
+    )
+    assert version2.params.extras.get("defaults_used") is False
+    assert version2.extra.get("defaults_used") is False
+
+    # T6 联动：报告据此声明示例默认值风险（True 有 COST_DEFAULTS_USED；False 无）
+    report_default = flows.build_report_for_version(svc.get_version(version.version_id))
+    assert report_default.meta.get("defaults_used") is True
+    assert "COST_DEFAULTS_USED" in [r.code for r in report_default.risks]
+    assert "COST_DEFAULTS_USED" in report_default.markdown
+
+    report_verified = flows.build_report_for_version(svc.get_version(version2.version_id))
+    assert report_verified.meta.get("defaults_used") is False
+    assert "COST_DEFAULTS_USED" not in [r.code for r in report_verified.risks]
 
 
 def test_comparison_requires_two_to_three_versions(sample_snapshot, sample_profile, sample_params):

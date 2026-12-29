@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Iterable, Mapping, Optional
 
 from ria.contracts import CalcResult, RevenueEstimate, RiskItem, SiteSnapshot, UserProfile
@@ -35,7 +36,18 @@ FORBIDDEN_ABSOLUTE_WORDS: tuple[str, ...] = (
     "绝对",
 )
 
-#: 软化替换表（用于外部文本，例如上游 warnings）
+#: 上下文相关的软化替换（先做，避免「不是承诺值」这类别扭表达）：
+#: 否定句（「…不是保证值」）→ 中性的「…不构成承诺」，语义仍为「估算 / 不作承诺」
+_CONTEXT_SOFTEN: tuple[tuple[str, str], ...] = (
+    ("不是保证值", "不构成承诺"),
+    ("不是保证收益", "不构成承诺的收益"),
+    ("不是保证", "不构成承诺"),
+    ("无法保证", "无法承诺"),
+    ("不能保证", "不能承诺"),
+    ("不保证", "不承诺"),
+)
+
+#: 通用词面软化（兜底；`保证(?!金)` 保护「加盟保证金」等行业术语不被改写）
 _WORDING_SOFTEN = {
     "保证": "承诺",
     "稳赚": "稳健获利",
@@ -45,6 +57,8 @@ _WORDING_SOFTEN = {
     "必然": "通常",
     "绝对": "完全",
 }
+
+_WORDING_SOFTEN_RE = re.compile("保证(?!金)|稳赚|一定赚钱|肯定赚|包赚|必然|绝对")
 
 #: 固定免责声明（含模型局限）
 DISCLAIMER = (
@@ -60,11 +74,16 @@ _RISK_LABELS = {"conservative": "保守", "balanced": "均衡", "aggressive": "�
 
 
 def soften_absolute_wording(text: Any) -> str:
-    """把外部文本中的绝对化措辞替换为中性措辞（避免报告出现保证类用语）。"""
+    """把外部文本中的绝对化措辞替换为中性措辞（避免报告出现禁用词）。
+
+    - 先做上下文替换：「不是保证值」→「不构成承诺」（不产生「不是承诺值」这种别扭说法）；
+    - 再做词面 softening（「保证」→「承诺」等）；
+    - 「加盟保证金」等行业术语（保证 + 金）不做改写，不改变口径含义。
+    """
     out = str(text or "")
-    for bad, good in _WORDING_SOFTEN.items():
+    for bad, good in _CONTEXT_SOFTEN:
         out = out.replace(bad, good)
-    return out
+    return _WORDING_SOFTEN_RE.sub(lambda m: _WORDING_SOFTEN[m.group(0)], out)
 
 
 def worst_case_cash_need(

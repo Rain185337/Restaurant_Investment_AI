@@ -124,12 +124,22 @@ def test_calc_view_placeholder_quick_default_renders_all_sections():
     goto_view(at, "测算与方案对比")
     at.button(key="calc_load_sample_btn").click().run()
     assert_clean(at, "快速默认方案")
+    # R3：快速默认方案的日客流/客单价默认为 0（不冒充用户锚点）；填写后再测算
+    assert at.session_state["ria_params"].average_order_value == 0.0
+    assert at.session_state["ria_params"].daily_customers == 0.0
+    assert at.session_state["ria_calc"] is None
+    at.number_input(key="param_daily_customers").set_value(150.0).run()
+    at.number_input(key="param_average_order_value").set_value(18.0).run()
+    assert_clean(at, "手动填写日客流/客单价")
 
     calc = at.session_state["ria_calc"]
     assert calc is not None
     assert calc.total_initial_investment > 0
 
     page = texts(at)
+    assert "成本参数来源核对" in page
+    assert "成本参数初始为示例默认值" in page
+    assert at.session_state["ria_params"].extras["defaults_used"] is True
     for keyword in (
         "场景模板（商场店 / 社区店）",
         "参数表单（分组）",
