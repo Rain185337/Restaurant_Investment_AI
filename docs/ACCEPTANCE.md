@@ -16,10 +16,11 @@
 | 系统 Python | Python 3.12.3（`python3 main.py` 纯标准库路径） |
 | 运行依赖（`requirements.txt`，固定版本） | streamlit 1.69.0 · pandas 3.1.2 · plotly 7.3.0 · requests 2.34.2 · python-dotenv 1.2.5 · PyYAML 6.0.5 |
 | 开发/测试依赖（`requirements-dev.txt`） | 上列 + pytest 9.2.0 · pytest-cov 7.1.0 |
+| 依赖管理（uv） | 依赖声明 `pyproject.toml`（`dependencies` + `dependency-groups.dev`）；锁定 `uv.lock`（`uv lock`，47 包）；`uv sync --frozen` 准备 `.venv`；`uv.lock` 复现验证：`UV_PROJECT_ENVIRONMENT=/tmp/ria-uv-verify uv sync --frozen` → pytest 911 passed / demo 退出码 0 |
 | 位置数据模式 | `LOCATION_PROVIDER=mock`（T2 内置示例夹具；全部 `is_mock=True`，非真实 MCP、非实时） |
 | 抽取模式 / 真实开关 | `RIA_LLM_PROVIDER=none`（规则抽取）· `RIA_REAL_MCP=0`（真实 MCP 硬关闭） |
 | 数据月份 | `RIA_DATA_MONTH=202609` |
-| 全新 venv 复现 | `/tmp/ria-t9-verify`（`uv venv --python 3.12` + `uv pip install -r requirements-dev.txt`，见 §2） |
+| 全新 venv 复现 | `/tmp/ria-t9-verify`（`uv venv --python 3.12` + `uv pip install -r requirements-dev.txt`，见 §2）；uv 锁定复现：`UV_PROJECT_ENVIRONMENT=/tmp/ria-uv-verify uv sync --frozen` → 911 passed（2026-12-29 补充验证） |
 
 > 说明：本环境系统 Python 无 pip/ensurepip，依赖装在项目 `.venv/`；`python3 main.py`、`python3 -c "import ria.contracts"` 等纯标准库路径仍可用系统 Python 运行。
 

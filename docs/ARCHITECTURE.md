@@ -203,3 +203,17 @@
 - T2 夹具 `dining_consumption_level` 为价格段桶键，T3 客单价倾斜度回落到 `consumption_level`；默认未校准路径下 mall/community 日客流接近
   （约 96 vs 100 人/日），差异主要体现在成本结构、参考店校准与消费画像（见 `docs/DEMO.md`）。
 - 历史文档（`docs/notes/T0.md`、`T2.md` 与 `项目完成度评估.md`）保留对已删除根目录遗留脚本 `test_amap.py` 的早期记录（W3 已删除，原因见 `docs/notes/T8.md` 第 11 节）。
+
+---
+
+## 10. 依赖与工具链（uv）
+
+- **依赖管理统一采用 uv**（WSL 已安装 `uv`）：
+  - `pyproject.toml`：`[project].dependencies`（运行依赖：streamlit / pandas / plotly / requests / python-dotenv / PyYAML，固定版本）与
+    `[dependency-groups].dev`（pytest / pytest-cov）；`[tool.uv] package = false`（应用项目，不构建 wheel）。
+  - `uv.lock`：`uv lock` 生成的锁定文件（提交入库）；`uv sync --frozen` 按锁文件准备仓库内 `.venv/`，`uv run python …` 自动使用该环境。
+  - `requirements.txt` / `requirements-dev.txt` 是同一份固定版本的镜像（供非 uv 环境 / 纯 `uv pip` 安装使用），
+    验收测试 `tests/acceptance/test_acceptance_docs.py::test_item26_*` 校验其版本与实际安装一致。
+- Python 版本要求：`requires-python = ">=3.11"`（本项目在 Python 3.12 上验证；`pandas==3.1.2` 等依赖不支持 3.10）。
+- 系统 Python 无 `pip`/`ensurepip`：纯标准库路径（`main.py`、`ria.contracts`、`ria.calc`、`ria.agent` 等）可直接 `python3` 运行；
+  其余命令走 `uv run` 或 `.venv/bin/python`。

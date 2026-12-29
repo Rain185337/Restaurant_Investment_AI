@@ -56,9 +56,10 @@ Restaurant_Investment_AI/
 ├── tests/                     # unit 792 · ui 38 · integration 20 · e2e 1 · acceptance 60（共 911）
 ├── docs/                      # MODEL / DEMO / TESTING / SECURITY / FIXTURES / ARCHITECTURE / ACCEPTANCE + notes/T0–T9
 ├── data/                      # 运行数据（SQLite / 缓存 / 演示输出）——已 gitignore
-├── requirements.txt / requirements-dev.txt
+├── pyproject.toml             # 依赖声明（uv）+ pytest / coverage 配置
+├── uv.lock                    # uv 依赖锁定文件（uv lock 生成，提交入库，保证可复现）
+├── requirements.txt / requirements-dev.txt  # 与 pyproject.toml 同步的固定版本镜像（非 uv 环境用）
 ├── .env.example / .gitignore
-└── pyproject.toml             # pytest / coverage 配置
 ```
 
 **文档索引**：`docs/MODEL.md`（公式/口径/规则表/默认值/局限）｜`docs/DEMO.md`（商场店 vs 社区店演示脚本）｜
@@ -67,30 +68,51 @@ Restaurant_Investment_AI/
 
 ---
 
-## 2. 环境要求与安装
+## 2. 环境要求与安装（uv 依赖管理）
 
-- **Python 3.12**（`pyproject.toml` 要求 `>=3.10`；本项目在 Python 3.12 上验证）。
-- ⚠️ **本机环境说明**：系统 Python 没有 `pip` / `ensurepip`（也无写权限），因此**项目依赖装在仓库内的 `.venv/`**。
-  所有需要第三方依赖的命令请用 `.venv/bin/python`；`main.py`、`ria.contracts`、`ria.calc`、`ria.agent`
-  等纯标准库路径也可直接用 `python3` 跑。
+- **Python 3.12**（`pyproject.toml` 要求 `>=3.11`；本项目在 Python 3.12 上验证）。
+- **依赖管理统一采用 uv**（WSL 已安装 `uv`，本机验证版本 0.12.17）：
+  - 依赖声明在 `pyproject.toml`（`dependencies` + `dependency-groups.dev`）；
+  - 解析结果锁定在仓库根的 `uv.lock`（已提交入库，保证任意机器可复现）；
+  - `uv sync --frozen` 按锁文件准备仓库内 `.venv/` 并安装运行 + 开发依赖。
+- ⚠️ **本机环境说明**：系统 Python 没有 `pip` / `ensurepip`（也无写权限），**不要往系统 Python 装包**；项目依赖一律装在 `.venv/`。
+  `main.py`、`ria.contracts`、`ria.calc`、`ria.agent` 等纯标准库路径也可直接用 `python3` 跑。
 - 不需要 Node、数据库服务或任何系统级依赖；SQLite 用标准库。
 
-### 方式 A：本机已验证（`uv`，位于 `~/.local/bin/uv`）
+### 标准方式：uv（推荐，本机已验证）
 
 ```bash
 cd /home/behd/projects/Restaurant_Investment_AI/Restaurant_Investment_AI
+uv sync --frozen          # 按 uv.lock 创建 .venv，并安装运行依赖 + dev 组（pytest / pytest-cov）
+```
+
+之后用 `uv run` 执行命令（自动使用项目 `.venv`，无需手动激活）：
+
+```bash
+uv run python -m pytest -q
+uv run python scripts/demo.py --no-report
+LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none uv run python -m streamlit run app.py
+```
+
+> 等价写法：直接调用 `.venv/bin/python ...`（`uv sync` 生成的虚拟环境）；本文档与 `scripts/smoke.sh` 中的 `.venv/bin/python`
+> 命令在 `uv sync --frozen` 之后均可直接运行。
+> 修改依赖时：编辑 `pyproject.toml` → `uv lock` → `uv sync`，并同步更新 `requirements*.txt` 的固定版本镜像。
+
+### 备选 A：不生成/不使用 lock 的等价安装（`uv pip`，离线/指定解释器）
+
+```bash
 uv venv .venv --python 3.12
 uv pip install --python .venv/bin/python -r requirements-dev.txt
 ```
 
-### 方式 B：有 pip 的环境
+### 备选 B：有 pip 的非 uv 环境（`requirements*.txt` 是同一份依赖的固定版本镜像）
 
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
 ```
 
-依赖清单（与 `.venv` 实际安装版本一致，固定版本，见 `requirements.txt` / `requirements-dev.txt`）：
+依赖清单（`pyproject.toml` / `uv.lock` / `requirements.txt` / `requirements-dev.txt` 保持一致，固定版本）：
 `streamlit==1.69.0`、`pandas==3.1.2`、`plotly==7.3.0`、`requests==2.34.2`、`python-dotenv==1.2.5`、`PyYAML==6.0.5`；
 开发依赖：`pytest==9.2.0`、`pytest-cov==7.1.0`。
 
@@ -139,6 +161,9 @@ cp .env.example .env
 
 ```bash
 cd /home/behd/projects/Restaurant_Investment_AI/Restaurant_Investment_AI
+# 方式 1（uv run，自动使用项目 .venv；需先 uv sync --frozen）
+LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none uv run python -m streamlit run app.py
+# 方式 2（等价：直接调用 .venv 里的解释器）
 LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none .venv/bin/python -m streamlit run app.py
 ```
 
@@ -157,7 +182,7 @@ LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none .venv/bin/python -m streamlit run a
 ### 4.2 纯命令行离线演示（不依赖 Streamlit）
 
 ```bash
-.venv/bin/python scripts/demo.py
+uv run python scripts/demo.py                      # 或：.venv/bin/python scripts/demo.py
 # 可选：--db data/demo.db --report data/demo.md --month 202609 --no-report
 ```
 
@@ -186,6 +211,8 @@ LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none .venv/bin/python -m streamlit run a
 
 ## 5. 演示与测试命令
 
+> 先执行 `uv sync --frozen`。下表中 `uv run python …` 与 `.venv/bin/python …` 等价（`uv run` 自动使用项目 `.venv`）。
+
 | 目的 | 命令 | 期望（2026-12-29 最终实测） |
 |---|---|---|
 | 一键离线冒烟 | `bash scripts/smoke.sh` | **6/6 PASS**，退出码 0（环境 → 全量 pytest → `main.py` 基线 → `demo.py --no-report` → Streamlit AppTest → 密钥扫描） |
@@ -206,11 +233,12 @@ LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none .venv/bin/python -m streamlit run a
 ## 6. 常见问题（FAQ）
 
 **Q1：运行 `python3 -m pytest` 或 `pip install` 报「no module named pip / ensurepip is not available」？**
-本机系统 Python 无 pip/ensurepip。请用 `uv` 安装依赖到项目 `.venv`（第 2 节方式 A），或使用已创建好的 `.venv`：
+本机系统 Python 无 pip/ensurepip，依赖管理统一用 uv。先 `uv sync --frozen`（按 `uv.lock` 准备 `.venv`），再用 `uv run` 或 `.venv`：
 
 ```bash
-.venv/bin/python -m pytest -q
-.venv/bin/python scripts/demo.py
+uv sync --frozen
+uv run python -m pytest -q
+uv run python scripts/demo.py
 bash scripts/smoke.sh
 ```
 

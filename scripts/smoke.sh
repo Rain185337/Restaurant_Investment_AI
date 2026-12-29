@@ -67,7 +67,7 @@ run_step() {
 
 step_env() {
   if [ ! -x "$PY" ]; then
-    echo "缺少可用的项目虚拟环境：$PY（请先按 README 创建 .venv 并安装 requirements-dev.txt）"
+    echo "缺少可用的项目虚拟环境：$PY（请先按 README 执行 uv sync --frozen；或 uv venv .venv --python 3.12 && uv pip install --python .venv/bin/python -r requirements-dev.txt）"
     return 1
   fi
   echo "项目 Python：$("$PY" --version 2>&1)"

@@ -1,12 +1,14 @@
 # 餐饮开店选址与投资测算 Agent — 开发/测试依赖（含运行依赖）
 #
-# 安装（本机系统 Python 无 pip/ensurepip，依赖装在项目 .venv）：
-#   uv venv .venv --python 3.12 && uv pip install --python .venv/bin/python -r requirements-dev.txt
-# 有 pip 的环境：
-#   python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+# 依赖管理的唯一事实来源：pyproject.toml（[project].dependencies + [dependency-groups].dev）+ uv.lock。
+# 本文件是同一份依赖的固定版本镜像，供非 uv 环境或 `uv pip` 使用；改依赖时请三处同步。
 #
-# 测试：.venv/bin/python -m pytest -q
-# 覆盖率：.venv/bin/python -m pytest -q --cov=ria
+# 标准安装（uv，推荐）：  uv sync --frozen          # 按 uv.lock 创建 .venv 并安装运行 + dev 依赖
+# 运行命令（uv）：        uv run python -m pytest -q / uv run python scripts/demo.py / uv run python -m streamlit run app.py
+# 备选（uv pip）：        uv venv .venv --python 3.12 && uv pip install --python .venv/bin/python -r requirements-dev.txt
+# 备选（有 pip 的环境）： python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+#
+# 测试：uv run python -m pytest -q       覆盖率：uv run python -m pytest -q --cov=ria
 -r requirements.txt
 pytest==9.2.0
 pytest-cov==7.1.0

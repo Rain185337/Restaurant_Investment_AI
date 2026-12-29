@@ -1,12 +1,17 @@
-# 餐饮开店选址与投资测算 Agent — 运行依赖（与仓库 .venv 实际安装版本一致，固定小版本）
+# 餐饮开店选址与投资测算 Agent — 运行依赖（固定版本镜像）
+#
+# 依赖管理的唯一事实来源：pyproject.toml（[project].dependencies）+ uv.lock（uv lock 生成）。
+# 本文件是同一份依赖的固定版本镜像，供非 uv 环境或 `uv pip` 安装使用；改依赖时请三处同步。
+#
+# 标准安装（uv，推荐）：  uv sync --frozen
+# 备选（uv pip）：        uv venv .venv --python 3.12 && uv pip install --python .venv/bin/python -r requirements-dev.txt
+# 备选（有 pip 的环境）： python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 #
 # 说明：
-# - 安装：uv pip install --python .venv/bin/python -r requirements-dev.txt（或 pip install -r requirements.txt）
 # - 标准的纯 Python/CLI 路径（main.py、scripts/demo.py、ria.calc/revenue/plans/agent/report/location mock）
 #   只依赖标准库 + PyYAML（可选）/ python-dotenv（可选，读取 .env 时）；
-#   streamlit / pandas / plotly 供 T7 中文界面（app.py、ria/ui）使用；
+#   streamlit / pandas / plotly 供中文界面（app.py、ria/ui）使用；
 #   requests 供真实 MCP（T2）与高德 REST 兜底使用。
-# - 不访问网络、不安装新依赖的默认运行方式见 README「快速开始」。
 streamlit==1.69.0
 pandas==3.1.2
 plotly==7.3.0

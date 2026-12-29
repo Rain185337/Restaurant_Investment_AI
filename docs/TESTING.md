@@ -9,10 +9,14 @@
 
 ## 1. 环境与统一命令
 
-本机系统 Python 无 `pip`/`ensurepip`，依赖装在项目 `.venv/`（Python 3.12）。所有命令在仓库根目录执行：
+依赖管理统一采用 **uv**：依赖声明在 `pyproject.toml`，锁定在 `uv.lock`，`uv sync --frozen` 准备项目 `.venv/`（Python 3.12）；
+本机系统 Python 无 `pip`/`ensurepip`，不要往系统 Python 装包。所有命令在仓库根目录执行：
 
 ```bash
 cd /home/behd/projects/Restaurant_Investment_AI/Restaurant_Investment_AI
+
+# 准备环境（按 uv.lock 安装运行 + 开发依赖）
+uv sync --frozen
 
 # 一键离线冒烟（6 步：环境 → 全量 pytest → main.py 基线 → demo.py → Streamlit AppTest → 密钥扫描）
 bash scripts/smoke.sh
@@ -39,7 +43,8 @@ python3 main.py        # 纯标准库可跑（旧基线数值与改造前一致�
 .venv/bin/python scripts/demo.py --db /tmp/ria_demo.db --report /tmp/ria_demo.md
 ```
 
-- `pyproject.toml`：`testpaths=["tests"]`、`pythonpath=["."]`、`--import-mode=importlib`。
+- 等价的 `uv run` 写法：`uv run python -m pytest -q`、`uv run python scripts/demo.py`、`uv run python -m pytest --cov=ria`（自动使用项目 `.venv`）。
+- `pyproject.toml`：`dependencies` + `[dependency-groups].dev`（uv 依赖声明，对应 `uv.lock`）；`testpaths=["tests"]`、`pythonpath=["."]`、`--import-mode=importlib`。
 - `tests/conftest.py` 已 `setdefault` 离线环境变量（`LOCATION_PROVIDER=mock`、`RIA_LLM_PROVIDER=none`、`RIA_DATA_MONTH=202609`），
   并把 `RIA_LOCATION_CACHE_PATH` 指向临时目录（避免单元测试在 `data/` 落缓存）；
   `tests/{ui,integration,e2e,acceptance}/conftest.py` 另外固定 `RIA_REAL_MCP=0`、数据库/缓存指向 `tmp_path`。
@@ -178,12 +183,13 @@ python3 main.py        # 纯标准库可跑（旧基线数值与改造前一致�
 # 1) 一键离线冒烟（推荐评审第一步）
 bash scripts/smoke.sh
 
-# 2) 全新虚拟环境（本机 uv 已验证；T9 已用 /tmp/ria-t9-verify 复现；有 pip 的环境可用 python3 -m venv）
-uv venv /tmp/ria-verify --python 3.12
-uv pip install --python /tmp/ria-verify/bin/python -r requirements-dev.txt
+# 2) 全新虚拟环境（uv 原生方式：按 uv.lock 锁定版本安装到指定环境目录）
+UV_PROJECT_ENVIRONMENT=/tmp/ria-verify uv sync --frozen
 /tmp/ria-verify/bin/python -m pytest -q
 /tmp/ria-verify/bin/python scripts/demo.py --db /tmp/ria_verify_demo.db --no-report
 /tmp/ria-verify/bin/python main.py
+# 备选（不依赖 uv.lock，直接按 requirements-dev.txt 安装）：
+# uv venv /tmp/ria-verify --python 3.12 && uv pip install --python /tmp/ria-verify/bin/python -r requirements-dev.txt
 
 # 3) 系统 Python 旧基线（纯标准库路径）
 python3 main.py

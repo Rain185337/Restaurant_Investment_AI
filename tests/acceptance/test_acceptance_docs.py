@@ -150,6 +150,19 @@ def test_item26_dependencies_pinned_and_entrypoints_available():
     pyproject = _read("pyproject.toml")
     assert 'testpaths = ["tests"]' in pyproject
     assert 'pythonpath = ["."]' in pyproject
+    # 依赖管理统一采用 uv：pyproject 声明依赖 + uv.lock 锁定（与 requirements 镜像一致）
+    assert "[project]" in pyproject and "dependencies = [" in pyproject
+    assert "streamlit==1.69.0" in pyproject and "PyYAML==6.0.5" in pyproject
+    assert "[dependency-groups]" in pyproject and "pytest==9.2.0" in pyproject
+    assert 'package = false' in pyproject  # 应用项目：uv sync 不构建 wheel
+    assert ">=3.11" in pyproject
+    uv_lock = ROOT / "uv.lock"
+    assert uv_lock.is_file(), "缺少 uv.lock（uv lock 生成的锁定文件）"
+    lock_text = uv_lock.read_text(encoding="utf-8")
+    assert 'name = "streamlit"' in lock_text and 'version = "1.69.0"' in lock_text
+    assert 'name = "pytest"' in lock_text and 'version = "9.2.0"' in lock_text
+    readme_text = _read("README.md")
+    assert "uv sync" in readme_text and "uv run" in readme_text and "uv.lock" in readme_text
 
     # 离线默认开关存在于代码（防止默认联网）
     assert "LOCATION_PROVIDER" in _read("ria/location/provider.py")
