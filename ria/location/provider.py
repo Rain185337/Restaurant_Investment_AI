@@ -30,6 +30,7 @@ MVP 9 项云睿 MCP 能力按作用域抽象为 3 组方法（两个 Provider �
 from __future__ import annotations
 
 import copy
+import functools
 import os
 import re
 from pathlib import Path
@@ -164,6 +165,25 @@ def _dedupe(items: Iterable[str]) -> list[str]:
         if item and item not in seen:
             seen.append(item)
     return seen
+
+
+def _track_charge(method):
+    """修饰 McpLocationProvider 的公开方法：进入时开一层积分统计，退出时写回 ``last_charge_cnt``。
+
+    每层 frame 只统计本层自己的工具调用；``fetch_snapshot`` 这类外层方法会同时累加内层
+    （``demographics_profile`` / ``traffic_daily`` / ``traffic_hourly`` / ``competition`` / ``reach``）
+    的所有 ``chargeCnt``，嵌套调用不会清零外层累计。
+    """
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        self._charge_begin()
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            self._charge_end()
+
+    return wrapper
 
 
 def _reach_modes_from_env() -> tuple[str, ...]:
@@ -767,6 +787,42 @@ class McpLocationProvider(BaseLocationProvider):
     def __init__(self, client: Optional[McpClient] = None, *, handshake: bool = True) -> None:
         self._client = client if client is not None else McpClient(handshake=handshake)
         self.last_charge_cnt: Optional[float] = None
+        #: 当前公开方法调用链的积分统计栈：每层 [累计积分, 是否读到过 chargeCnt]
+        self._charge_frames: list[list[Any]] = []
+
+    # ---- 积分累计（每次公开方法独立统计；嵌套调用不清零外层）----
+    def _charge_begin(self) -> None:
+        self._charge_frames.append([0.0, False])
+
+    def _charge_end(self) -> Optional[float]:
+        """结束一层统计；最外层结束时把累计值写入 ``last_charge_cnt``（全缺失则为 None）。"""
+        if not self._charge_frames:
+            return self.last_charge_cnt
+        total, seen = self._charge_frames.pop()
+        value = round(float(total), 4) if seen else None
+        if not self._charge_frames:
+            self.last_charge_cnt = value
+        return value
+
+    def _charge_add(self, credits: Optional[float]) -> None:
+        """累加一次工具调用的 ``chargeCnt``（None 表示该次未返回 chargeCnt，不计入也不当作 0）。"""
+        if credits is None:
+            return
+        credit = float(credits)
+        if not self._charge_frames:
+            base = 0.0 if self.last_charge_cnt is None else float(self.last_charge_cnt)
+            self.last_charge_cnt = round(base + credit, 4)
+            return
+        for frame in self._charge_frames:
+            frame[0] += credit
+            frame[1] = True
+
+    def _current_charge(self) -> Optional[float]:
+        """当前层已累计的积分（未读到过 chargeCnt 返回 None，便于与真实的 0.0 区分）。"""
+        if not self._charge_frames:
+            return self.last_charge_cnt
+        total, seen = self._charge_frames[-1]
+        return round(float(total), 4) if seen else None
 
     # ---- 网络开关与底层调用 ----
     def _assert_network_allowed(self) -> None:
@@ -790,7 +846,7 @@ class McpLocationProvider(BaseLocationProvider):
     def _call_tool(self, tool: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         self._assert_network_allowed()
         payload = self._client.call_tool(tool, dict(arguments))
-        self.last_charge_cnt = nz.charge_credits(payload)
+        self._charge_add(nz.charge_credits(payload))
         if not nz.is_success_payload(payload):
             raise RiaUnavailableError(
                 f"云睿 MCP 工具 {tool} 返回失败：{nz.payload_message(payload) or '无错误说明'}"
@@ -846,6 +902,7 @@ class McpLocationProvider(BaseLocationProvider):
         raise RiaValidationError("点位缺少可用于点位查询的几何信息")
 
     # ---- 输入解析 ----
+    @_track_charge
     def resolve_sites(self, query: str, city: Optional[str] = None) -> list[SiteSpec]:
         """把商圈 / 地址 / 地标名解析为候选点位（MCP POI 关键字搜索；缺 MCP 时回落高德 REST）。"""
         text = (query or "").strip()
@@ -945,7 +1002,13 @@ class McpLocationProvider(BaseLocationProvider):
             },
         )
 
+    @_track_charge
+    def fetch_snapshot(self, site: SiteSpec, month: str) -> SiteSnapshot:
+        """取点位月级快照（外层累计本次所有工具调用的 chargeCnt，嵌套调用不清零）。"""
+        return super().fetch_snapshot(site, month)
+
     # ---- 3 组能力 ----
+    @_track_charge
     def demographics_profile(
         self,
         site: SiteSpec,
@@ -1003,9 +1066,10 @@ class McpLocationProvider(BaseLocationProvider):
             sources=[self._source(tool, month, args)],
             raw={tool: payload},
             warnings=warnings,
-            charge_cnt=self.last_charge_cnt,
+            charge_cnt=self._current_charge(),
         )
 
+    @_track_charge
     def traffic_daily(
         self,
         site: SiteSpec,
@@ -1061,9 +1125,10 @@ class McpLocationProvider(BaseLocationProvider):
             sources=[self._source(tool, month, args)],
             raw={tool: payload},
             warnings=warnings,
-            charge_cnt=self.last_charge_cnt,
+            charge_cnt=self._current_charge(),
         )
 
+    @_track_charge
     def traffic_hourly(
         self,
         site: SiteSpec,
@@ -1106,9 +1171,10 @@ class McpLocationProvider(BaseLocationProvider):
             sources=[self._source(tool, month, args)],
             raw={tool: payload},
             warnings=warnings,
-            charge_cnt=self.last_charge_cnt,
+            charge_cnt=self._current_charge(),
         )
 
+    @_track_charge
     def competition(
         self,
         site: SiteSpec,
@@ -1134,7 +1200,6 @@ class McpLocationProvider(BaseLocationProvider):
         }
         count_payload = self._call_tool(TOOL_POI_COUNT, args)
         counts = nz.normalize_poi_count(count_payload, codes=codes)
-        charge = self.last_charge_cnt
         sources = [self._source(TOOL_POI_COUNT, month, args)]
         raw: dict[str, Any] = {TOOL_POI_COUNT: count_payload}
         warnings = [
@@ -1191,9 +1256,10 @@ class McpLocationProvider(BaseLocationProvider):
             sources=sources,
             raw=raw,
             warnings=warnings,
-            charge_cnt=charge,
+            charge_cnt=self._current_charge(),
         )
 
+    @_track_charge
     def reach(
         self,
         site: SiteSpec,
@@ -1221,7 +1287,7 @@ class McpLocationProvider(BaseLocationProvider):
                 sources=[self._source(TOOL_REACH_WALK, None, args)],
                 raw={TOOL_REACH_WALK: payload},
                 warnings=warnings,
-                charge_cnt=self.last_charge_cnt,
+                charge_cnt=self._current_charge(),
             )
 
         condition = v.validate_drive_condition(mode=mode, radius=minutes, condition="time_origin")
@@ -1241,7 +1307,7 @@ class McpLocationProvider(BaseLocationProvider):
             sources=[self._source(TOOL_REACH_DRIVE_RIDE, None, args)],
             raw={TOOL_REACH_DRIVE_RIDE: payload},
             warnings=warnings,
-            charge_cnt=self.last_charge_cnt,
+            charge_cnt=self._current_charge(),
         )
 
 

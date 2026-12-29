@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from ria.contracts import (
@@ -244,6 +245,63 @@ def _is_mock_data(
 # ---------------------------------------------------------------------------
 # 公共小工具
 # ---------------------------------------------------------------------------
+
+
+#: 未指定品牌/品类时的报告主体名
+DEFAULT_REPORT_SUBJECT = "餐饮项目"
+
+#: 品牌/品类占位词（视为未指定，需要回退）：中文占位词 + 常见英文占位词
+_PLACEHOLDER_TOKENS = frozenset(
+    {
+        "待定",
+        "未定",
+        "还没定",
+        "没想好",
+        "暂未确定",
+        "待确认",
+        "暂无",
+        "无",
+        "未知",
+        "tbd",
+        "tba",
+        "na",
+        "n/a",
+        "none",
+        "null",
+    }
+)
+
+#: 归一化时忽略的空白与中英文标点（仅用于占位词匹配，不改动展示文本）
+_LABEL_NOISE_RE = re.compile(
+    r"[\s\u3000()（）\[\]【】{}｛｝<>《》「」『』\"'“”‘’、,，.。!！?？:：;；/\\|~～_\-—–…·]+"
+)
+
+
+def _clean_label(value: Any) -> str:
+    """归一化品牌/品类等标签：None / 空白 / 占位词（待定、未定…）→ 空串。"""
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if not text:
+        return ""
+    key = _LABEL_NOISE_RE.sub("", text).lower()
+    if not key or key in _PLACEHOLDER_TOKENS:
+        return ""
+    return text
+
+
+def _resolve_report_subject(params: CostParams, profile: Optional[UserProfile]) -> str:
+    """报告主体名（标题/页眉统一取值）：品牌 → 品类 →「餐饮项目」，逐级过滤占位词。"""
+    candidates = [
+        params.brand_name,
+        profile.brand if profile is not None else None,
+        profile.category if profile is not None else None,
+    ]
+    for candidate in candidates:
+        cleaned = _clean_label(candidate)
+        if cleaned:
+            return cleaned
+    return DEFAULT_REPORT_SUBJECT
 
 
 def _fmt_rule_value(value: Any) -> str:
@@ -1399,12 +1457,7 @@ def build_report(
         or ""
     )
     store_label = STORE_TYPE_LABELS.get(store_type, "店型未指定")
-    brand = (
-        params.brand_name
-        or (profile.brand or "")
-        or (profile.category or "")
-        or "餐饮项目"
-    )
+    report_subject = _resolve_report_subject(params, profile)
     site_name = (
         (site.name if site is not None else "")
         or (revenue_obj.site_name if revenue_obj is not None else "")
@@ -1418,7 +1471,7 @@ def build_report(
         or "未提供"
     )
     mock_text = "示例数据（mock）— 非真实 MCP 返回" if is_mock else "非示例数据（用户输入/公开资料/模型假设）"
-    title = f"{brand} 开店投资分析报告"
+    title = f"{report_subject} 开店投资分析报告"
     subtitle = f"{store_label} · {site_name} · 统计月份 {month} · {mock_text}"
 
     summary = build_executive_summary(
@@ -1475,6 +1528,7 @@ def build_report(
 
     meta: dict[str, Any] = {
         "is_mock": is_mock,
+        "report_subject": report_subject,
         "store_type": store_type,
         "store_label": store_label,
         "site_id": site.id if site is not None else None,

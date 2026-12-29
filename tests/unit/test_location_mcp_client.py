@@ -467,7 +467,8 @@ def test_provider_competition_detail_truncates_to_200_and_reports_sources():
     assert [s.tool for s in result.sources] == [TOOL_POI_COUNT, TOOL_POI_DETAIL]
     assert any("200" in w and "截断" in w for w in result.warnings)
     assert transport.tool_calls[1][1]["fields"] == "poi_id,poi_name,poi_addr,category_names,lng_lat"
-    assert result.charge_cnt == 0.5  # 取最后一次调用的 chargeCnt
+    # D4 修复：数量（0.5）+ 明细（0.5）两次工具调用的 chargeCnt 累计为 1.0
+    assert result.charge_cnt == 1.0
 
 
 def test_provider_competition_validates_code_and_radius():

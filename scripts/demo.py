@@ -1,0 +1,556 @@
+#!/usr/bin/env python
+"""离线可复现的完整演示（纯命令行，不依赖 Streamlit，不访问网络）。
+
+流程（与 docs/DEMO.md 一致）::
+
+    对话抽取/确认门禁(T4) → 位置快照(T2 mock) → 营收区间(T3) → 画像规则(T6)
+    → 测算(T1) → 风险(T6) → 方案保存/对比/回退/确认后应用(T5) → 中文报告(T6)
+
+约定：
+- 强制 ``LOCATION_PROVIDER=mock``、``RIA_LLM_PROVIDER=none``（全程离线，不调用真实 MCP/LLM）；
+- 使用两套内置示例点位：``mock-mall-chunxi``（商场店）与 ``mock-community-jianshe``（社区店）；
+- 示例数据全部带 mock 标注与「指数不是人数、非实时」口径提示；
+- 方案库默认写入 ``data/demo_<时间戳>.db``（``data/`` 已被 .gitignore 忽略，不污染真实库 ``data/ria.db``）；
+- 报告 Markdown 默认写入 ``data/demo_report_<时间戳>.md``（不写进 ``docs/``）。
+
+用法::
+
+    .venv/bin/python scripts/demo.py
+    .venv/bin/python scripts/demo.py --db data/demo_my.db --report data/demo_my.md
+    .venv/bin/python scripts/demo.py --month 202609 --no-report
+
+退出码：成功 0；参数/数据错误为非 0（中文错误信息）。
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional, Sequence
+
+# 强制离线：在任何 ria.* 导入之前固定环境变量（覆盖外部设置，避免误连真实 MCP/LLM）
+os.environ["LOCATION_PROVIDER"] = "mock"
+os.environ["RIA_LLM_PROVIDER"] = "none"
+os.environ.setdefault("RIA_DATA_MONTH", "202609")
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from ria.agent.dialogue import handle_message, new_state  # noqa: E402
+from ria.calc import compute  # noqa: E402
+from ria.contracts import (  # noqa: E402
+    RiaValidationError,
+    ReferenceStore,
+    snapshot_traffic_index,
+)
+from ria.location import get_provider  # noqa: E402
+from ria.plans.service import PlanService  # noqa: E402
+from ria.report import apply_profile_rules, build_report, evaluate_risks  # noqa: E402
+from ria.revenue import estimate  # noqa: E402
+from ria.scenarios import build_plan_draft  # noqa: E402
+
+# ---------------------------------------------------------------------------
+# 演示台词（T4 已覆盖的演示原句 / 变体；「不想冒太大风险」「我自己看店」「第一次开店」
+# 等表达均在 tests/unit/test_agent_*.py 中覆盖）
+# ---------------------------------------------------------------------------
+
+MALL_USER_LINE = (
+    "我想在成都春熙路开一家 60㎡ 的商场奶茶店，预算 50 万，"
+    "第一次开店，我自己看店，不想冒太大风险"
+)
+# T4 演示原句（成都/40㎡/奶茶加盟店/30 万/第一次开店/我自己看店/不想冒太大风险）的社区店变体：
+# 仅把商圈换成 T2 社区示例点所在的「建设路」，其余措辞与原句一致。
+COMMUNITY_USER_LINE = (
+    "我想在成都建设路开一家 40㎡ 的奶茶加盟店，预算 30 万，"
+    "第一次开店，我自己看店，不想冒太大风险"
+)
+BRAND_LINE = "还没想好品牌"
+CONFIRM_LINE = "确认"
+
+# 示例参考店（与 mock 夹具同尺度）：日客流 150 人、客单价 18 元，
+# 参考店客流指数 = 该站点日均客流指数（snapshot_traffic_index 口径），相对热度 = 1.0。
+REFERENCE_STORE_DAILY_CUSTOMERS = 150.0
+REFERENCE_STORE_AOV = 18.0
+
+SEP = "=" * 78
+SUB = "-" * 78
+
+
+def _money(value: Optional[float]) -> str:
+    return "—" if value is None else f"¥{value:,.0f}"
+
+
+def _money2(value: Optional[float]) -> str:
+    return "—" if value is None else f"¥{value:,.2f}"
+
+
+def _num(value: Optional[float], digits: int = 1, unit: str = "") -> str:
+    return "不可回本/—" if value is None else f"{value:,.{digits}f}{unit}"
+
+
+def _range(rv: Any, *, digits: int = 0) -> str:
+    if rv is None:
+        return "—"
+    fmt = f"{{:,.{digits}f}}"
+    return f"{fmt.format(rv.low)} / {fmt.format(rv.base)} / {fmt.format(rv.high)}"
+
+
+def _price_range(rv: Any) -> str:
+    if rv is None:
+        return "—"
+    return f"¥{rv.low:,.2f} / ¥{rv.base:,.2f} / ¥{rv.high:,.2f}"
+
+
+def _heading(title: str) -> None:
+    print(f"\n{SEP}\n{title}\n{SEP}")
+
+
+def _step(step: str, title: str) -> None:
+    print(f"\n{SUB}\n【{step}】{title}\n{SUB}")
+
+
+# ---------------------------------------------------------------------------
+# 1) 对话抽取与确认门禁（T4）
+# ---------------------------------------------------------------------------
+
+
+def run_dialogue(lines: Sequence[str], label: str) -> dict[str, Any]:
+    """跑一轮多轮对话，返回 state 与 confirmed_payload。"""
+    print(f"· 场景：{label}")
+    state = new_state()
+    for line in lines:
+        turn = handle_message(state, line)
+        reply = (turn.reply or "").replace("\n", " ")
+        next_q = turn.next_question
+        print(f"  用户> {line}")
+        print(f"  助手> {reply[:110]}{'…' if len(reply) > 110 else ''}")
+        print(
+            "       待确认："
+            + (", ".join(turn.pending_confirmations) if turn.pending_confirmations else "无")
+            + " ｜ 下一问："
+            + (f"{next_q.get('label')}（{next_q.get('field_id')}）" if next_q else "无（关键信息齐全）")
+        )
+    payload = state.confirmed_payload()
+    confirmed = {
+        fid: slot.status
+        for fid, slot in state.slots.items()
+        if slot.value is not None and slot.status in ("user_provided", "confirmed")
+    }
+    print("  已确认槽位：" + "、".join(f"{fid}({status})" for fid, status in confirmed.items()))
+    print(
+        "  确认门禁：confirmed_payload 只含 user_provided/confirmed 字段；"
+        f"待确认项 {len(state.pending_confirmations())} 个"
+    )
+    return {"state": state, "payload": payload, "profile": payload["profile"]}
+
+
+# ---------------------------------------------------------------------------
+# 2) 位置快照（T2 mock）
+# ---------------------------------------------------------------------------
+
+
+def pick_site(store_type: str) -> tuple[Any, Any]:
+    provider = get_provider("mock")
+    query = "成都商场" if store_type == "mall" else "成都社区"
+    for site in provider.resolve_sites(query, city="成都"):
+        if site.type == store_type:
+            return provider, site
+    raise RuntimeError(f"mock 位置层未找到店型为 {store_type!r} 的示例候选点")
+
+
+def print_snapshot(snapshot: Any) -> None:
+    site = snapshot.site
+    print(
+        f"  点位：{site.id} ｜ {site.name} ｜ 类型 {site.type} ｜ 统计月份 {snapshot.month} ｜ "
+        f"{'示例数据（mock）' if snapshot.is_mock else '实时 MCP'}"
+    )
+    print(
+        "  日型客流指数（相对指数，非人数）：工作日 "
+        f"{snapshot.daily_traffic.get('workday', 0):,.0f} ｜ 周末 "
+        f"{snapshot.daily_traffic.get('weekend', 0):,.0f} ｜ 节假日 "
+        f"{snapshot.daily_traffic.get('holiday', 0):,.0f}"
+    )
+    comp = snapshot.competition or {}
+    print(
+        f"  竞争供给：同类点位 {comp.get('count')} 个 ｜ 密度 "
+        f"{_num(comp.get('density_per_km2'), 2, ' 个/km²')} ｜ 半径 {comp.get('radius_m')} m"
+        "（点位数量可能含商场分区，不等于独立门店数）"
+    )
+    walk = (snapshot.reach or {}).get("walk") or {}
+    walk_text = "、".join(f"{k} 分钟 {v} km²" for k, v in walk.items()) or "—"
+    print(f"  步行可达圈面积：{walk_text}")
+    if snapshot.warnings:
+        print(f"  mock 徽标/口径提示：{snapshot.warnings[0]}")
+    print(f"  来源条目：{len(snapshot.sources)} 条（每条带 tool / month / is_mock）")
+
+
+# ---------------------------------------------------------------------------
+# 3) 完整案例装配：对话 → 位置 → 营收 → 画像规则 → 测算 → 风险
+# ---------------------------------------------------------------------------
+
+
+def build_case(
+    store_type: str, dialogue: dict[str, Any], *, use_reference: bool, month: str
+) -> dict[str, Any]:
+    """把对话确认结果接到场景模板、位置快照、营收模型、画像规则、测算与风险。"""
+    label = {"mall": "商场店 · 春熙路（示例）", "community": "社区店 · 建设路（示例）"}[store_type]
+    profile = dialogue["profile"]
+
+    # 场景模板（config/scenarios.yaml）提供面积/租金/人工/装修等可编辑默认参考值（模型假设）
+    draft = build_plan_draft(store_type, profile)
+    params = replace(draft.params)
+    overrides = {
+        key: value
+        for key, value in dialogue["payload"]["cost_params"].items()
+        if key in params.to_dict() and value is not None
+    }
+    params = replace(params, **overrides)
+
+    provider, site = pick_site(store_type)
+    snapshot = provider.fetch_snapshot(site, month)
+
+    if use_reference:
+        # 参考店指数必须与候选点同口径、同尺度：取该站点日均客流指数（snapshot_traffic_index）
+        ref_index = snapshot_traffic_index(snapshot)
+        profile = replace(
+            profile,
+            reference_store=ReferenceStore(
+                daily_customers=REFERENCE_STORE_DAILY_CUSTOMERS,
+                traffic_index=ref_index,
+                average_order_value=REFERENCE_STORE_AOV,
+                store_name="示例参考店（同品牌门店）",
+                city="成都",
+                month=month,
+                note=(
+                    "示例参考店：日客流 150 人、客单价 18 元；参考店客流指数 = 该站点日均客流指数"
+                    f"（{ref_index:,.2f}，与 mock 夹具同尺度），仅用于演示校准口径"
+                ),
+            ),
+        )
+
+    est = estimate(snapshot, profile, params=params)
+    outcome = apply_profile_rules(profile, params)
+    # 缺陷 D3 兜底（已登记给 Lead，归属 T1/T3 接口衔接）：T3 模板 params 的日客流/客单价为 0，
+    # 而 T1 compute 在应用 revenue_inputs 之前先校验 params.average_order_value > 0；
+    # 这里先用营收预估中值预填 params，再把低/中/高区间传给 revenue_inputs。
+    filled = replace(
+        outcome.params,
+        daily_customers=float(est.daily_customers.base),
+        average_order_value=float(est.average_order_value.base),
+    )
+    calc = compute(filled, profile=profile, revenue_inputs=est.to_financial_inputs())
+    risks = evaluate_risks(
+        profile,
+        calc,
+        revenue=est,
+        snapshot=snapshot,
+        params=outcome.params,
+        unconfirmed_fields=dialogue["state"].pending_confirmations(),
+    )
+    return {
+        "label": label,
+        "store_type": store_type,
+        "dialogue": dialogue,
+        "profile": profile,
+        "site": site,
+        "snapshot": snapshot,
+        "params": params,
+        "est": est,
+        "outcome": outcome,
+        "calc": calc,
+        "risks": risks,
+        "draft": draft,
+        "use_reference": use_reference,
+    }
+
+
+def print_estimate(case: dict[str, Any]) -> None:
+    est = case["est"]
+    print(f"  —— 位置 → 经营假设（校准方式：{est.calibration}）——")
+    print(
+        f"  相对热度 {est.relative_heat.base:.3f} ｜ 竞争修正 {est.competition_adjustment.base:.3f}"
+        f" ｜ 可达修正 {est.reach_adjustment.base:.3f}"
+    )
+    print(f"  校准说明：{est.calibration_note}")
+    print(f"  日客流区间（人/日）：{_range(est.daily_customers)}")
+    print(f"  客单价区间（元/人）：{_price_range(est.average_order_value)}")
+    print(f"  月营收区间（元/月）：{_range(est.monthly_revenue)}")
+    print(
+        f"  假设 {len(est.assumptions)} 条 ｜ 来源 {len(est.sources)} 条 ｜ 警告 {len(est.warnings)} 条"
+    )
+    for warning in est.warnings[:2]:
+        print(f"    ⚠ {warning}")
+
+
+def print_rules_and_calc(case: dict[str, Any]) -> None:
+    outcome, calc = case["outcome"], case["calc"]
+    print(f"  —— 画像规则（{len(outcome.rules)} 条，确定性、带理由）——")
+    for rule in outcome.rules:
+        print(f"    - {rule.rule}：{rule.field} {rule.before} → {rule.after}（{rule.reason[:46]}）")
+    print("  —— 测算结果（稳态月口径；新增成本项/爬坡/折旧默认关闭）——")
+    print(
+        f"  初始投入：{_money(calc.total_initial_investment)} ｜ 月营收：{_money2(calc.monthly_revenue)}"
+        f" ｜ 月总成本：{_money2(calc.monthly_total_cost)} ｜ 月净利：{_money2(calc.monthly_net_profit)}"
+        f"（净利率 {calc.profit_margin:.1%}）"
+    )
+    print(f"  月营收区间（低/中/高，元/月）：{_range(calc.monthly_revenue_range)}")
+    print(f"  月净利区间（低/中/高，元/月）：{_range(calc.monthly_net_profit_range)}")
+    print(
+        f"  静态回本：{_num(calc.payback_months, 2, ' 个月')} ｜ "
+        f"累计净现金流回正：{_num(calc.cumulative_payback_month, 2, ' 个月')}"
+    )
+    print(f"  回本口径：{calc.payback_note}")
+    print(
+        f"  保本日客流：{_num(calc.break_even_daily_customers, 1, ' 人/日')}"
+        f"（取整 {calc.break_even_daily_customers_rounded}）｜ "
+        f"月保本营收：{_money2(calc.break_even_monthly_revenue)} ｜ "
+        f"固定月成本：{_money2(calc.fixed_monthly_costs)}"
+    )
+    roi_month = "—" if calc.monthly_roi is None else f"{calc.monthly_roi * 100:.2f}%"
+    roi_year = "—" if calc.annual_roi is None else f"{calc.annual_roi * 100:.2f}%"
+    print(
+        f"  ROI：月 {roi_month} ｜ 年化 {roi_year} ｜ 预算：{_money(calc.budget)}"
+        f"（{calc.budget_status}，超支 {_money(calc.budget_exceeded)}）"
+    )
+    print("  三情景：")
+    for key in ("optimistic", "neutral", "pessimistic"):
+        item = calc.scenarios.get(key)
+        if item is None:
+            continue
+        print(
+            f"    - {item.label}（{key}）：日客流 {item.daily_customers:.1f} ｜ "
+            f"月净利 {_money2(item.monthly_net_profit)} ｜ 回本 {_num(item.payback_months, 2, ' 个月')}"
+        )
+    if calc.tornado:
+        print("  龙卷风（按摆幅降序，前 3）：")
+        for item in calc.tornado[:3]:
+            print(
+                f"    - {item.factor_label}：摆幅 {_num(item.swing, 2)}"
+                f"（目标 {item.target_metric}，{item.low_value:.4g} → {item.high_value:.4g}）"
+            )
+    print(f"  测算 warnings：{len(calc.warnings)} 条 ｜ 来源：{len(calc.sources)} 条")
+    for warning in calc.warnings[:2]:
+        print(f"    ⚠ {warning}")
+    print(f"  —— 风险清单（{len(case['risks'])} 条，按严重级排序）——")
+    for risk in case["risks"]:
+        print(f"    - [{risk.severity}] {risk.code}：{risk.title}")
+    if case["risks"]:
+        top = case["risks"][0]
+        print(f"  最高风险证据：{top.evidence[:90]}")
+        print(f"  核实建议：{top.suggestion[:90]}")
+
+
+# ---------------------------------------------------------------------------
+# 4) 方案库：保存 / 对比 / 回退 / 确认后应用（T5）
+# ---------------------------------------------------------------------------
+
+
+def _save(svc: PlanService, plan_id: str, case: dict[str, Any], label: str) -> Any:
+    return svc.save_version(
+        plan_id,
+        label=label,
+        profile=case["profile"],
+        site=case["site"],
+        candidate_sites=[case["site"]],
+        snapshot=case["snapshot"],
+        params=case["outcome"].params,
+        assumptions=list(case["est"].assumptions) + list(case["draft"].assumptions),
+        revenue=case["est"],
+        calc=case["calc"],
+        confirmations=list(case["dialogue"]["payload"]["confirmations"]),
+        notes="离线演示（mock 示例数据，非真实经营预测）",
+        extra={"demo": True, "store_type": case["store_type"], "is_mock": True},
+    )
+
+
+def run_plans(
+    mall: dict[str, Any], community: dict[str, Any], community_ref: dict[str, Any], db_path: Path
+) -> tuple[Any, Any]:
+    """保存版本 → 对比 → 回退 → 确认/应用。返回 (已应用版本, 对比结果)。"""
+    svc = PlanService(db_path)
+    plan_mall = svc.create_plan("方案A · 商场店（春熙路示例）", category="奶茶", brand="待定")
+    plan_com = svc.create_plan("方案B · 社区店（建设路示例）", category="奶茶", brand="待定")
+
+    v_mall = _save(svc, plan_mall, mall, "商场店 · 未校准（默认）")
+    v_com1 = _save(svc, plan_com, community, "社区店 · 未校准（默认）")
+    v_com2 = _save(svc, plan_com, community_ref, "社区店 · 参考店校准（同尺度示例）")
+    print(f"  方案库：{db_path}")
+    print(f"  已保存：方案A v{v_mall.version_no}（{v_mall.status}，{v_mall.version_id}）")
+    print(f"          方案B v{v_com1.version_no}（{v_com1.status}，{v_com1.version_id}）")
+    print(f"          方案B v{v_com2.version_no}（{v_com2.status}，{v_com2.version_id}）")
+
+    print("\n  —— 确认门禁：未确认版本不可应用 ——")
+    try:
+        svc.apply_version(v_com1.version_id)
+        print("  ✗ 未确认版本被应用（不应发生）")
+    except RiaValidationError as exc:
+        print(f"  已按规则拒绝：{exc}")
+
+    v_conf = svc.confirm_version(v_mall.version_id)
+    print(f"  确认方案A v{v_conf.version_no}：状态 {v_conf.status}")
+
+    print("\n  —— 对比（基准：方案A 商场店未校准）——")
+    cmp = svc.compare([v_mall.version_id, v_com1.version_id, v_com2.version_id])
+    for col in cmp.columns:
+        print(f"  列：{col.label}{'（基准）' if col.is_baseline else ''}")
+    for row in cmp.rows:
+        values = []
+        for val in row.values:
+            if hasattr(val, "base"):  # RangeValue
+                values.append(f"{val.low:,.0f}/{val.base:,.0f}/{val.high:,.0f}")
+            elif isinstance(val, list):
+                values.append(f"[{len(val)} 条风险]")
+            elif val is None:
+                values.append("—")
+            elif isinstance(val, (int, float)):
+                values.append(f"{val:,.1f}")
+            else:
+                values.append(str(val))
+        print(f"  {row.label}：{' ｜ '.join(values)}")
+    for line in cmp.highlights[1:]:
+        print(f"  · {line}")
+    if cmp.warnings:
+        print(f"  对比警告（末条为固定免责）：{cmp.warnings[-1]}")
+
+    print("\n  —— 回退（复制成新版本，不改写历史）→ 确认 → 应用 ——")
+    v_rb = svc.rollback(
+        plan_com, v_com2.version_id, reason="回退到参考店校准版本（演示）", confirmed=True
+    )
+    print(
+        f"  回退生成：v{v_rb.version_no}（{v_rb.version_id}）｜ parent={v_rb.parent_version_id} ｜ "
+        f"标签 {v_rb.label} ｜ 状态 {v_rb.status}"
+    )
+    v_apply = svc.apply_version(v_rb.version_id)
+    print(f"  确认后应用：状态 {v_apply.status} ｜ applied_at={v_apply.applied_at}")
+    audits = svc.list_confirmations(v_rb.version_id)
+    print("  确认审计：" + "；".join(f"{c.action}（{c.note[:26]}）" for c in audits))
+    print(
+        "  历史保留：方案B 现有版本 "
+        f"{[f'v{v.version_no}:{v.status}' for v in svc.list_versions(plan_com)]}"
+    )
+    return v_apply, cmp
+
+
+# ---------------------------------------------------------------------------
+# 5) 报告（T6）
+# ---------------------------------------------------------------------------
+
+
+def run_report(
+    version: Any, case: dict[str, Any], cmp: Any, report_path: Optional[Path]
+) -> Any:
+    report = build_report(version, case["calc"], case["est"], comparisons=cmp)
+    print(f"  标题：{report.title}")
+    print(f"  副标题：{report.subtitle}")
+    print(f"  章节（{len(report.sections)}）：{' / '.join(s.title for s in report.sections)}")
+    print(
+        f"  风险 {len(report.risks)} 条（high {sum(1 for r in report.risks if r.severity == 'high')}）｜ "
+        f"来源 {len(report.sources)} 条 ｜ 假设 {len(report.assumptions)} 条 ｜ "
+        f"画像规则 {len(report.applied_rules)} 条"
+    )
+    for item in report.verification_checklist[:3]:
+        print(f"  最值得先核实：{item[:100]}")
+    print(f"  免责声明：{report.disclaimer[:80]}…")
+    print(
+        f"  口径检查：mock 徽标 {'有' if '示例数据' in report.markdown else '无'} ｜ "
+        f"指数不是人数 {'有' if '不是人数' in report.markdown else '无'} ｜ "
+        f"不构成投资建议 {'有' if '不构成投资建议' in report.markdown else '无'}"
+    )
+    print(f"  Markdown 长度：{len(report.markdown)} 字符")
+    if report_path is not None:
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(report.markdown, encoding="utf-8")
+        print(f"  已写出 Markdown：{report_path}")
+    return report
+
+
+# ---------------------------------------------------------------------------
+# 入口
+# ---------------------------------------------------------------------------
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="餐饮开店选址与投资测算 Agent — 离线演示（mock）")
+    parser.add_argument("--db", default=None, help="演示用 SQLite 路径（缺省 data/demo_<时间戳>.db）")
+    parser.add_argument(
+        "--report", default=None, help="报告 Markdown 输出路径（缺省 data/demo_report_<时间戳>.md）"
+    )
+    parser.add_argument("--no-report", action="store_true", help="不写出报告 Markdown 文件")
+    parser.add_argument(
+        "--month", default=None, help="统计月份 YYYYMM（缺省 RIA_DATA_MONTH 或 202609）"
+    )
+    args = parser.parse_args(argv)
+
+    month = args.month or os.environ.get("RIA_DATA_MONTH") or "202609"
+    os.environ["RIA_DATA_MONTH"] = month  # mock 快照缺省月份跟随
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    db_path = Path(args.db) if args.db else REPO_ROOT / "data" / f"demo_{stamp}.db"
+    if args.no_report:
+        report_path: Optional[Path] = None
+    else:
+        report_path = (
+            Path(args.report) if args.report else REPO_ROOT / "data" / f"demo_report_{stamp}.md"
+        )
+
+    _heading("餐饮开店选址与投资测算 Agent · 离线演示（mock 示例数据，不构成投资建议）")
+    print("模式：LOCATION_PROVIDER=mock ｜ RIA_LLM_PROVIDER=none（规则抽取）｜ 统计月份 " + month)
+    print("说明：示例点位 / 指数 / 成本均为 mock 或模型假设，非真实 MCP 数据、非实时、指数不是人数。")
+
+    # 案例 1：商场店（未校准，默认路径）
+    _step("1/8", "对话：槽位抽取 + 确认门禁（商场店 · 春熙路示例）")
+    mall_dialogue = run_dialogue([MALL_USER_LINE, BRAND_LINE], "商场店 · 春熙路（示例）")
+    _step("2/8", "位置快照（T2 mock）→ 营收区间（T3，未校准）→ 规则/测算/风险（T6/T1）")
+    mall = build_case("mall", mall_dialogue, use_reference=False, month=month)
+    print_snapshot(mall["snapshot"])
+    print_estimate(mall)
+    print_rules_and_calc(mall)
+
+    # 案例 2：社区店（AI 推断店型待确认 → 用户确认）
+    _step("3/8", "对话：AI 推断店型待确认 → 用户确认（社区店 · 建设路示例）")
+    community_dialogue = run_dialogue(
+        [COMMUNITY_USER_LINE, BRAND_LINE, CONFIRM_LINE], "社区店 · 建设路（示例）"
+    )
+    _step("4/8", "位置快照（T2 mock）→ 营收区间（T3，未校准）→ 规则/测算/风险（T6/T1）")
+    community = build_case("community", community_dialogue, use_reference=False, month=month)
+    print_snapshot(community["snapshot"])
+    print_estimate(community)
+    print_rules_and_calc(community)
+
+    # 案例 3：社区店 + 参考店校准（同尺度示例参考店）
+    _step("5/8", "参考店校准示例（示例参考店：日客流 150 人，参考店指数 = 该站点日均指数）")
+    community_ref = build_case("community", community_dialogue, use_reference=True, month=month)
+    ref = community_ref["profile"].reference_store
+    print(
+        f"  示例参考店：日客流 {ref.daily_customers:.0f} 人 ｜ 客单价 {ref.average_order_value:.0f} 元 ｜ "
+        f"参考店客流指数 {ref.traffic_index:,.2f}（= 该站点日均指数，与 mock 夹具同尺度）"
+    )
+    print_estimate(community_ref)
+    print_rules_and_calc(community_ref)
+
+    # 方案库 / 对比 / 回退 / 应用
+    _step("6/8", "方案保存 / 对比 / 回退 / 确认后应用（T5 SQLite 方案库，不污染真实库）")
+    v_apply, cmp = run_plans(mall, community, community_ref, db_path=db_path)
+
+    # 报告
+    _step("7/8", "生成中文报告（T6；Markdown 写到 data/，不写进 docs/）")
+    run_report(v_apply, community_ref, cmp, report_path)
+
+    _step("8/8", "演示完成")
+    print("  · mock 示例数据：位置快照来自 ria/location/fixtures/*.json，非真实 MCP 返回、非实时。")
+    print("  · 指数不是人数：日型/小时客流指数仅用于相对热度与校准，日客流为估算区间。")
+    print("  · 默认未校准：相对热度 = 1.0 并给出警告；参考店校准需与候选点同口径同尺度。")
+    print("  · 画像规则只调整建议参数（爬坡/管理成本/悲观情景），不改变确定性财务公式。")
+    print("  · 本演示不访问网络、不调用真实 MCP / LLM；输出不构成投资建议。")
+    print(f"  · 演示库：{db_path}")
+    if report_path is not None:
+        print(f"  · 报告：{report_path}")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - 手工演示脚本入口
+    sys.exit(main())

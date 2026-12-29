@@ -192,17 +192,26 @@ def _require_whole_number(name: str, raw: Any) -> None:
 # ---------------------------------------------------------------------------
 
 
-def validate_params(params: CostParams | Mapping[str, Any]) -> CostParams:
+def validate_params(
+    params: CostParams | Mapping[str, Any],
+    *,
+    allow_zero_order_value: bool = False,
+) -> CostParams:
     """校验测算参数；非法输入抛 ``RiaValidationError``（中文），合法时返回规范化后的 CostParams。
 
     UI 可直接调用本函数做提交前校验。
+
+    ``allow_zero_order_value=True`` 时允许 ``average_order_value == 0``（负值仍拒绝）：
+    客单价/客流由位置营收 ``revenue_inputs`` 提供时（见 ``compute``），参数里的标量
+    客单价可以为 0；调用方需先用 ``revenue_inputs_order_value_is_valid()`` 确认
+    ``revenue_inputs`` 真的提供了一档均 > 0 的客单价区间。
     """
     coerced, _ = coerce_params(params)
-    _validate_cost_params(coerced)
+    _validate_cost_params(coerced, allow_zero_order_value=allow_zero_order_value)
     return coerced
 
 
-def _validate_cost_params(cp: CostParams) -> None:
+def _validate_cost_params(cp: CostParams, *, allow_zero_order_value: bool = False) -> None:
     if float(cp.store_area) <= 0:
         raise RiaValidationError(
             f"面积必须大于 0（当前 {cp.store_area}）；请填写门店实际面积（㎡）"
@@ -216,7 +225,8 @@ def _validate_cost_params(cp: CostParams) -> None:
     ):
         raise RiaValidationError(f"{_label('employees')}必须为非负整数（当前 {employees!r}）")
 
-    if float(cp.average_order_value) <= 0:
+    order_value = float(cp.average_order_value)
+    if order_value < 0 or (order_value == 0 and not allow_zero_order_value):
         raise RiaValidationError(
             f"客单价必须大于 0（当前 {cp.average_order_value}）；"
             "客单价为 0 会把月营收算成 0，无法估算回本与保本客流"
@@ -286,6 +296,33 @@ def _validate_cost_params(cp: CostParams) -> None:
 # ---------------------------------------------------------------------------
 # 区间校验（revenue_inputs）
 # ---------------------------------------------------------------------------
+
+
+def revenue_inputs_order_value_is_valid(revenue_inputs: Any) -> bool:
+    """``revenue_inputs`` 是否提供了三档均 > 0 且 low ≤ base ≤ high 的客单价区间。
+
+    仅用于决定是否放行 ``params.average_order_value == 0``（D3 修复）：逐项探针、**不抛错**；
+    真正的校验仍由 ``validate_revenue_inputs`` 负责。
+    """
+    if not isinstance(revenue_inputs, Mapping):
+        return False
+    raw = revenue_inputs.get("average_order_value")
+    if not isinstance(raw, Mapping):
+        return False
+    values: list[float] = []
+    for level in LEVELS:
+        raw_value = raw.get(level)
+        if raw_value is None or isinstance(raw_value, bool):
+            return False
+        try:
+            values.append(float(raw_value))
+        except (TypeError, ValueError):
+            return False
+    if any(value <= 0 for value in values):
+        return False
+    low, base, high = values
+    tolerance = 1e-9 * max(1.0, abs(low), abs(base), abs(high))
+    return low - tolerance <= base <= high + tolerance
 
 
 def validate_revenue_inputs(
@@ -388,6 +425,7 @@ __all__ = [
     "REQUIRED_REVENUE_KEYS",
     "coerce_params",
     "validate_params",
+    "revenue_inputs_order_value_is_valid",
     "validate_revenue_inputs",
     "param_warnings",
 ]

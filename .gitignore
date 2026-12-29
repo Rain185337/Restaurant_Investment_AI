@@ -18,17 +18,27 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 
-# ===== 运行数据 =====
+# ===== 运行数据（SQLite / 缓存 / 演示输出）=====
 data/
 *.db
+*.db-journal
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 
-# ===== 缓存 / 临时 =====
+# ===== 真实取数夹具（record_fixtures.py 的输出，非示例数据）=====
+ria/location/fixtures/recorded_*.json
+
+# ===== 缓存 / 临时 / 日志 =====
 .cache/
 tmp/
+*.tmp
 *.log
 .DS_Store
+.streamlit/
 
-# ===== 工具 =====
+# ===== 工具 / IDE =====
 .pi/
+.idea/
+.vscode/

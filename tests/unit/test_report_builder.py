@@ -441,3 +441,93 @@ def test_report_does_not_leak_credentials_or_query_strings():
     assert "SHOULD_NOT_APPEAR" not in report.markdown
     assert "token=" not in report.markdown
     assert "https://example.com/report" in report.markdown
+
+
+# ---------------------------------------------------------------------------
+# D5：品牌/品类占位词（待定 / 未定 / …）视为未指定
+# ---------------------------------------------------------------------------
+
+_PLACEHOLDER_BRAND_VARIANTS = [
+    "待定",
+    "  待定  ",
+    "待定！",
+    "【待定】",
+    "（待定）",
+    "待 定",
+    "未定",
+    "还没定",
+    "没想好",
+    "暂未确定",
+    "待确认",
+    "暂无",
+    "无",
+    "无。",
+    "未知",
+    "-",
+    "—",
+    "TBD",
+    "tbd",
+    "N/A",
+    "n/a",
+    "None",
+]
+
+
+def _brand_version(brand=None, category=None, brand_name=""):
+    """构造指定品牌/品类的版本（params.brand_name 默认清空，便于单独观察 profile 字段）。"""
+    version = sample_plan_version()
+    version.profile.brand = brand
+    version.profile.category = category
+    version.params.brand_name = brand_name
+    return version
+
+
+def test_placeholder_profile_brand_falls_back_to_category(sample_calc):
+    version = _brand_version(brand="待定", category="奶茶")
+    report = build_report(version, sample_calc)
+    assert "奶茶 开店投资分析报告" in report.title
+    assert "待定" not in report.title
+    assert "待定" not in report.markdown
+    assert report.meta["report_subject"] == "奶茶"
+    assert report.markdown.startswith(f"# {report.title}")
+
+
+def test_real_brand_is_preserved(sample_calc):
+    version = _brand_version(brand="示例奶茶品牌", category="奶茶")
+    report = build_report(version, sample_calc)
+    assert "示例奶茶品牌 开店投资分析报告" in report.title
+    assert report.meta["report_subject"] == "示例奶茶品牌"
+    assert report.markdown.startswith("# 示例奶茶品牌 开店投资分析报告")
+
+
+def test_placeholder_params_brand_name_is_filtered(sample_calc):
+    by_category = build_report(_brand_version(brand="", category="奶茶", brand_name="待定"), sample_calc)
+    assert "奶茶 开店投资分析报告" in by_category.title
+    assert "待定" not in by_category.title
+
+    by_profile_brand = build_report(
+        _brand_version(brand="示例奶茶品牌", category="奶茶", brand_name=" 待定！"), sample_calc
+    )
+    assert "示例奶茶品牌 开店投资分析报告" in by_profile_brand.title
+    assert "待定" not in by_profile_brand.title
+
+
+@pytest.mark.parametrize("brand,category", [("", ""), (None, None), ("待定", "未定"), ("暂无", "未知"), ("-", "—")])
+def test_missing_or_placeholder_brand_and_category_falls_back_to_default(sample_calc, brand, category):
+    report = build_report(_brand_version(brand=brand, category=category), sample_calc)
+    assert report.meta["report_subject"] == "餐饮项目"
+    assert report.title == "餐饮项目 开店投资分析报告"
+    assert report.markdown.startswith("# 餐饮项目 开店投资分析报告")
+
+
+@pytest.mark.parametrize("placeholder", _PLACEHOLDER_BRAND_VARIANTS)
+def test_placeholder_brand_variants_are_filtered(sample_calc, placeholder):
+    report = build_report(_brand_version(brand=placeholder, category="奶茶"), sample_calc)
+    assert report.title == "奶茶 开店投资分析报告"
+    assert report.meta["report_subject"] == "奶茶"
+
+
+@pytest.mark.parametrize("placeholder", ["待定", "未定", "未知", "-", "TBD"])
+def test_placeholder_category_also_falls_back_to_default(sample_calc, placeholder):
+    report = build_report(_brand_version(brand="待定", category=placeholder), sample_calc)
+    assert report.title == "餐饮项目 开店投资分析报告"

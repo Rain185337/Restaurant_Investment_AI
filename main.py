@@ -1,30 +1,30 @@
+"""旧版命令行基线示例（保持 0.4 节回归数值不变）。
 
+运行::
+
+    python3 main.py
+
+输出（与改造前一致）：初始投入 305000 / 月营收 81000 / 月成本 63850 / 月净利 17150 /
+静态回本 17.7843 个月；三情景、盈亏平衡、预算评估、ROI 与自适应敏感性结果见 stdout。
+本文件只依赖标准库 + ``investment_calculator``（已委托给 ``ria.calc`` 新引擎），
+不访问网络；完整对话式演示请用 ``scripts/demo.py`` 或 ``streamlit run app.py``。
+"""
 from investment_calculator import (
     InvestmentParameters,
-    validate_parameters,
-    calculate_investment,
-    calculate_scenarios,
-    calculate_break_even,
     assess_budget,
-    calculate_sensitivity,
-    calculate_roi
-)
-
-from investment_calculator import (
-    InvestmentParameters,
-    validate_parameters,
+    calculate_break_even,
     calculate_investment,
-    calculate_scenarios
+    calculate_roi,
+    calculate_scenarios,
+    calculate_sensitivity,
+    validate_parameters,
 )
 
-
-# 1. Create a test case
+# 1. 构造一个测试用例（旧 API 默认基线参数）
 params = InvestmentParameters(
-
     brand_name="Example Milk Tea Brand",
     store_area=40,
     employees=4,
-
     franchise_fee=80000,
     monthly_rent=10000,
     deposit_months=3,
@@ -32,21 +32,18 @@ params = InvestmentParameters(
     equipment_cost=100000,
     initial_material_cost=15000,
     other_initial_cost=20000,
-
     average_salary=5000,
     daily_customers=150,
     average_order_value=18,
     material_cost_ratio=0.35,
     monthly_utilities=2500,
-    monthly_other_cost=3000
+    monthly_other_cost=3000,
 )
 
-
-# 2. Validate parameters
+# 2. 参数校验
 validate_parameters(params)
 
-
-# 3. Calculate investment
+# 3. 计算初始投入与月度表现
 result = calculate_investment(params)
 
 print("\n========== INVESTMENT ANALYSIS ==========")
@@ -55,31 +52,31 @@ print("Brand:", result["brand_name"])
 
 print(
     "Initial Investment:",
-    round(result["initial_investment"]["total_initial_investment"], 2)
+    round(result["initial_investment"]["total_initial_investment"], 2),
 )
 
 print(
     "Monthly Revenue:",
-    round(result["monthly_performance"]["monthly_revenue"], 2)
+    round(result["monthly_performance"]["monthly_revenue"], 2),
 )
 
 print(
     "Monthly Operating Cost:",
-    round(result["monthly_performance"]["total_monthly_cost"], 2)
+    round(result["monthly_performance"]["total_monthly_cost"], 2),
 )
 
 print(
     "Monthly Net Profit:",
-    round(result["monthly_performance"]["monthly_profit"], 2)
+    round(result["monthly_performance"]["monthly_profit"], 2),
 )
 
 print(
     "Payback Period:",
-    result["payback_months"]
+    result["payback_months"],
 )
 
 
-# 4. Scenario analysis
+# 4. 三情景分析（乐观 / 中性 / 悲观）
 scenarios = calculate_scenarios(params)
 
 print("\n========== SCENARIO ANALYSIS ==========")
@@ -97,41 +94,39 @@ for name, data in scenarios.items():
     print("Payback Months:", data["payback_months"])
 
 # ==========================================
-# 5. Advanced Investment Analysis
+# 5. 扩展分析
 # ==========================================
 
 print("\n========== ADVANCED ANALYSIS ==========")
 
 
-# A. Break-even Analysis
-
+# A. 盈亏平衡分析
 break_even = calculate_break_even(params)
 
 print("\n--- Break-even Analysis ---")
 
 print(
     "Daily Break-even Customers:",
-    round(break_even["break_even_daily_customers"], 2)
+    round(break_even["break_even_daily_customers"], 2),
 )
 
 print(
     "Minimum Whole Customers:",
-    break_even["break_even_daily_customers_rounded"]
+    break_even["break_even_daily_customers_rounded"],
 )
 
 print(
     "Break-even Monthly Revenue:",
-    round(break_even["break_even_monthly_revenue"], 2)
+    round(break_even["break_even_monthly_revenue"], 2),
 )
 
 
-# B. Budget Assessment
-
+# B. 预算评估
 user_budget = 300000
 
 budget_result = assess_budget(
     result["initial_investment"]["total_initial_investment"],
-    user_budget
+    user_budget,
 )
 
 print("\n--- Budget Assessment ---")
@@ -142,15 +137,14 @@ print("Status:", budget_result["status"])
 
 print(
     "Exceeded Amount:",
-    budget_result["exceeded_amount"]
+    budget_result["exceeded_amount"],
 )
 
 
-# C. ROI Analysis
-
+# C. ROI 分析
 roi = calculate_roi(
     result["initial_investment"]["total_initial_investment"],
-    result["monthly_performance"]["monthly_profit"]
+    result["monthly_performance"]["monthly_profit"],
 )
 
 print("\n--- ROI Analysis ---")
@@ -160,8 +154,7 @@ print("Monthly ROI:", round(roi["monthly_roi"] * 100, 2), "%")
 print("Annual ROI:", round(roi["annual_roi"] * 100, 2), "%")
 
 
-# D. Sensitivity Analysis
-
+# D. 敏感性分析（档位围绕基准客流自适应：基准 ×0.6~1.4）
 sensitivity = calculate_sensitivity(params)
 
 print("\n--- Sensitivity Analysis ---")

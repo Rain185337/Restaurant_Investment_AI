@@ -1,0 +1,497 @@
+# 模型与参数口径说明（MODEL）
+
+> 适用范围：本文件汇总 **T1 计算引擎、T3 位置→经营模型与场景模板、T6 画像规则/风险/报告** 的最终口径，
+> 与代码逐项对应（每条公式/数字后的括号给出 `文件::函数` 或配置键作为出处）。
+> 配套文档：`docs/ARCHITECTURE.md`（模块与数据流）、`docs/DEMO.md`（演示脚本）、`docs/FIXTURES.md`（数据来源）、
+> 交接记录 `docs/notes/T1.md`、`T3.md`、`T6.md`。
+>
+> ⚠️ 全局免责：本模型用于「把假设算清楚、把不确定性摆出来」，**不保证收益、不预测真实经营结果、不构成投资建议**。
+> 所有金额单位为人民币元；比率为 0~1 的小数（展示时转百分比）；时间单位为月（标明"人/日""天/月"者除外）。
+> 位置数据中的「指数」一律是**相对指数**，**不是人数**；月级/月均数据**不是实时数据**。
+
+---
+
+## 1. 常量、文件与符号索引
+
+| 内容 | 出处（文件::函数/常量） |
+|---|---|
+| 成本参数容器 `CostParams`（41+ 字段、默认值、`to_dict/from_dict`） | `ria/contracts.py::CostParams`、`COST_PARAM_GROUPS`、`COST_PARAM_LABELS` |
+| 旧 API 基线参数 | `ria/calc/defaults.py::make_legacy_params` |
+| 成本项参考区间/来源/默认值 | `config/cost_defaults.yaml` → `ria/calc/defaults.py::param_defaults / cost_item_spec / cost_item_source` |
+| 初始投入明细 | `ria/calc/engine.py::_initial_amounts`、`_build_initial_items` |
+| 月度固定/比例成本 | `ria/calc/engine.py::_fixed_costs`、`_build_monthly_items` |
+| 折旧摊销 | `ria/calc/engine.py::_resolve_asset_keys`、`compute`（`asset_base / depreciation_months`） |
+| 爬坡期 | `ria/calc/engine.py::_resolve_ramp` |
+| 静态/累计回本 | `ria/calc/engine.py::_static_payback`、`_cumulative_payback`、`_payback_note` |
+| 完整口径保本 | `ria/calc/engine.py::_break_even` |
+| 三情景 | `ria/calc/engine.py::_scenarios`、`SCENARIO_LABELS` |
+| 多因素敏感性/龙卷风 | `ria/calc/engine.py::_FACTOR_SPECS`、`_sensitivity_and_tornado` |
+| 校验与业务提示 | `ria/calc/validation.py::validate_params`、`validate_revenue_inputs`、`param_warnings` |
+| 服务入口 `compute()` | `ria/calc/engine.py::compute` |
+| 位置→营收模型 `estimate()` | `ria/revenue/model.py::estimate` 及 `_compute_*` 内部函数 |
+| 品类基准与模型默认系数 | `ria/revenue/benchmarks.py::CATEGORY_BENCHMARKS`、`DEFAULT_MODEL_CONFIG` |
+| 场景模板（商场店/社区店） | `config/scenarios.yaml` → `ria/scenarios/templates.py::list_templates / get_template / build_plan_draft` |
+| 画像规则 | `config/profile_rules.yaml` → `ria/report/rules.py::apply_profile_rules` |
+| 风险规则 | `config/profile_rules.yaml` → `ria/report/risks.py::evaluate_risks` |
+| 建议/免责/措辞软化 | `ria/report/advice.py::DISCLAIMER`、`worst_case_cash_need`、`conditional_statements`、`soften_absolute_wording` |
+| 报告构建 | `ria/report/builder.py::build_report / to_markdown / render_markdown` |
+| 方案库/对比 | `ria/plans/service.py::PlanService`、`ria/plans/compare.py::build_comparison` |
+
+**主要入口（冻结签名）**
+
+```python
+from ria.calc import compute            # compute(params, profile=None, *, revenue_inputs=None, level="base") -> CalcResult
+from ria.revenue import estimate        # estimate(snapshot, profile, params=None, reference_store=None) -> RevenueEstimate
+from ria.scenarios import build_plan_draft
+from ria.report import apply_profile_rules, evaluate_risks, build_report
+```
+
+---
+
+## 2. 财务公式与口径（T1：`ria/calc/engine.py::compute`）
+
+### 2.1 初始投入（一次性投入）
+
+```
+租金押金     rent_deposit    = monthly_rent × deposit_months
+装修工程     decoration_cost = store_area × decoration_cost_per_sqm
+初始投入合计 total_initial_investment
+  = franchise_fee + rent_deposit + decoration_cost + equipment_cost
+  + initial_material_cost + other_initial_cost            # 旧 API 6 项（始终输出明细）
+  + transfer_fee + franchise_deposit + design_fee + training_fee
+  + license_fee + opening_marketing_cost + software_system_cost + working_capital
+                                                          # 扩展 8 项（金额 ≠ 0 才输出明细）
+```
+
+- 出处：`ria/calc/engine.py::_initial_amounts`（合计）、`_build_initial_items`（明细行）。
+- 每个 `CostItem` 带中文 `label`（`COST_PARAM_LABELS`）、`category="initial"`、`group="一次性投入"`、
+  公式 `note`（如 `40㎡ × 1,500.00 元/㎡`）与 `source`（用户输入 `SourceRef.user`，派生项 `SourceRef.assumption`）。
+- 旧 API 基线：`80,000 + 30,000(押金 3×10,000) + 60,000(40㎡×1,500) + 100,000 + 15,000 + 20,000 = 305,000`
+  （`ria/calc/defaults.py::make_legacy_params`，回归见 `tests/unit/test_calc_legacy.py`）。
+- 参考区间（示例）：`config/cost_defaults.yaml::items.*.range`（如加盟费 0/50,000/200,000；装修 800/1,500/3,000 元/㎡）。
+
+### 2.2 月度 P&L（稳态月口径，不含爬坡影响）
+
+```
+月营收 monthly_revenue = daily_customers × average_order_value × operating_days_per_month
+
+固定月度成本 fixed_monthly_costs
+  = monthly_rent + employees × average_salary + monthly_utilities + monthly_other_cost
+  + monthly_marketing + monthly_maintenance + monthly_packaging + monthly_insurance
+  + monthly_manager_cost + 月折旧摊销
+
+比例型变动成本率 variable_rate
+  = material_cost_ratio + tax_rate + platform_commission_rate + franchise_royalty_rate
+
+月总成本 monthly_total_cost = fixed_monthly_costs + monthly_revenue × variable_rate
+月净利   monthly_net_profit = monthly_revenue − monthly_total_cost
+净利率   profit_margin       = monthly_net_profit ÷ monthly_revenue（营收为 0 时取 0）
+```
+
+- 出处：`ria/calc/engine.py::_fixed_costs`（固定成本项集合与折旧），`_evaluate`（P&L 汇总），`_build_monthly_items`（明细行）。
+- 成本归类：包装耗材、维修、保险、店长/托管费、营销按**固定元/月**计入；食材、税费及附加、平台佣金、品牌权益金按**占营收比例**计入变动成本。
+- 旧 API 基线：月营收 81,000；固定成本 35,500（租金 10,000 + 人工 4×5,000 + 水电 2,500 + 其他 3,000）；
+  变动成本 = 81,000 × 35% = 28,350；月总成本 63,850；月净利 17,150；净利率 21.17%。
+- 默认营业天数 `operating_days_per_month = 30`；可设 (0, 31]，< 20 天给业务提示（`validate_params` / `param_warnings`）。
+- 参数校验（`ria/calc/validation.py::_validate_cost_params`）：面积 > 0、客单价 > 0、员工数非负整数、
+  日客流 ≥ 0、食材率 ∈ (0,1]、三个比率 ∈ [0,1)、合计变动成本率 ≤ 1、金额项 ≥ 0、押金/爬坡/折旧月数非负整数、
+  营业天数 ∈ (0,31]、爬坡系数 ∈ (0,1]、情景系数 > 0、预算 ≥ 0、区间 `low ≤ base ≤ high`。
+  不合法一律抛中文 `RiaValidationError`；非阻断问题写入 `CalcResult.warnings`。
+
+### 2.3 折旧摊销
+
+```
+未开启：depreciation_months = 0（默认）→ 折旧 = 0，固定成本与旧 API 完全一致
+开启：  asset_base = Σ amounts[key]（key ∈ depreciable_asset_keys）
+        月折旧摊销 = asset_base ÷ depreciation_months    # 计入固定成本
+```
+
+- 出处：`ria/calc/engine.py::_resolve_asset_keys`、`compute`。
+- 未指定 `depreciable_asset_keys` 时取 `config/cost_defaults.yaml::default_depreciable_asset_keys`
+  = `[decoration_cost, equipment_cost, software_system_cost]`（装修工程 + 设备购置 + 软件系统）。
+- 押金、首批物料、流动资金不参与折旧；不存在的 key 忽略并写入 `warnings`；资产合计为 0 时提示按 0 计。
+- 折旧只影响月度成本/净利/保本/回本，不影响一次性投入合计；敏感性「初始投入」因子与三情景**不联动折旧**。
+
+### 2.4 爬坡期
+
+- 启用条件：`ramp_months > 0`（默认 0 = 关闭；此时即使给了 `ramp_curve` 也忽略并提示）。
+- 系数来源（`ria/calc/engine.py::_resolve_ramp`）：
+  1. `ramp_curve` 非空 → 直接作为逐月系数（长度不一致时提示并以 `ramp_curve` 为准）；
+  2. `ramp_curve` 为空 → 从 `ramp_start_ratio` 线性爬坡到 1.0：
+     `ratio_k = start + (1 − start) × (k−1)/(n−1)`（`n = 1` 时 `[start]`）。
+- 爬坡期第 k 月现金流：`monthly_revenue × ratio_k × (1 − variable_rate) − fixed_monthly_costs`
+  （固定成本照付，变动成本随营收同比例变化），爬坡期结束后系数 = 1.0。
+- 生效序列保存在 `CalcResult.ramp`。
+
+### 2.5 盈亏平衡（完整口径）
+
+```
+单位贡献率 = 1 − variable_rate
+保本日客流 break_even_daily_customers
+  = fixed_monthly_costs ÷ [operating_days_per_month × average_order_value × (1 − variable_rate)]
+保本日客流取整 break_even_daily_customers_rounded = ceil(保本日客流)
+月保本营收 break_even_monthly_revenue = fixed_monthly_costs ÷ (1 − variable_rate)
+```
+
+- 出处：`ria/calc/engine.py::_break_even`。
+- 固定成本含折旧摊销、人工、租金、水电、其他月度、营销、维修、包装、保险、店长/托管费；
+  变动成本率为食材 + 税费及附加 + 平台佣金 + 品牌权益金。
+- `1 − variable_rate ≤ 0` → 三个保本字段均为 `None` + 中文 `warnings`（旧 API 额外返回 `message`）。
+- 旧 API 基线：固定成本 35,500、变动成本率 0.35 → 保本日客流 101.1396 → 取整 102；月保本营收 54,615.38。
+
+### 2.6 静态回本 vs 累计现金流回本 vs ROI
+
+| 指标 | 字段 | 公式 | 口径 |
+|---|---|---|---|
+| 静态回本 | `payback_months` | `total_initial_investment ÷ monthly_net_profit`（稳态月净利） | **旧 API 口径**；不看爬坡期、不计时间价值；月净利 ≤ 0 → `None` |
+| 累计回本 | `cumulative_payback_month` | 逐月累计净现金流（起始 = −初始投入）首次 ≥ 0 的月份；当月内按 `(m−1) + (−上月累计) ÷ 当月现金流` 线性插值 | 计入爬坡期；**未启用爬坡时恒等于静态回本** |
+| 月 ROI | `monthly_roi` | `monthly_net_profit ÷ total_initial_investment` | 初始投入为 0 → `None` |
+| 年化 ROI | `annual_roi` | `monthly_roi × 12` | 未扣时间价值；年化≠承诺年收益 |
+
+- 出处：`ria/calc/engine.py::_static_payback`、`_cumulative_payback`、`_payback_note`、`compute`。
+- 累计回本模拟上限 `PAYBACK_HORIZON_MONTHS = 600` 个月；超出仍未转正 → `None`，`payback_note` 说明原因。
+- 稳态月净利 ≤ 0 / 0 客流 → 两个回本字段均为 `None`，`payback_note` 与 `warnings` 给出中文原因（不使用误导性 "N/A"）。
+- 旧 API 基线：静态回本 17.7843 个月；月 ROI 5.62%、年化 67.48%。
+
+### 2.7 三情景（乐观 / 中性 / 悲观）
+
+| 键 | 中文标签 | 日客流系数（默认） | 食材率变动（默认） |
+|---|---|---|---|
+| `optimistic` | 乐观 | `optimistic_traffic_multiplier = 1.2` | `optimistic_material_delta = −0.02` |
+| `neutral` | 中性 | 1.0 | 0 |
+| `pessimistic` | 悲观 | `pessimistic_traffic_multiplier = 0.8` | `pessimistic_material_delta = +0.02` |
+
+- 出处：`ria/calc/engine.py::_scenarios`、`SCENARIO_LABELS`；系数来自 `CostParams` 字段（默认即旧 API 基线）。
+- 情景只改「客流系数」与「食材率」（截断到 [0,1]），其余成本、折旧、爬坡与基准一致；
+  `ScenarioResult.assumptions = {"traffic_multiplier": .., "material_delta": ..}`；
+  每个情景独立计算月净利 / 静态回本 / 累计回本 / 保本日客流（用该情景的食材率）。
+- 画像规则（T6）可调整悲观系数：保守 → 客流 ×0.75、食材率 +0.03（见第 5 节）。
+- 旧 API 基线：乐观 29,624 / 10.2957 月；中性 17,150 / 17.7843 月；悲观 5,324 / 57.2878 月。
+
+### 2.8 多因素敏感性与龙卷风（清单 7）
+
+档位**围绕基准自适应**（不写死客流档位）；`value` 为该档位的**绝对参数值**；基准档 `is_base=True`。
+
+| 因子 `factor` | 中文 | 敏感性档位（5 档） | 龙卷风低/高档 | 龙卷风目标指标 |
+|---|---|---|---|---|
+| `daily_customers` | 日客流 | 基准 ×0.6 / 0.8 / 1.0 / 1.2 / 1.4 | ×0.8 / ×1.2 | `monthly_net_profit` |
+| `average_order_value` | 客单价 | 基准 ×0.8 / 0.9 / 1.0 / 1.1 / 1.2 | ×0.9 / ×1.1 | `monthly_net_profit` |
+| `monthly_rent` | 月租金 | 基准 ×0.6 / 0.8 / 1.0 / 1.2 / 1.4 | ×0.8 / ×1.2 | `monthly_net_profit` |
+| `material_cost_ratio` | 食材成本率 | 基准 −6 / −3 / 0 / +3 / +6 个百分点（截断到 [0,1]） | ±3 个百分点 | `monthly_net_profit` |
+| `initial_investment` | 初始投入 | 基准 ×0.6 / 0.8 / 1.0 / 1.2 / 1.4 | ×0.8 / ×1.2 | `payback_months` |
+
+- 出处：`ria/calc/engine.py::_FACTOR_SPECS`、`_sensitivity_and_tornado`。
+- 基准 150 人/日 → 90 / 120 / 150 / 180 / 210；基准 500 人/日 → 300 / 400 / 500 / 600 / 700。
+- `initial_investment` 因子只缩放一次性投入合计（稳态净利不变、只影响回本与 ROI）。
+- 客流 / 客单价因子按倍率联动月营收；租金、食材率、初始投入只改对应成本项。
+- `sensitivity`：5 因子 × 5 档 = 25 个 `SensitivityPoint`（含 `factor / factor_label / value / monthly_revenue /
+  monthly_net_profit / payback_months / break_even_daily_customers / is_base / note`）。
+- `tornado`：5 个 `TornadoItem`，**按 `swing = |high_target − low_target|` 降序**（稳定排序）；
+  目标指标为 `None`（净利为负导致不可回本）时 `swing = 0.0` 排末尾，并在 `note` 说明；
+  每项同时给出 `low_profit / high_profit` 与 `low/high_break_even_daily_customers`。
+- 基线参数下龙卷风 swing：日客流 21,060 → 客单价 10,530 → 食材率 4,860 → 月租金 4,000 → 初始投入约 7.11 个月。
+
+### 2.9 预算评估
+
+- 预算取 `params.budget`；为空时回落 `profile.budget`（`ria/calc/engine.py::compute`）。
+- `difference = budget − total_initial_investment`：`≥ 0` → `budget_status="within"`、`budget_remaining=difference`、`budget_exceeded=0`；
+  `< 0` → `status="over"`、`remaining=0`、`exceeded=|difference|`；`budget=None` 时三者均为 `None`。
+- 旧 API 基线：预算 300,000 → `over`，超支 5,000。
+
+---
+
+## 3. 区间口径（`revenue_inputs` 低/中/高三档）
+
+- `RevenueEstimate.to_financial_inputs()` 返回 `{"daily_customers": {low,base,high}, "average_order_value": {...}, "monthly_revenue": {...}}`
+  （`ria/contracts.py::RevenueEstimate.to_financial_inputs`）。
+- `compute(params, profile, revenue_inputs=..., level="base")`（`ria/calc/engine.py::compute`）：
+  1. 用 `level ∈ {low, base, high}` 决定标量基准（`daily_customers` / `average_order_value` / `monthly_revenue`）并覆盖 params 中的同名值；
+  2. 三档分别计算月营收、月净利、静态回本，填充 `monthly_revenue_range`、`monthly_net_profit_range`、`payback_months_range`。
+- `payback_months_range` 方向：**low = 高营收档回本（最快）、base = 中档、high = 低营收档回本（最慢）**，
+  以保证 `low ≤ base ≤ high`；任一档不可回本 → `payback_months_range = None` + 中文 `warnings`（不产生非法区间）。
+- `monthly_revenue_range` 优先取 `monthly_revenue` 档，缺失时用 `daily_customers × average_order_value × 营业天数`；
+  若出现非单调（如变动成本率过高）则跳过该区间并提示。
+- `params_snapshot` 记录实际生效的客流与客单价（便于复算）。
+- ⚠️ 注意：`validate_params` 在应用 `revenue_inputs` **之前**执行，因此 `params.average_order_value` 必须 > 0
+  （T3 模板 `build_plan_draft().params` 的日客流/客单价为 0，需先用营收中值预填；已在 `docs/notes/T8.md` 登记缺陷 D3）。
+
+---
+
+## 4. 位置指数 → 经营假设（T3：`ria/revenue/model.py::estimate`）
+
+### 4.1 输入与「指数不是人数」
+
+- 输入：`SiteSnapshot`（T2 生产）、`UserProfile`（T4 生产）、可选 `CostParams`（营业天数/客单价锚点/覆盖配置）、
+  可选 `ReferenceStore`（参考店）。只通过 `ria/contracts.py` 的容错访问器读取快照，不猜结构。
+- **口径底线**：
+  - `daily_traffic`（工作日/周末/节假日）与 `hourly_traffic`（小时）均为**相对指数**，**不是人数**；
+    真实 MCP 量级约 10^4~10^6（随统计范围/半径/城市/月份变化）；
+  - 月均 / 月级数据**不是实时数据**；所有输出均为低/中/高**区间**，不是单点保证值；
+  - 未校准（默认）时相对热度因子 = 1.0 并给出中文警告；任何「指数→人数」的换算必须通过同口径参考店或显式锚点；
+  - mock 数据（`snapshot.is_mock=True`）在 `warnings`、`sources`、报告与 UI 里都标注「示例数据（mock）」。
+
+### 4.2 综合日指数与高峰期
+
+```
+综合日指数 site_index = Σ_d w_d × 日型指数_d          # d ∈ daily_traffic 实际提供的日型，w 归一化
+默认权重：workday 0.70 / weekend 0.25 / holiday 0.05   # DEFAULT_MODEL_CONFIG["day_type_weights"]
+日均指数 simple_index = 日均值（各日型均值或 uv_index） # snapshot_traffic_index 口径 = 参考店校准用
+```
+
+- 出处：`ria/revenue/model.py::_compute_site_index`、`ria/revenue/benchmarks.py::DEFAULT_MODEL_CONFIG`。
+- 无 `daily_traffic` 时回落到 `snapshot_traffic_index`（`uv_index`）并给 warning「口径可能不同」。
+- 高峰时段：`hourly_traffic` 中小时指数 ≥ 峰值 × 80% 的小时（`_compute_peak_hours`，阈值可覆盖）；
+  结果写入 `extra["hourly_peak_hours"] / extra["peak_hour_share"]` 与假设文字，**不直接换算人数**。
+
+### 4.3 校准优先级与公式（日客流）
+
+| 优先级 | `calibration` | 条件 | 日客流公式 |
+|---|---|---|---|
+| 1 | `reference_store` | 参考店 `daily_customers > 0` 且 `traffic_index > 0`，候选点日均指数 > 0 | 未修正日客流 = 参考店日客流 × (候选点日均指数 ÷ 参考店指数)；再乘竞争修正、可达修正；区间含参考店 ±15% |
+| 2 | `category_benchmark` | 存在**显式锚点**且综合日指数 > 0（或显式 opt-in 品类配置锚点） | 品类基准日客流区间 × 相对热度 × 竞争修正 × 可达修正 |
+| 3 | `uncalibrated`（**默认**） | 无参考店、无显式锚点（或显式锚点无效） | 品类基准日客流区间 × **1.0** × 竞争修正 × 可达修正；`capture_rate=None`；必须给未校准 warning |
+
+- 出处：`ria/revenue/model.py::_compute_daily_customers`、`_resolve_anchor`。
+- **参考店校准**（`calibration="reference_store"`）：
+  - 参考店指数视为「日均指数」（与 `snapshot_traffic_index` 同口径：`daily_traffic` 各日型均值 / `uv_index`），不做营业日历加权；
+  - `low = 未修正 × (1−15%) × comp.low × reach.low`，`base = 未修正 × comp.base × reach.base`，`high = 未修正 × (1+15%) × comp.high × reach.high`；
+  - `relative_heat` = 候选点日均指数 ÷ 参考店指数（±15%）；`capture_rate` = 隐含每单位指数进店客流（人/指数单位）；
+  - 参考店数据不完整 → warning「参考店校准失败…」并按下一优先级回退。
+  - 示例（与 mock 夹具同尺度）：参考店日客流 150 人、参考店指数 = 站点日均指数（1.0 倍）→ 未修正日客流 150，
+    社区示例点乘竞争 0.809 × 可达 0.850 → 中值约 103 人/日（见 `docs/DEMO.md`）。
+- **相对热度 / 显式锚点**（`calibration="category_benchmark"`）：
+  - `raw_ratio = 综合日指数 ÷ 锚点`，`ratio = clamp(raw_ratio, 0.2, 5.0)`，`相对热度 = ratio^0.80`，区间 ±15%；
+  - 锚点来源与优先级：`params.extras["revenue_model"]`（或 `params.extras` 顶层）> `profile.extra` > `snapshot.extra`，
+    键名 `anchor_traffic_index / anchor_index / benchmark_traffic_index / city_average_traffic_index`（`anchor_origin="override"`）；
+    自定义 `category_benchmark` 自带锚点同样视为显式锚点；
+  - **品类内置配置锚点默认不生效**（`use_category_anchor=True` 才 opt-in，`anchor_origin="config_opt_in"`，并附警告）——
+    因为内置锚点（500~800）来自小尺度样例，而真实 MCP 指数为 10^4~10^6，隐式套用会使相对热度被 clamp 到 5.0、营收虚高数倍（G1 D1 修复，`tests/unit/test_revenue_t2_fixtures.py`）。
+  - **尺度要求**：显式锚点必须与候选点综合指数同口径、同统计范围、同尺度；跨范围/跨月份的指数不可直接比较。
+- **未校准**（默认路径）：`relative_heat = 1.0`（低/中/高均 1.0），`calibration_note` 写明原因与公式，
+  `warnings` 含「未校准：缺少同口径基准（参考店 / 同城均值 / 显式锚点）；相对热度按 1.0 处理…」。
+
+### 4.4 竞争修正（竞争增强不抬高营收）
+
+```
+load  = 实际密度 ÷ 参考密度(6.0 个/km²)        # 缺失密度时用 数量 ÷ 参考数量(20 个)
+excess = max(0, load − 1)
+base  = clamp(1 / (1 + 0.12 × excess), 0.70, 1.0)
+low   = max(0.70, base × 0.92) ；high = min(1.0, base × 1.08)
+```
+
+- 出处：`ria/revenue/model.py::_compute_competition`；默认系数在 `DEFAULT_MODEL_CONFIG`
+  （`competition_reference_density_per_km2=6.0`、`competition_reference_count=20.0`、`competition_elasticity=0.12`、
+  `competition_floor=0.70`、`competition_band=0.08`）。
+- 低于参考密度**不给奖励**（=1.0），高于参考密度才温和下调；任意档位随竞争增强单调不增；下限 0.70。
+- 缺失竞争数据 → 修正 = 1.0 + warning；说明文字固定注明「点位数量可能包含同一商场分区，不代表独立门店数」。
+
+### 4.5 可达修正（步行覆盖）
+
+```
+raw  = clamp((步行 15 分钟可达面积 ÷ 1.5) ** 0.20, 0.85, 1.10)
+base = 1 + w_store × (raw − 1)        # w_store: mall 0.5 / community 1.0 / street 0.8
+low/high = base × (1 ∓ 5%)
+```
+
+- 出处：`ria/revenue/model.py::_compute_reach`；面积取 `snapshot_walk_area_km2(snapshot, 15)`（缺失时按可用档位）。
+- 缺失/非正面积 → 修正 = 1.0 + warning；面积越大修正越高；社区店权重更高、商场店较低。
+
+### 4.6 客单价（锚点 + 消费画像有限调整）
+
+```
+锚点优先级：参考店 average_order_value（±10%）> 用户输入 params.average_order_value（±10%）> 品类基准区间
+消费画像倾斜度 tilt = (p_high − p_low) ÷ Σp        # 优先 dining_consumption_level，其次 consumption_level
+factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
+客单价区间 = 锚点区间 × factor
+```
+
+- 出处：`ria/revenue/model.py::_compute_aov`、`_consumption_tilt`；系数在 `DEFAULT_MODEL_CONFIG`
+  （`aov_consumption_strength=0.30`、`aov_max_adjustment=0.18`、`aov_user_band=0.10`、`aov_reference_band=0.10`）。
+- 无消费画像 → `factor = 1` + warning；`dining_consumption_level` 若为价格段桶键（如 `0-49/50-99`）且无 high/low 标签时，
+  回落到 `consumption_level`（T2 夹具实测走该回落，已在 `docs/notes/T3.md` 注明）。
+- 定位：客单价只做**有限**倾斜（上限 ±18%），不是精确预测。
+
+### 4.7 月营收与营业天数
+
+```
+月营收 = 日客流 × 客单价 × operating_days_per_month
+营业天数：取 params.operating_days_per_month（> 0），否则默认 30（非正值给 warning）
+低/中/高：分别按日客流、客单价的 low/base/high 相乘；四舍五入到 2 位小数（系数 4 位）
+```
+
+- 出处：`ria/revenue/model.py::estimate`、`_make_range`（强制 `low ≤ base ≤ high`）。
+- 输出字段：`daily_customers / average_order_value / monthly_revenue`（均 `RangeValue` 带 `unit` 与 `source`）、
+  `capture_rate / competition_adjustment / reach_adjustment / relative_heat`、`calibration / calibration_note`、
+  `assumptions`（每条带 `SourceRef`）、`sources`、`warnings`、`site_id / site_name / month / is_mock`、`extra`。
+
+### 4.8 品类基准（示例配置，非官方统计）
+
+出处：`ria/revenue/benchmarks.py::CATEGORY_BENCHMARKS`（`kind=benchmark`，带说明；可按品牌/城市/参考店覆盖）。
+
+| 品类（别名） | 日客流 low/base/high（人/日） | 客单价 low/base/high（元/人） | 示例配置锚点（默认不生效，仅 opt-in） |
+|---|---|---|---|
+| 奶茶/茶饮（奶茶、茶饮、饮品、新茶饮） | 100 / 145 / 200 | 12 / 16 / 22 | 800 |
+| 咖啡 | 60 / 105 / 165 | 18 / 26 / 36 | 700 |
+| 快餐/简餐 | 110 / 170 / 250 | 16 / 23 / 32 | 800 |
+| 火锅 | 30 / 55 / 90 | 55 / 80 / 115 | 600 |
+| 早餐 | 80 / 140 / 210 | 7 / 11 / 16 | 500 |
+| 烘焙/面包 | 50 / 95 / 150 | 16 / 25 / 38 | 650 |
+| 通用（未识别/未提供品类） | 70 / 120 / 190 | 15 / 22 / 32 | 无 |
+
+### 4.9 模型配置覆盖入口
+
+- 覆盖位置优先级：`params.extras["revenue_model"]`（或 `params.extras` 顶层）> `profile.extra` > `snapshot.extra`（`ria/revenue/model.py::_extract_overrides`）。
+- 可覆盖键（`OVERRIDABLE_CONFIG_KEYS`）：`day_type_weights`、`heat_elasticity`、`heat_uncertainty`、`heat_ratio_min/max`、
+  `competition_reference_density_per_km2`、`competition_reference_count`、`competition_elasticity`、`competition_floor`、
+  `competition_band`、`walk_area_reference_km2`、`reach_elasticity`、`reach_min/max`、`reach_band`、`reach_store_type_weights`、
+  `aov_consumption_strength`、`aov_max_adjustment`、`aov_user_band`、`aov_reference_band`、`reference_uncertainty_band`、
+  `peak_hour_threshold_ratio`、`operating_days_default`。
+- 显式锚点别名：`anchor_traffic_index / anchor_index / benchmark_traffic_index / city_average_traffic_index`；
+  opt-in：`use_category_anchor=True`；自定义品类基准：`category_benchmark={label, daily_customers:{low,base,high}, average_order_value:{...}, anchor_traffic_index?}`。
+
+---
+
+## 5. 场景模板（T3：`config/scenarios.yaml` → `ria/scenarios/templates.py`）
+
+`build_plan_draft(store_type, profile)` 用模板默认值补齐 `PlanDraft`（不落库、不调用位置/计算）：
+用户已有值优先；缺失时用模板 base 填充 `store_type/area_sqm/monthly_rent/average_salary/franchise_fee`；
+`slots` 中用户值 `user_provided`，模板默认 `ai_inferred_unconfirmed`（必须经用户确认才进 `confirmed_payload`）。
+模板占位点位 `SiteSpec(id="template-<type>-site", extra={"placeholder": True})` 仅表示店型/围栏建议，需由位置层解析真实候选点替换。
+
+| 维度 | 商场店（mall） | 社区店（community） |
+|---|---|---|
+| 位置范围 | 商圈 AOI（aoiId）；无 AOI 可用中心点 + 1km | 500m–1km 圆形围栏（默认 800m） |
+| 面积 | 40–80㎡（默认 60） | 30–60㎡（默认 45） |
+| 月租金 | 8,000–20,000（默认 12,000） | 3,000–9,000（默认 5,500） |
+| 人均月薪 | 4,500–7,000（默认 5,500） | 3,800–5,500（默认 4,500） |
+| 员工数 | 4–6（默认 5） | 2–4（默认 3） |
+| 押金月数 | 2–4（默认 3） | 2–4（默认 3） |
+| 装修单价 | 1,200–2,200（默认 1,600 元/㎡） | 800–1,700（默认 1,200 元/㎡） |
+| 加盟费 | 5–12 万（默认 8 万） | 4–10 万（默认 7 万） |
+| 设备采购 | 6–14 万（默认 10 万） | 4–9 万（默认 6 万） |
+| 首批物料 / 其他一次性 | 1–2.5 万（默认 1.5 万）/ 1.5–3 万（默认 2 万） | 0.5–1.5 万（默认 0.8 万）/ 0.8–1.8 万（默认 1.2 万） |
+| 水电 / 其他月度 | 1,800–4,000（默认 2,600）/ 2,000–5,000（默认 3,000） | 1,000–2,800（默认 1,800）/ 1,200–3,500（默认 2,200） |
+| 食材成本率 | 0.33–0.38（默认 0.35） | 0.31–0.36（默认 0.33） |
+| 营业天数 | 28–31（默认 30） | 28–31（默认 30） |
+| 竞争参考 | 密度 10–20、数量 30–60/1km | 密度 2.5–7、数量 5–15/800m |
+| 营业时段 / 高峰 | 10:00–22:00；11–13、17–20 | 07:00–22:00；07–09、11–13、17–20 |
+| 外卖占比假设 | 0.15–0.35（默认 0.25） | 0.30–0.50（默认 0.40） |
+
+> 全部金额/区间均为**可编辑的模型假设（示例参考值）**，逐项带 `source` 与 `note`；不是官方统计或真实报价，
+> 使用前须向商场招商、房东、品牌方与当地招聘渠道核实。`street`（街边店）无模板，`get_template("street")` 抛中文 `RiaValidationError`。
+> 模板的 `build_plan_draft().params` 中 `daily_customers = average_order_value = 0`，由位置模型/用户填写。
+
+---
+
+## 6. 画像规则表（T6：`config/profile_rules.yaml::rules` → `ria/report/rules.py::apply_profile_rules`）
+
+规则是确定性的（同输入 → 同输出），只调整「建议参数」供 T1 重算，**不重新计算任何财务数字**；
+每条输出 `AppliedRule(rule, label, field, before, after, reason, severity, source)`，
+`source` 指向「画像规则配置 `config/profile_rules.yaml`」+ 配置项路径。执行顺序：预算 → 经验 → 在店程度 → 风险偏好。
+
+| rule | 触发画像 | 影响字段 | 调整前 → 调整后 | 严重级 | 配置项 |
+|---|---|---|---|---|---|
+| `budget_sync` | `profile.budget` 有值且 ≠ `params.budget` | `budget` | 原值 → 画像预算 | info | `rules.budget` |
+| `budget_over` | 传入 `calc` 且 初始投入 > 预算 | `total_initial_investment`（记录对比） | 初始投入 → 预算 | 超支 ≥20% → high，否则 medium | `rules.budget.over_budget_directions`、`risks.budget_over_high_ratio` |
+| `cash_reserve_reminder` | `working_capital` < 预算 × 15% | `working_capital`（只提醒，不改值） | 原值 → 原值 | medium | `rules.budget.cash_reserve_ratio` |
+| `first_time_ramp_months` | `experience=first_time` | `ramp_months` | max(现值, 0) → 3 | info | `rules.experience.first_time.ramp_months` |
+| `first_time_ramp_start_ratio` | `experience=first_time` | `ramp_start_ratio` | min(现值, 0.5) → 0.5 | info | `...ramp_start_ratio` |
+| `first_time_capture_advisory` | `experience=first_time` | `capture_rate`（提示参数） | — → 0.9 | info | `...capture_rate_advisory_ratio` |
+| `experienced_streamlined` | `experience=experienced` | —（沿用参数） | — → — | info | `rules.experience.experienced` |
+| `full_time_no_manager_cost` | `involvement=full_time` | `monthly_manager_cost` | 现值 → 0 | info | `rules.involvement.full_time.monthly_manager_cost_target` |
+| `part_time_manager_cost` | `involvement=part_time` | `monthly_manager_cost` | max(现值, 3,600) | medium | `rules.involvement.part_time`（6,000 × 0.6） |
+| `managed_manager_cost` | `involvement=managed` | `monthly_manager_cost` | max(现值, 6,000) | medium | `rules.involvement.managed`（6,000 × 1.0） |
+| `conservative_pessimistic_traffic` | `risk_preference=conservative` | `pessimistic_traffic_multiplier` | 0.8 → 0.75 | medium | `rules.risk_preference.conservative` |
+| `conservative_pessimistic_material` | `risk_preference=conservative` | `pessimistic_material_delta` | 0.02 → 0.03 | medium | 同上 |
+| `conservative_payback_threshold` | `risk_preference=conservative` | `payback_threshold_months`（记录阈值） | 36 → 24 | medium | `risks.payback_threshold_months.conservative` |
+| `balanced_pessimistic_display` | `risk_preference=balanced` | `pessimistic_scenario_display` | — → True | info | `rules.risk_preference.balanced` |
+| `aggressive_pessimistic_display` | `risk_preference=aggressive` | `pessimistic_scenario_display` | — → True | info | `rules.risk_preference.aggressive` |
+
+- 未知枚举值跳过该组规则并写入 `ProfileRuleOutcome.warnings`；不修改入参（返回新的 `CostParams` 副本）。
+- 推荐顺序（T6 提示）：`apply_profile_rules(profile, params)` → 用 `outcome.params` 重算 `estimate` / `compute` → `build_report`。
+  报告不会用规则调整后的参数覆盖已保存 `calc` 的数字。
+- 预算超支的 `budget_over` 规则需要传入 `calc`（可选关键字参数）；不传时由 `evaluate_risks`（`BUDGET_OVER`）覆盖。
+
+---
+
+## 7. 风险规则表（T6：`config/profile_rules.yaml::risks` → `ria/report/risks.py::evaluate_risks`）
+
+阈值全部在 `config/profile_rules.yaml::risks`（改 YAML 即改行为，代码不硬编码阈值）；输出按严重级 `high → medium → low` 排序（同级保持规则顺序）。
+
+| code | 严重级 | 触发条件 | 核实建议（suggestion 要点） |
+|---|---|---|---|
+| `PESSIMISTIC_NEGATIVE_PROFIT` | high | 悲观情景 `monthly_net_profit < 0` | 用工作日/周末实测客流验证悲观客流；确认租金/人工可下调空间 |
+| `BUDGET_OVER` | medium（超支 ≥20% → high） | `calc.budget_status=="over"` 或 初始投入 > 预算（预算取 `calc.budget` → `profile.budget` → `params.budget`） | 缩面积 / 换店型 / 压装修 / 谈租金押金；确认是否预留流动资金 |
+| `PAYBACK_EXCEEDS_THRESHOLD` | 保守 high；均衡/进取 medium | max(静态回本, 累计回本月) > 阈值（保守 24 / 均衡 36 / 进取 48，默认 36） | 实测客流复核收入；谈降租金/装修或缩面积 |
+| `PAYBACK_UNRECOVERABLE` | high | `payback_months`（或累计回本月）为 `None` | 优先核实收入端与固定成本，或降低投入规模 |
+| `BREAK_EVEN_ABOVE_MEDIAN` | high | 保本日客流 > 预估中位日客流（`revenue.daily_customers.base`，否则中性情景） | 核实日客流校准依据；确认租金/人工能否压缩 |
+| `BREAK_EVEN_ABOVE_PESSIMISTIC` | medium | 中位 ≥ 保本 > 预估悲观日客流（`revenue.daily_customers.low`，否则悲观情景） | 分时段实测验证悲观客流；准备淡季成本压缩方案 |
+| `NEGATIVE_MONTHLY_CASHFLOW` | high | 稳态 `monthly_net_profit < 0` | 压降固定成本（租金/人工/店长费）或提高客单价 |
+| `WORKING_CAPITAL_LOW` | medium | `working_capital` < `fixed_monthly_costs` × 3 个月 | 预留不少于 3 个月固定成本的流动资金；确认押金/转让费节奏 |
+| `RENT_RATIO_HIGH` | medium（≥20% → high） | 月租金 ÷ 月营收 ≥ 15% | 谈租金/免租期/递增条款，或改租更低点位；用租售比复核 |
+| `COST_ITEM_MISSING` | medium | `monthly_rent` ≤ 0（value=`monthly_rent`）；`employees` ≤ 0 或 `average_salary` ≤ 0（value=`labor`） | 补当地实际租金/人工（含社保）后重算 |
+| `COMPETITION_HIGH` | medium（密度 ≥12 家/km² 或数量 ≥40 → high） | 密度 ≥ 6 家/km² 或 同类点位数量 ≥ 20 家（快照缺失则跳过） | 同时段实地数同类门店、排队与出杯/翻台速度 |
+| `SNAPSHOT_MISSING` | medium | `snapshot is None`，或快照既无 `daily_traffic` 又无 `uv_index` | 重新获取点位快照（确认统计月份与围栏/AOI 参数） |
+| `LOCATION_UNCALIBRATED` | medium | `revenue.calibration == "uncalibrated"` | 补参考店（日客流/指数/客单价）或用品类基准重新校准 |
+| `MOCK_DATA` | medium | snapshot / revenue / calc 任一来源 `is_mock=True`（含 `snapshot.site.is_mock`） | 配置云睿 MCP 并切换 `LOCATION_PROVIDER=mcp` 重新取数，或实地计数 |
+| `UNCONFIRMED_FIELDS` | medium | `unconfirmed_fields` 非空 | 逐项确认或修改 AI 推断字段后再生成最终版本 |
+
+- 每条 `RiskItem` 含 `code / title / severity / evidence / message / suggestion / value / source`；
+  不修改入参，兼容契约对象与字典；`params=None` 时回落 `calc.params_snapshot`。
+- 回本阈值：保守 24 / 均衡 36 / 进取 48 个月（`risks.payback_threshold_months`）；画像为空用 `default`（36）。
+- **最坏现金需求**（`ria/report/advice.py::worst_case_cash_need`）= 初始投入 + `max(0, −悲观月净利) × 6` 个月
+  （`advice.pessimistic_cash_gap_months`）；**最值得先核实的三件事**由风险驱动、不足 3 条用 `advice.default_verifications` 补齐。
+- 措辞：禁止绝对化（`FORBIDDEN_ABSOLUTE_WORDS = 保证/稳赚/一定赚钱/肯定赚/包赚/必然/绝对`），外部文本统一经
+  `soften_absolute_wording` 软化；结论为条件式表述（「在当前假设下…」「若月租金能谈到…」），不替用户拍板。
+- 免责声明固定（`ria/report/advice.py::DISCLAIMER`）：含「不构成投资建议」与模型局限说明。
+
+---
+
+## 8. 默认值与配置来源（均为示例参考，需按当地实际核实）
+
+| 配置文件 | 作用 | 负责 | 说明 |
+|---|---|---|---|
+| `config/cost_defaults.yaml` | 41 个成本项默认值、行业经验参考区间（`items.*.range`）、来源说明、`default_depreciable_asset_keys` | T1 | 默认值必须与 `CostParams` 一致；参考区间为**离线整理的行业经验示例**，不是权威统计；`store_type_defaults` 为空（店型差异在 `scenarios.yaml`） |
+| `config/scenarios.yaml` | 商场店/社区店场景模板（14 个数值区间 + 6 个结构段落 + 来源） | T3 | 全部 `kind=assumption` 模型假设；可编辑；非真实报价 |
+| `config/profile_rules.yaml` | 画像规则与风险阈值、结论建议参数 | T6 | 阈值/数值全部在 YAML；`risks.severities` 给出各风险码默认严重级 |
+| `config/location_codes.yaml` | 餐饮/购物分类代码子集 + 中文别名 + 来源/验证标注 | T2 | 仅 `050300`（探测实测）与 `060101`（HTML 官方示例）标 `verified: true`；品牌代码未收录（不臆造） |
+| `ria/revenue/benchmarks.py` | 品类基准日客流/客单价区间、模型默认系数 | T3 | 代码内配置（`CATEGORY_BENCHMARKS`、`DEFAULT_MODEL_CONFIG`），可被 `extras.revenue_model` 覆盖 |
+
+**旧 API 回归基线**（`tests/unit/test_calc_legacy.py`、`python3 main.py`）：
+初始投入 305,000；月营收 81,000；月成本 63,850；月净利 17,150；静态回本 17.7843 个月；
+月 ROI 5.62% / 年化 67.48%；保本日客流 101.1396 → 102；月保本营收 54,615.38；
+预算 300,000 超支 5,000；三情景净利 29,624 / 17,150 / 5,324，回本 10.2957 / 17.7843 / 57.2878。
+
+**与旧版的有意差异**（T1 清单 7/8，详见 `docs/notes/T1.md` 第 6 节）：
+1. 参数校验更严格（面积=0、客单价=0、食材率=0、负金额、非整数员工数一律中文报错）；
+2. 敏感性档位改为围绕基准自适应（基准 150 → 90/120/150/180/210），不再写死 80–200；
+3. 保本失败分支的 `message` 由英文改中文（字段集合不变）；旧 `assess_budget` 状态文案仍为 `Within Budget` / `Over Budget`；
+4. 旧 API 数值结果在默认参数下**无变化**。
+
+---
+
+## 9. 已知局限与使用边界
+
+1. **不保证收益、不构成投资建议**：所有输出是基于输入假设的确定性推算与估算区间，不是承诺或预测；
+   报告与界面固定展示免责声明，禁用「保证/稳赚/一定赚钱」类措辞。
+2. **非实时**：位置数据是月级 / 月均天级 / 月均小时级统计，不是实时客流；统计月份由 `RIA_DATA_MONTH` 指定（默认 202609）。
+3. **指数不是人数**：`daily_traffic / hourly_traffic / uv_index` 为相对指数（真实 MCP 量级约 10^4~10^6），
+   不能跨统计范围直接比较，也不能直接当人数；只有通过同口径参考店或显式锚点才能换算成客流假设。
+4. **默认未校准**：没有参考店/同口径锚点时相对热度 = 1.0，日客流仅由品类基准（示例配置）×竞争/可达修正得到，
+   不确定性较高；报告会给出 `LOCATION_UNCALIBRATED` 风险与未校准警告。
+5. **锚点尺度问题**：品类内置配置锚点（500~800）来自小尺度样例，默认不生效（`use_category_anchor=True` 才 opt-in）；
+   显式锚点必须与候选点指数同口径同尺度（如参考店日均指数 / 同城均值），否则相对热度会被 clamp（0.2~5.0）而失真。
+6. **样本与口径限制**：品类基准、成本参考区间、场景模板、画像规则阈值均为**示例/模型假设**（离线整理），
+   不是官方统计或当地真实报价；mock 夹具由 HTML `verified-data` 与 2026-12-29 只读探测节选重建，非真实门店数据。
+7. **mock 数据声明**：`LOCATION_PROVIDER=mock`（默认）下全部位置数据 `is_mock=True`；
+   界面/报告必须显示「示例数据（mock）」徽标，不得当作真实 MCP 数据展示。
+8. **模型简化**：月营收 = 日客流 × 客单价 × 营业天数（不含季节波动、外卖/堂食拆分、逐月现金流贴现）；
+   变动成本仅按营收比例（食材/税费/佣金/权益金）；固定成本按月定额；折旧仅直线法；
+   敏感性为单因素局部扰动（非蒙特卡洛），三情景只改客流与食材率；
+   最坏现金需求按悲观月净利 × 6 个月估算，不含逐月爬坡模拟（爬坡现金流见 `cumulative_payback_month`）。
+9. **参考店口径假设**：参考店 `traffic_index` 视为「日均指数」（与 `snapshot_traffic_index` 同口径）；
+   若用户给的是工作日指数或其它口径，结果会偏差（`calibration_note` 已注明）。
+10. **`dining_consumption_level` 桶键**：T2 夹具为价格段桶键（0-49/50-99/…），当前客单价倾斜度会回落到 `consumption_level`。
+11. **规则与数字的一致性**：画像规则只产出建议参数与解释，不自动改已保存版本；需上层按
+    `apply_profile_rules` → 重算 → `build_report` 的顺序使用，报告中的规则记录与 `calc` 数字才对应同一组参数。
+12. **模板占位点位**：`build_plan_draft` 的占位点位不是真实候选点；演示/生产流程须用位置层解析真实候选点替换。

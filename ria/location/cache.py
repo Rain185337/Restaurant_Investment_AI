@@ -402,6 +402,10 @@ class CachingLocationProvider:
                 charge = getattr(self.inner, "last_charge_cnt", None)
             return result
         finally:
+            if charge is None:
+                # 失败路径 / 非 CapabilityResult 路径：取底层本次公开方法累计的 chargeCnt；
+                # 仍为 None 时由 record_call 按估算值计（不把「未返回 chargeCnt」当成 0.0）
+                charge = getattr(self.inner, "last_charge_cnt", None)
             self.store.record_call(self.name, tool, credits=charge)
             self.store.save()
 

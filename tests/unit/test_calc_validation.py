@@ -8,7 +8,7 @@ import re
 import pytest
 
 from ria.calc import compute, param_warnings, validate_params, validate_revenue_inputs
-from ria.calc.validation import coerce_params
+from ria.calc.validation import coerce_params, revenue_inputs_order_value_is_valid
 from ria.contracts import CostParams, RiaValidationError
 from tests.fixtures.samples import sample_cost_params
 
@@ -49,6 +49,47 @@ def test_zero_order_value_is_rejected():
     with pytest.raises(RiaValidationError) as exc_info:
         compute(params(average_order_value=0))
     assert_chinese_error(exc_info, "客单价必须大于 0")
+
+
+def test_zero_order_value_is_rejected_by_validate_params_by_default():
+    # 默认不放行：没有 revenue_inputs 的场景保持原校验
+    with pytest.raises(RiaValidationError) as exc_info:
+        validate_params(params(average_order_value=0))
+    assert_chinese_error(exc_info, "客单价必须大于 0")
+
+
+def test_validate_params_can_allow_zero_order_value_when_revenue_inputs_supply_it():
+    # D3：由位置营收提供客单价时，params 的标量客单价可以为 0
+    validated = validate_params(params(average_order_value=0), allow_zero_order_value=True)
+    assert validated.average_order_value == 0.0
+    # 负值在放行模式下也必须拒绝
+    with pytest.raises(RiaValidationError) as exc_info:
+        validate_params(params(average_order_value=-0.01), allow_zero_order_value=True)
+    assert_chinese_error(exc_info, "客单价必须大于 0")
+
+
+def test_revenue_inputs_order_value_probe():
+    valid = {
+        "daily_customers": {"low": 120, "base": 150, "high": 180},
+        "average_order_value": {"low": 16, "base": 18, "high": 20},
+    }
+    assert revenue_inputs_order_value_is_valid(valid) is True
+    # 缺失 / 非 Mapping / 缺档位 / 有档位 ≤ 0 / 序非法 / 非数值 → 不放行
+    assert revenue_inputs_order_value_is_valid(None) is False
+    assert revenue_inputs_order_value_is_valid([]) is False
+    assert revenue_inputs_order_value_is_valid({"daily_customers": valid["daily_customers"]}) is False
+    assert revenue_inputs_order_value_is_valid(
+        {"average_order_value": {"low": 0.0, "base": 18, "high": 20}}
+    ) is False
+    assert revenue_inputs_order_value_is_valid(
+        {"average_order_value": {"low": 16, "base": 18}}
+    ) is False
+    assert revenue_inputs_order_value_is_valid(
+        {"average_order_value": {"low": 20, "base": 18, "high": 16}}
+    ) is False
+    assert revenue_inputs_order_value_is_valid(
+        {"average_order_value": {"low": "便宜", "base": 18, "high": 20}}
+    ) is False
 
 
 def test_negative_order_value_is_rejected():

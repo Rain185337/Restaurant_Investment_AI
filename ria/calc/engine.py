@@ -42,6 +42,7 @@ from ria.calc.validation import (
     LEVELS,
     coerce_params,
     param_warnings,
+    revenue_inputs_order_value_is_valid,
     validate_params,
     validate_revenue_inputs,
 )
@@ -802,7 +803,9 @@ def compute(
     profile: 可选 ``UserProfile``；只在 ``params.budget`` 为空时用 ``profile.budget`` 兜底，
         不改变任何确定性财务口径。
     revenue_inputs: ``RevenueEstimate.to_financial_inputs()`` 形状的区间输入；提供时用
-        所选档位计算标量指标，并填充 ``CalcResult.*_range``。
+        所选档位计算标量指标，并填充 ``CalcResult.*_range``。当它提供了三档均 > 0 的
+        ``average_order_value`` 时，允许 ``params.average_order_value == 0``（客单价/客流
+        由位置营收模型给出）；``daily_customers == 0`` 一直允许。
     level: ``low`` / ``base`` / ``high``，选择 ``revenue_inputs`` 的哪一档作为标量基准。
 
     异常
@@ -813,7 +816,10 @@ def compute(
         raise RiaValidationError(f"档位不合法：{level!r}，可选 low/base/high")
 
     coerced, coercion_warnings = coerce_params(params)
-    cp = validate_params(coerced)
+    # D3：客单价/客流由位置营收 revenue_inputs 提供时，params 里的标量可以为 0（负值仍拒绝）。
+    # 这里先探针（不抛错），真正的区间校验仍在 validate_params 之后执行。
+    allow_zero_order_value = revenue_inputs_order_value_is_valid(revenue_inputs)
+    cp = validate_params(coerced, allow_zero_order_value=allow_zero_order_value)
     warnings: list[str] = list(coercion_warnings) + param_warnings(cp)
 
     ranges: Optional[dict[str, dict[str, float]]] = None

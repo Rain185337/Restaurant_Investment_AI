@@ -488,6 +488,83 @@ def test_invalid_level_is_rejected():
         compute(params(), level="middle")
 
 
+def test_zero_order_value_and_zero_customers_params_accepted_with_revenue_inputs():
+    """D3：T3 场景模板的 params 中客流/客单价为 0（由位置营收提供），不得报错。"""
+    revenue_inputs = sample_revenue_estimate().to_financial_inputs()
+    result = compute(params(daily_customers=0.0, average_order_value=0.0), revenue_inputs=revenue_inputs)
+
+    assert result.monthly_revenue == pytest.approx(81000, abs=TOL)
+    assert result.monthly_net_profit == pytest.approx(17150, abs=TOL)
+    assert result.payback_months == pytest.approx(17.7842565598, abs=TOL)
+    assert result.monthly_revenue_range.base == pytest.approx(81000, abs=TOL)
+    assert result.monthly_net_profit_range.base == pytest.approx(17150, abs=TOL)
+    # 生效值来自 revenue_inputs，params_snapshot 记的是实际用的客流/客单价
+    assert result.params_snapshot["daily_customers"] == pytest.approx(150, abs=TOL)
+    assert result.params_snapshot["average_order_value"] == pytest.approx(18, abs=TOL)
+
+
+def test_zero_order_value_params_equals_prefilled_params_for_every_level():
+    revenue_inputs = sample_revenue_estimate().to_financial_inputs()
+    blank = params(daily_customers=0.0, average_order_value=0.0)
+    prefilled = params(daily_customers=150.0, average_order_value=18.0)
+
+    for level in ("low", "base", "high"):
+        from_blank = compute(blank, revenue_inputs=revenue_inputs, level=level)
+        from_prefilled = compute(prefilled, revenue_inputs=revenue_inputs, level=level)
+        # 整体结果（含区间、情景、敏感性、龙卷风、params_snapshot）逐项一致
+        assert from_blank.to_dict() == from_prefilled.to_dict(), level
+
+
+def test_revenue_inputs_without_valid_order_value_cannot_rescue_zero_order_value_params():
+    blank = params(daily_customers=0.0, average_order_value=0.0)
+
+    # revenue_inputs 缺失 average_order_value
+    with pytest.raises(RiaValidationError, match="客单价必须大于 0"):
+        compute(
+            blank,
+            revenue_inputs={
+                "daily_customers": {"low": 120, "base": 150, "high": 180},
+                "monthly_revenue": {"low": 57600, "base": 81000, "high": 108000},
+            },
+        )
+
+    # revenue_inputs 的客单价有档位 ≤ 0
+    with pytest.raises(RiaValidationError, match="客单价必须大于 0"):
+        compute(
+            blank,
+            revenue_inputs={
+                "daily_customers": {"low": 120, "base": 150, "high": 180},
+                "average_order_value": {"low": 0.0, "base": 18, "high": 20},
+            },
+        )
+
+    # 客单价区间序非法 → 同样不放行，先报参数校验错误（保持原中文消息）
+    with pytest.raises(RiaValidationError, match="客单价必须大于 0"):
+        compute(
+            blank,
+            revenue_inputs={
+                "daily_customers": {"low": 120, "base": 150, "high": 180},
+                "average_order_value": {"low": 20, "base": 18, "high": 16},
+            },
+        )
+    # 参数自带合法客单价时，错误落在 revenue_inputs 区间上
+    with pytest.raises(RiaValidationError, match="区间非法"):
+        compute(
+            params(),
+            revenue_inputs={
+                "daily_customers": {"low": 120, "base": 150, "high": 180},
+                "average_order_value": {"low": 20, "base": 18, "high": 16},
+            },
+        )
+
+
+def test_negative_order_value_params_rejected_even_with_valid_revenue_inputs():
+    revenue_inputs = sample_revenue_estimate().to_financial_inputs()
+
+    with pytest.raises(RiaValidationError, match="客单价必须大于 0"):
+        compute(params(daily_customers=0.0, average_order_value=-1.0), revenue_inputs=revenue_inputs)
+
+
 # ---------------------------------------------------------------------------
 # 字典输入 / 预算 / profile / 序列化
 # ---------------------------------------------------------------------------
