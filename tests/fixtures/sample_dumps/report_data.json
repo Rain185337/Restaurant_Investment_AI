@@ -1,0 +1,208 @@
+{
+  "title": "示例奶茶品牌 开店投资分析报告（示例）",
+  "subtitle": "商场店 · 示例·春熙路商圈商场店 · 统计月份 202609",
+  "generated_at": "2026-09-30T10:15:00+08:00",
+  "summary": "示例摘要：初始投入 305,000 元，月净利（中性）17,150 元，静态回本约 17.8 个月。",
+  "key_metrics": [
+    {
+      "label": "初始投入",
+      "value": "305,000",
+      "unit": "元",
+      "source": "用户输入"
+    },
+    {
+      "label": "月营收（中性）",
+      "value": "81,000",
+      "unit": "元/月",
+      "source": "示例假设"
+    },
+    {
+      "label": "月净利（中性）",
+      "value": "17,150",
+      "unit": "元/月",
+      "source": "确定性测算"
+    },
+    {
+      "label": "静态回本",
+      "value": "17.78",
+      "unit": "个月",
+      "source": "确定性测算"
+    }
+  ],
+  "sections": [
+    {
+      "key": "position",
+      "title": "位置依据",
+      "body": "示例：春熙路商圈客流指数（月均天级）工作日 862、周末 1240（示例数据，非实时，指数不是人数）。",
+      "level": 2,
+      "items": [
+        {
+          "label": "工作日客流指数",
+          "value": "862",
+          "unit": "指数",
+          "source": "客流分析－商圈－月均天级（示例数据）"
+        },
+        {
+          "label": "周末客流指数",
+          "value": "1240",
+          "unit": "指数",
+          "source": "客流分析－商圈－月均天级（示例数据）"
+        }
+      ],
+      "tables": []
+    },
+    {
+      "key": "cost",
+      "title": "成本拆分",
+      "body": "初始投入 305,000 元；月度成本 63,850 元；月度净利 17,150 元。",
+      "level": 2,
+      "items": [],
+      "tables": []
+    }
+  ],
+  "risks": [
+    {
+      "code": "BUDGET_OVER",
+      "title": "预算超支",
+      "severity": "medium",
+      "evidence": "初始投入 305,000 元 > 预算 300,000 元，超支 5,000 元",
+      "message": "按当前参数，初始投入超出预算 5,000 元。",
+      "suggestion": "核实转让费/装修报价，或与房东协商押金月数与租金。",
+      "value": null,
+      "source": null
+    },
+    {
+      "code": "MOCK_DATA",
+      "title": "位置数据为示例数据",
+      "severity": "medium",
+      "evidence": "is_mock=True",
+      "message": "当前使用示例数据（mock），不是真实 MCP 数据。",
+      "suggestion": "配置云睿 MCP 凭证并切换 LOCATION_PROVIDER=mcp 后重新取数；或实地核实客流。",
+      "value": null,
+      "source": null
+    }
+  ],
+  "verification_checklist": [
+    "实地核实工作日与周末实际客流",
+    "向房东确认租金、押金、递增条款与转让费",
+    "核实加盟费、保证金与品牌权益金条款"
+  ],
+  "sources": [
+    {
+      "kind": "user",
+      "label": "用户输入：初始投入与月度经营参数",
+      "url": null,
+      "retrieved_at": null,
+      "month": null,
+      "tool": null,
+      "params": {},
+      "note": null,
+      "is_mock": false
+    },
+    {
+      "kind": "assumption",
+      "label": "三情景假设：客流 ×1.2/1.0/×0.8，食材率 ∓2 个百分点",
+      "url": null,
+      "retrieved_at": null,
+      "month": null,
+      "tool": null,
+      "params": {},
+      "note": null,
+      "is_mock": false
+    },
+    {
+      "kind": "assumption",
+      "label": "敏感性假设：日客流档位 = 基准 150 × (0.6~1.4)",
+      "url": null,
+      "retrieved_at": null,
+      "month": null,
+      "tool": null,
+      "params": {},
+      "note": null,
+      "is_mock": false
+    }
+  ],
+  "assumptions": [
+    {
+      "text": "日客流 ≈ 品类基准日客流区间 × 相对热度因子 × 竞争修正 × 可达修正",
+      "source": {
+        "kind": "assumption",
+        "label": "模型公式假设",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      },
+      "field": "daily_customers",
+      "value": 150.0,
+      "unit": "人/日",
+      "note": ""
+    },
+    {
+      "text": "月营收 = 日客流 × 客单价 × 30 天",
+      "source": {
+        "kind": "assumption",
+        "label": "口径假设",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      },
+      "field": "monthly_revenue",
+      "value": 81000.0,
+      "unit": "元/月",
+      "note": ""
+    },
+    {
+      "text": "位置指数来自示例数据（mock），仅代表相对热度，不是人数、非实时",
+      "source": {
+        "kind": "mcp",
+        "label": "客流分析－商圈－月均天级（示例数据，非实时）",
+        "url": null,
+        "retrieved_at": "2026-09-30T10:00:00+08:00",
+        "month": "202609",
+        "tool": "客流分析－商圈－月均天级",
+        "params": {},
+        "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+        "is_mock": true
+      },
+      "field": "daily_traffic",
+      "value": 1160.67,
+      "unit": "指数",
+      "note": ""
+    }
+  ],
+  "applied_rules": [
+    {
+      "rule": "first_time_conservative",
+      "label": "首次开店 - 保守调整",
+      "field": "daily_customers",
+      "before": 150.0,
+      "after": 142.5,
+      "reason": "首次开店经验不足，示例：捕获率下调 5%",
+      "severity": "info",
+      "source": {
+        "kind": "assumption",
+        "label": "示例画像规则",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      }
+    }
+  ],
+  "disclaimer": "本报告基于用户输入、公开资料与示例/模拟数据生成，不构成投资建议。位置指数不是人数、非实时；实际经营受选址、租金、竞争与运营等多重因素影响，请在签约前实地核实客流、租金、转让费与加盟条款。",
+  "markdown": "# 示例奶茶品牌 开店投资分析报告（示例）\n\n> 示例数据（mock），不构成投资建议。\n",
+  "meta": {
+    "is_mock": true
+  }
+}

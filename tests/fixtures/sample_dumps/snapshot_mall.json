@@ -1,0 +1,227 @@
+{
+  "site": {
+    "id": "mock-mall-chunxi",
+    "name": "示例·春熙路商圈商场店",
+    "type": "mall",
+    "address": "成都市锦江区春熙路商圈（示例点位）",
+    "longitude": 104.0817,
+    "latitude": 30.657,
+    "aoi_id": "MOCK_AOI_CHUNXI_001",
+    "adcode": "510104",
+    "radius_m": 1000.0,
+    "wkt": null,
+    "month": "202609",
+    "city": "成都",
+    "business_district": "春熙路",
+    "is_mock": true,
+    "source": {
+      "kind": "mcp",
+      "label": "示例点位（mock，非真实地址解析）",
+      "url": null,
+      "retrieved_at": "2026-12-29T20:00:45+08:00",
+      "month": "202609",
+      "tool": "mock.resolve_sites",
+      "params": {},
+      "note": null,
+      "is_mock": true
+    },
+    "extra": {}
+  },
+  "demographics": {
+    "uv_index": 420.0,
+    "stats_type": "home",
+    "age_distribution": {
+      "19-24": 0.14,
+      "25-29": 0.21,
+      "30-34": 0.18,
+      "35-39": 0.15,
+      "40-44": 0.11,
+      "45-49": 0.09,
+      "50-54": 0.06,
+      "55-59": 0.04,
+      "60-64": 0.02
+    },
+    "gender_distribution": {
+      "male": 0.46,
+      "female": 0.54
+    },
+    "consumption_level": {
+      "high": 0.28,
+      "mid": 0.52,
+      "low": 0.2
+    },
+    "dining_consumption_level": {
+      "high": 0.33,
+      "mid": 0.5,
+      "low": 0.17
+    },
+    "dining_preference": {
+      "奶茶": 0.16,
+      "咖啡": 0.12,
+      "快餐": 0.14,
+      "火锅": 0.1
+    },
+    "tgi": {
+      "餐饮": 1.18,
+      "奶茶": 1.25
+    },
+    "resident_ratio": 0.35,
+    "work_ratio": 0.48
+  },
+  "visitor_profile": {
+    "uv_index": 1560.0,
+    "stats_type": "visit",
+    "consumption_level": {
+      "high": 0.31,
+      "mid": 0.5,
+      "low": 0.19
+    }
+  },
+  "daily_traffic": {
+    "workday": 862.0,
+    "weekend": 1240.0,
+    "holiday": 1380.0
+  },
+  "hourly_traffic": {
+    "10": 520.0,
+    "11": 780.0,
+    "12": 1120.0,
+    "13": 980.0,
+    "14": 640.0,
+    "15": 560.0,
+    "16": 600.0,
+    "17": 860.0,
+    "18": 1180.0,
+    "19": 1320.0,
+    "20": 1150.0,
+    "21": 820.0,
+    "22": 420.0
+  },
+  "competition": {
+    "category_code": "050300",
+    "category_name": "奶茶/茶饮（示例分类）",
+    "radius_m": 1000.0,
+    "count": 46,
+    "density_per_km2": 14.64,
+    "items": [
+      {
+        "name": "示例奶茶店A",
+        "brand": "示例品牌A",
+        "address": "示例地址1",
+        "distance_m": 120.0
+      },
+      {
+        "name": "示例奶茶店B",
+        "brand": "示例品牌B",
+        "address": "示例地址2",
+        "distance_m": 260.0
+      },
+      {
+        "name": "示例奶茶店C",
+        "brand": "示例品牌C",
+        "address": "示例地址3",
+        "distance_m": 430.0
+      }
+    ],
+    "items_truncated": true,
+    "queried_count": 46
+  },
+  "reach": {
+    "walk": {
+      "10": 0.79,
+      "15": 1.77
+    },
+    "bike": {
+      "15": 5.9
+    },
+    "drive": {
+      "15": 42.0
+    },
+    "summary": {
+      "walk_area_km2": 1.77,
+      "walk_minutes": 15
+    }
+  },
+  "sources": [
+    {
+      "kind": "mcp",
+      "label": "常驻分析－商圈－月级（示例数据，非实时）",
+      "url": null,
+      "retrieved_at": "2026-09-30T10:00:00+08:00",
+      "month": "202609",
+      "tool": "常驻分析－商圈－月级",
+      "params": {
+        "aoiId": "MOCK_AOI_CHUNXI_001",
+        "month": "202609"
+      },
+      "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+      "is_mock": true
+    },
+    {
+      "kind": "mcp",
+      "label": "客流分析－商圈－月均天级（示例数据，非实时）",
+      "url": null,
+      "retrieved_at": "2026-09-30T10:00:00+08:00",
+      "month": "202609",
+      "tool": "客流分析－商圈－月均天级",
+      "params": {
+        "aoiId": "MOCK_AOI_CHUNXI_001",
+        "month": "202609"
+      },
+      "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+      "is_mock": true
+    },
+    {
+      "kind": "mcp",
+      "label": "客流分析－商圈－月均小时级（示例数据，非实时）",
+      "url": null,
+      "retrieved_at": "2026-09-30T10:00:00+08:00",
+      "month": "202609",
+      "tool": "客流分析－商圈－月均小时级",
+      "params": {
+        "aoiId": "MOCK_AOI_CHUNXI_001",
+        "month": "202609"
+      },
+      "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+      "is_mock": true
+    },
+    {
+      "kind": "mcp",
+      "label": "点位数量－区域－月级（示例数据，非实时）",
+      "url": null,
+      "retrieved_at": "2026-09-30T10:00:00+08:00",
+      "month": "202609",
+      "tool": "点位数量－区域－月级",
+      "params": {
+        "radius": 1000,
+        "code": "050300",
+        "month": "202609"
+      },
+      "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+      "is_mock": true
+    },
+    {
+      "kind": "mcp",
+      "label": "步行可达圈（示例数据，非实时）",
+      "url": null,
+      "retrieved_at": "2026-09-30T10:00:00+08:00",
+      "month": "202609",
+      "tool": "步行可达圈",
+      "params": {
+        "center": "104.0817,30.6570",
+        "minutes": 15
+      },
+      "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+      "is_mock": true
+    }
+  ],
+  "raw": {
+    "note": "T0 最小样例（mock），非真实 MCP 返回"
+  },
+  "is_mock": true,
+  "month": "202609",
+  "warnings": [
+    "示例数据（mock），非真实 MCP 返回；指数不是人数、非实时"
+  ],
+  "extra": {}
+}

@@ -1,0 +1,189 @@
+{
+  "daily_customers": {
+    "low": 120.0,
+    "base": 150.0,
+    "high": 180.0,
+    "unit": "人/日",
+    "source": {
+      "kind": "assumption",
+      "label": "示例：品类基准日客流 × 相对热度 1.0",
+      "url": null,
+      "retrieved_at": null,
+      "month": null,
+      "tool": null,
+      "params": {},
+      "note": null,
+      "is_mock": false
+    },
+    "note": "示例区间：低/中/高"
+  },
+  "average_order_value": {
+    "low": 16.0,
+    "base": 18.0,
+    "high": 20.0,
+    "unit": "元/人",
+    "source": {
+      "kind": "assumption",
+      "label": "示例：品类客单价区间",
+      "url": null,
+      "retrieved_at": null,
+      "month": null,
+      "tool": null,
+      "params": {},
+      "note": null,
+      "is_mock": false
+    },
+    "note": ""
+  },
+  "monthly_revenue": {
+    "low": 57600.0,
+    "base": 81000.0,
+    "high": 108000.0,
+    "unit": "元/月",
+    "source": {
+      "kind": "assumption",
+      "label": "月营收 = 日客流 × 客单价 × 30 天（示例区间）",
+      "url": null,
+      "retrieved_at": null,
+      "month": null,
+      "tool": null,
+      "params": {},
+      "note": null,
+      "is_mock": false
+    },
+    "note": ""
+  },
+  "capture_rate": {
+    "low": 0.11,
+    "base": 0.129,
+    "high": 0.15,
+    "unit": "人/指数单位",
+    "source": null,
+    "note": ""
+  },
+  "competition_adjustment": {
+    "low": 0.92,
+    "base": 1.0,
+    "high": 1.05,
+    "unit": "系数",
+    "source": null,
+    "note": ""
+  },
+  "reach_adjustment": {
+    "low": 0.95,
+    "base": 1.0,
+    "high": 1.05,
+    "unit": "系数",
+    "source": null,
+    "note": ""
+  },
+  "relative_heat": {
+    "low": 0.9,
+    "base": 1.0,
+    "high": 1.1,
+    "unit": "系数",
+    "source": null,
+    "note": ""
+  },
+  "calibration": "category_benchmark",
+  "calibration_note": "示例：品类基准日客流 × 相对热度 × 竞争修正 × 可达修正（mock 数据）",
+  "assumptions": [
+    {
+      "text": "日客流 ≈ 品类基准日客流区间 × 相对热度因子 × 竞争修正 × 可达修正",
+      "source": {
+        "kind": "assumption",
+        "label": "模型公式假设",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      },
+      "field": "daily_customers",
+      "value": 150.0,
+      "unit": "人/日",
+      "note": ""
+    },
+    {
+      "text": "月营收 = 日客流 × 客单价 × 30 天",
+      "source": {
+        "kind": "assumption",
+        "label": "口径假设",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      },
+      "field": "monthly_revenue",
+      "value": 81000.0,
+      "unit": "元/月",
+      "note": ""
+    },
+    {
+      "text": "位置指数来自示例数据（mock），仅代表相对热度，不是人数、非实时",
+      "source": {
+        "kind": "mcp",
+        "label": "客流分析－商圈－月均天级（示例数据，非实时）",
+        "url": null,
+        "retrieved_at": "2026-09-30T10:00:00+08:00",
+        "month": "202609",
+        "tool": "客流分析－商圈－月均天级",
+        "params": {},
+        "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+        "is_mock": true
+      },
+      "field": "daily_traffic",
+      "value": 1160.67,
+      "unit": "指数",
+      "note": ""
+    }
+  ],
+  "sources": [
+    {
+      "kind": "mcp",
+      "label": "客流分析－商圈－月均天级（示例数据，非实时）",
+      "url": null,
+      "retrieved_at": "2026-09-30T10:00:00+08:00",
+      "month": "202609",
+      "tool": "客流分析－商圈－月均天级",
+      "params": {},
+      "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+      "is_mock": true
+    },
+    {
+      "kind": "mcp",
+      "label": "常驻分析－商圈－月级（示例数据，非实时）",
+      "url": null,
+      "retrieved_at": "2026-09-30T10:00:00+08:00",
+      "month": "202609",
+      "tool": "常驻分析－商圈－月级",
+      "params": {},
+      "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+      "is_mock": true
+    },
+    {
+      "kind": "assumption",
+      "label": "品类基准日客流（示例）",
+      "url": null,
+      "retrieved_at": null,
+      "month": null,
+      "tool": null,
+      "params": {},
+      "note": null,
+      "is_mock": false
+    }
+  ],
+  "warnings": [
+    "示例数据（mock）：位置指数不是人数、非实时；营收为估算区间，不是保证值"
+  ],
+  "site_id": "mock-mall-chunxi",
+  "site_name": "示例·春熙路商圈商场店",
+  "month": "202609",
+  "is_mock": true,
+  "extra": {}
+}

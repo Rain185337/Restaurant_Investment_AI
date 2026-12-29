@@ -1,0 +1,1215 @@
+{
+  "version_id": "ver-sample-0001",
+  "plan_id": "plan-sample-0001",
+  "version_no": 1,
+  "label": "示例方案 v1（商场店）",
+  "parent_version_id": null,
+  "status": "confirmed",
+  "profile": {
+    "budget": 300000.0,
+    "city": "成都",
+    "business_district": "春熙路",
+    "category": "奶茶",
+    "brand": "示例奶茶品牌",
+    "store_type": "mall",
+    "area_sqm": 40.0,
+    "experience": "first_time",
+    "involvement": "full_time",
+    "risk_preference": "conservative",
+    "franchise_fee": 80000.0,
+    "monthly_rent": 10000.0,
+    "average_salary": 5000.0,
+    "reference_store": {
+      "daily_customers": 150.0,
+      "traffic_index": 1160.67,
+      "average_order_value": 18.0,
+      "monthly_revenue": null,
+      "monthly_rent": null,
+      "store_name": "示例参考店（同品牌）",
+      "city": "成都",
+      "month": "202609",
+      "source": {
+        "kind": "user",
+        "label": "示例参考店数据（用户提供）",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      },
+      "note": "参考店用于校准指数→客流（示例数字）"
+    },
+    "extra": {}
+  },
+  "site": {
+    "id": "mock-mall-chunxi",
+    "name": "示例·春熙路商圈商场店",
+    "type": "mall",
+    "address": "成都市锦江区春熙路商圈（示例点位）",
+    "longitude": 104.0817,
+    "latitude": 30.657,
+    "aoi_id": "MOCK_AOI_CHUNXI_001",
+    "adcode": "510104",
+    "radius_m": 1000.0,
+    "wkt": null,
+    "month": "202609",
+    "city": "成都",
+    "business_district": "春熙路",
+    "is_mock": true,
+    "source": {
+      "kind": "mcp",
+      "label": "示例点位（mock，非真实地址解析）",
+      "url": null,
+      "retrieved_at": "2026-12-29T20:00:45+08:00",
+      "month": "202609",
+      "tool": "mock.resolve_sites",
+      "params": {},
+      "note": null,
+      "is_mock": true
+    },
+    "extra": {}
+  },
+  "candidate_sites": [
+    {
+      "id": "mock-mall-chunxi",
+      "name": "示例·春熙路商圈商场店",
+      "type": "mall",
+      "address": "成都市锦江区春熙路商圈（示例点位）",
+      "longitude": 104.0817,
+      "latitude": 30.657,
+      "aoi_id": "MOCK_AOI_CHUNXI_001",
+      "adcode": "510104",
+      "radius_m": 1000.0,
+      "wkt": null,
+      "month": "202609",
+      "city": "成都",
+      "business_district": "春熙路",
+      "is_mock": true,
+      "source": {
+        "kind": "mcp",
+        "label": "示例点位（mock，非真实地址解析）",
+        "url": null,
+        "retrieved_at": "2026-12-29T20:00:45+08:00",
+        "month": "202609",
+        "tool": "mock.resolve_sites",
+        "params": {},
+        "note": null,
+        "is_mock": true
+      },
+      "extra": {}
+    },
+    {
+      "id": "mock-community-jianshe",
+      "name": "示例·建设路社区店",
+      "type": "community",
+      "address": "成都市成华区建设路社区（示例点位）",
+      "longitude": 104.102,
+      "latitude": 30.669,
+      "aoi_id": null,
+      "adcode": "510108",
+      "radius_m": 800.0,
+      "wkt": "CIRCLE(104.1020 30.6690, 800)",
+      "month": "202609",
+      "city": "成都",
+      "business_district": "建设路",
+      "is_mock": true,
+      "source": {
+        "kind": "mcp",
+        "label": "示例点位（mock，非真实地址解析）",
+        "url": null,
+        "retrieved_at": "2026-12-29T20:00:45+08:00",
+        "month": "202609",
+        "tool": "mock.resolve_sites",
+        "params": {},
+        "note": null,
+        "is_mock": true
+      },
+      "extra": {}
+    }
+  ],
+  "snapshot": {
+    "site": {
+      "id": "mock-mall-chunxi",
+      "name": "示例·春熙路商圈商场店",
+      "type": "mall",
+      "address": "成都市锦江区春熙路商圈（示例点位）",
+      "longitude": 104.0817,
+      "latitude": 30.657,
+      "aoi_id": "MOCK_AOI_CHUNXI_001",
+      "adcode": "510104",
+      "radius_m": 1000.0,
+      "wkt": null,
+      "month": "202609",
+      "city": "成都",
+      "business_district": "春熙路",
+      "is_mock": true,
+      "source": {
+        "kind": "mcp",
+        "label": "示例点位（mock，非真实地址解析）",
+        "url": null,
+        "retrieved_at": "2026-12-29T20:00:45+08:00",
+        "month": "202609",
+        "tool": "mock.resolve_sites",
+        "params": {},
+        "note": null,
+        "is_mock": true
+      },
+      "extra": {}
+    },
+    "demographics": {
+      "uv_index": 420.0,
+      "stats_type": "home",
+      "age_distribution": {
+        "19-24": 0.14,
+        "25-29": 0.21,
+        "30-34": 0.18,
+        "35-39": 0.15,
+        "40-44": 0.11,
+        "45-49": 0.09,
+        "50-54": 0.06,
+        "55-59": 0.04,
+        "60-64": 0.02
+      },
+      "gender_distribution": {
+        "male": 0.46,
+        "female": 0.54
+      },
+      "consumption_level": {
+        "high": 0.28,
+        "mid": 0.52,
+        "low": 0.2
+      },
+      "dining_consumption_level": {
+        "high": 0.33,
+        "mid": 0.5,
+        "low": 0.17
+      },
+      "dining_preference": {
+        "奶茶": 0.16,
+        "咖啡": 0.12,
+        "快餐": 0.14,
+        "火锅": 0.1
+      },
+      "tgi": {
+        "餐饮": 1.18,
+        "奶茶": 1.25
+      },
+      "resident_ratio": 0.35,
+      "work_ratio": 0.48
+    },
+    "visitor_profile": {
+      "uv_index": 1560.0,
+      "stats_type": "visit",
+      "consumption_level": {
+        "high": 0.31,
+        "mid": 0.5,
+        "low": 0.19
+      }
+    },
+    "daily_traffic": {
+      "workday": 862.0,
+      "weekend": 1240.0,
+      "holiday": 1380.0
+    },
+    "hourly_traffic": {
+      "10": 520.0,
+      "11": 780.0,
+      "12": 1120.0,
+      "13": 980.0,
+      "14": 640.0,
+      "15": 560.0,
+      "16": 600.0,
+      "17": 860.0,
+      "18": 1180.0,
+      "19": 1320.0,
+      "20": 1150.0,
+      "21": 820.0,
+      "22": 420.0
+    },
+    "competition": {
+      "category_code": "050300",
+      "category_name": "奶茶/茶饮（示例分类）",
+      "radius_m": 1000.0,
+      "count": 46,
+      "density_per_km2": 14.64,
+      "items": [
+        {
+          "name": "示例奶茶店A",
+          "brand": "示例品牌A",
+          "address": "示例地址1",
+          "distance_m": 120.0
+        },
+        {
+          "name": "示例奶茶店B",
+          "brand": "示例品牌B",
+          "address": "示例地址2",
+          "distance_m": 260.0
+        },
+        {
+          "name": "示例奶茶店C",
+          "brand": "示例品牌C",
+          "address": "示例地址3",
+          "distance_m": 430.0
+        }
+      ],
+      "items_truncated": true,
+      "queried_count": 46
+    },
+    "reach": {
+      "walk": {
+        "10": 0.79,
+        "15": 1.77
+      },
+      "bike": {
+        "15": 5.9
+      },
+      "drive": {
+        "15": 42.0
+      },
+      "summary": {
+        "walk_area_km2": 1.77,
+        "walk_minutes": 15
+      }
+    },
+    "sources": [
+      {
+        "kind": "mcp",
+        "label": "常驻分析－商圈－月级（示例数据，非实时）",
+        "url": null,
+        "retrieved_at": "2026-09-30T10:00:00+08:00",
+        "month": "202609",
+        "tool": "常驻分析－商圈－月级",
+        "params": {
+          "aoiId": "MOCK_AOI_CHUNXI_001",
+          "month": "202609"
+        },
+        "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+        "is_mock": true
+      },
+      {
+        "kind": "mcp",
+        "label": "客流分析－商圈－月均天级（示例数据，非实时）",
+        "url": null,
+        "retrieved_at": "2026-09-30T10:00:00+08:00",
+        "month": "202609",
+        "tool": "客流分析－商圈－月均天级",
+        "params": {
+          "aoiId": "MOCK_AOI_CHUNXI_001",
+          "month": "202609"
+        },
+        "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+        "is_mock": true
+      },
+      {
+        "kind": "mcp",
+        "label": "客流分析－商圈－月均小时级（示例数据，非实时）",
+        "url": null,
+        "retrieved_at": "2026-09-30T10:00:00+08:00",
+        "month": "202609",
+        "tool": "客流分析－商圈－月均小时级",
+        "params": {
+          "aoiId": "MOCK_AOI_CHUNXI_001",
+          "month": "202609"
+        },
+        "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+        "is_mock": true
+      },
+      {
+        "kind": "mcp",
+        "label": "点位数量－区域－月级（示例数据，非实时）",
+        "url": null,
+        "retrieved_at": "2026-09-30T10:00:00+08:00",
+        "month": "202609",
+        "tool": "点位数量－区域－月级",
+        "params": {
+          "radius": 1000,
+          "code": "050300",
+          "month": "202609"
+        },
+        "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+        "is_mock": true
+      },
+      {
+        "kind": "mcp",
+        "label": "步行可达圈（示例数据，非实时）",
+        "url": null,
+        "retrieved_at": "2026-09-30T10:00:00+08:00",
+        "month": "202609",
+        "tool": "步行可达圈",
+        "params": {
+          "center": "104.0817,30.6570",
+          "minutes": 15
+        },
+        "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+        "is_mock": true
+      }
+    ],
+    "raw": {
+      "note": "T0 最小样例（mock），非真实 MCP 返回"
+    },
+    "is_mock": true,
+    "month": "202609",
+    "warnings": [
+      "示例数据（mock），非真实 MCP 返回；指数不是人数、非实时"
+    ],
+    "extra": {}
+  },
+  "params": {
+    "brand_name": "示例奶茶品牌",
+    "store_type": "mall",
+    "store_area": 40.0,
+    "employees": 4,
+    "franchise_fee": 80000.0,
+    "monthly_rent": 10000.0,
+    "deposit_months": 3,
+    "decoration_cost_per_sqm": 1500.0,
+    "equipment_cost": 100000.0,
+    "initial_material_cost": 15000.0,
+    "other_initial_cost": 20000.0,
+    "transfer_fee": 0.0,
+    "franchise_deposit": 0.0,
+    "design_fee": 0.0,
+    "training_fee": 0.0,
+    "license_fee": 0.0,
+    "opening_marketing_cost": 0.0,
+    "software_system_cost": 0.0,
+    "working_capital": 0.0,
+    "average_salary": 5000.0,
+    "daily_customers": 150.0,
+    "average_order_value": 18.0,
+    "material_cost_ratio": 0.35,
+    "monthly_utilities": 2500.0,
+    "monthly_other_cost": 3000.0,
+    "tax_rate": 0.0,
+    "monthly_marketing": 0.0,
+    "platform_commission_rate": 0.0,
+    "monthly_maintenance": 0.0,
+    "monthly_packaging": 0.0,
+    "monthly_insurance": 0.0,
+    "monthly_manager_cost": 0.0,
+    "franchise_royalty_rate": 0.0,
+    "operating_days_per_month": 30.0,
+    "ramp_months": 0,
+    "ramp_start_ratio": 0.6,
+    "ramp_curve": [],
+    "depreciation_months": 0,
+    "depreciable_asset_keys": [],
+    "optimistic_traffic_multiplier": 1.2,
+    "optimistic_material_delta": -0.02,
+    "pessimistic_traffic_multiplier": 0.8,
+    "pessimistic_material_delta": 0.02,
+    "budget": 300000.0,
+    "extras": {}
+  },
+  "assumptions": [
+    {
+      "text": "日客流 ≈ 品类基准日客流区间 × 相对热度因子 × 竞争修正 × 可达修正",
+      "source": {
+        "kind": "assumption",
+        "label": "模型公式假设",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      },
+      "field": "daily_customers",
+      "value": 150.0,
+      "unit": "人/日",
+      "note": ""
+    },
+    {
+      "text": "月营收 = 日客流 × 客单价 × 30 天",
+      "source": {
+        "kind": "assumption",
+        "label": "口径假设",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      },
+      "field": "monthly_revenue",
+      "value": 81000.0,
+      "unit": "元/月",
+      "note": ""
+    },
+    {
+      "text": "位置指数来自示例数据（mock），仅代表相对热度，不是人数、非实时",
+      "source": {
+        "kind": "mcp",
+        "label": "客流分析－商圈－月均天级（示例数据，非实时）",
+        "url": null,
+        "retrieved_at": "2026-09-30T10:00:00+08:00",
+        "month": "202609",
+        "tool": "客流分析－商圈－月均天级",
+        "params": {},
+        "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+        "is_mock": true
+      },
+      "field": "daily_traffic",
+      "value": 1160.67,
+      "unit": "指数",
+      "note": ""
+    }
+  ],
+  "revenue": {
+    "daily_customers": {
+      "low": 120.0,
+      "base": 150.0,
+      "high": 180.0,
+      "unit": "人/日",
+      "source": {
+        "kind": "assumption",
+        "label": "示例：品类基准日客流 × 相对热度 1.0",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      },
+      "note": "示例区间：低/中/高"
+    },
+    "average_order_value": {
+      "low": 16.0,
+      "base": 18.0,
+      "high": 20.0,
+      "unit": "元/人",
+      "source": {
+        "kind": "assumption",
+        "label": "示例：品类客单价区间",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      },
+      "note": ""
+    },
+    "monthly_revenue": {
+      "low": 57600.0,
+      "base": 81000.0,
+      "high": 108000.0,
+      "unit": "元/月",
+      "source": {
+        "kind": "assumption",
+        "label": "月营收 = 日客流 × 客单价 × 30 天（示例区间）",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      },
+      "note": ""
+    },
+    "capture_rate": {
+      "low": 0.11,
+      "base": 0.129,
+      "high": 0.15,
+      "unit": "人/指数单位",
+      "source": null,
+      "note": ""
+    },
+    "competition_adjustment": {
+      "low": 0.92,
+      "base": 1.0,
+      "high": 1.05,
+      "unit": "系数",
+      "source": null,
+      "note": ""
+    },
+    "reach_adjustment": {
+      "low": 0.95,
+      "base": 1.0,
+      "high": 1.05,
+      "unit": "系数",
+      "source": null,
+      "note": ""
+    },
+    "relative_heat": {
+      "low": 0.9,
+      "base": 1.0,
+      "high": 1.1,
+      "unit": "系数",
+      "source": null,
+      "note": ""
+    },
+    "calibration": "category_benchmark",
+    "calibration_note": "示例：品类基准日客流 × 相对热度 × 竞争修正 × 可达修正（mock 数据）",
+    "assumptions": [
+      {
+        "text": "日客流 ≈ 品类基准日客流区间 × 相对热度因子 × 竞争修正 × 可达修正",
+        "source": {
+          "kind": "assumption",
+          "label": "模型公式假设",
+          "url": null,
+          "retrieved_at": null,
+          "month": null,
+          "tool": null,
+          "params": {},
+          "note": null,
+          "is_mock": false
+        },
+        "field": "daily_customers",
+        "value": 150.0,
+        "unit": "人/日",
+        "note": ""
+      },
+      {
+        "text": "月营收 = 日客流 × 客单价 × 30 天",
+        "source": {
+          "kind": "assumption",
+          "label": "口径假设",
+          "url": null,
+          "retrieved_at": null,
+          "month": null,
+          "tool": null,
+          "params": {},
+          "note": null,
+          "is_mock": false
+        },
+        "field": "monthly_revenue",
+        "value": 81000.0,
+        "unit": "元/月",
+        "note": ""
+      },
+      {
+        "text": "位置指数来自示例数据（mock），仅代表相对热度，不是人数、非实时",
+        "source": {
+          "kind": "mcp",
+          "label": "客流分析－商圈－月均天级（示例数据，非实时）",
+          "url": null,
+          "retrieved_at": "2026-09-30T10:00:00+08:00",
+          "month": "202609",
+          "tool": "客流分析－商圈－月均天级",
+          "params": {},
+          "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+          "is_mock": true
+        },
+        "field": "daily_traffic",
+        "value": 1160.67,
+        "unit": "指数",
+        "note": ""
+      }
+    ],
+    "sources": [
+      {
+        "kind": "mcp",
+        "label": "客流分析－商圈－月均天级（示例数据，非实时）",
+        "url": null,
+        "retrieved_at": "2026-09-30T10:00:00+08:00",
+        "month": "202609",
+        "tool": "客流分析－商圈－月均天级",
+        "params": {},
+        "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+        "is_mock": true
+      },
+      {
+        "kind": "mcp",
+        "label": "常驻分析－商圈－月级（示例数据，非实时）",
+        "url": null,
+        "retrieved_at": "2026-09-30T10:00:00+08:00",
+        "month": "202609",
+        "tool": "常驻分析－商圈－月级",
+        "params": {},
+        "note": "示例数据：非真实 MCP 返回，仅用于离线演示与测试",
+        "is_mock": true
+      },
+      {
+        "kind": "assumption",
+        "label": "品类基准日客流（示例）",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      }
+    ],
+    "warnings": [
+      "示例数据（mock）：位置指数不是人数、非实时；营收为估算区间，不是保证值"
+    ],
+    "site_id": "mock-mall-chunxi",
+    "site_name": "示例·春熙路商圈商场店",
+    "month": "202609",
+    "is_mock": true,
+    "extra": {}
+  },
+  "calc": {
+    "total_initial_investment": 305000.0,
+    "monthly_revenue": 81000.0,
+    "monthly_total_cost": 63850.0,
+    "monthly_net_profit": 17150.0,
+    "profit_margin": 0.2117283951,
+    "payback_months": 17.7842565598,
+    "payback_note": "静态回本 = 初始投入 ÷ 稳态月净利（未计爬坡期与时间价值）",
+    "cumulative_payback_month": 17.7842565598,
+    "monthly_roi": 0.0562295082,
+    "annual_roi": 0.6747540984,
+    "break_even_daily_customers": 101.1396011396,
+    "break_even_daily_customers_rounded": 102,
+    "break_even_monthly_revenue": 54615.3846153846,
+    "fixed_monthly_costs": 35500.0,
+    "initial_investment_items": [
+      {
+        "key": "franchise_fee",
+        "label": "加盟费",
+        "amount": 80000.0,
+        "category": "initial",
+        "group": "一次性投入",
+        "source": {
+          "kind": "user",
+          "label": "用户输入：初始投入与月度经营参数",
+          "url": null,
+          "retrieved_at": null,
+          "month": null,
+          "tool": null,
+          "params": {},
+          "note": null,
+          "is_mock": false
+        },
+        "note": "",
+        "is_recurring": false
+      },
+      {
+        "key": "rent_deposit",
+        "label": "租金押金（3 个月）",
+        "amount": 30000.0,
+        "category": "initial",
+        "group": "一次性投入",
+        "source": {
+          "kind": "user",
+          "label": "用户输入：初始投入与月度经营参数",
+          "url": null,
+          "retrieved_at": null,
+          "month": null,
+          "tool": null,
+          "params": {},
+          "note": null,
+          "is_mock": false
+        },
+        "note": "",
+        "is_recurring": false
+      },
+      {
+        "key": "decoration_cost",
+        "label": "装修工程（40㎡ × 1,500 元/㎡）",
+        "amount": 60000.0,
+        "category": "initial",
+        "group": "一次性投入",
+        "source": {
+          "kind": "user",
+          "label": "用户输入：初始投入与月度经营参数",
+          "url": null,
+          "retrieved_at": null,
+          "month": null,
+          "tool": null,
+          "params": {},
+          "note": null,
+          "is_mock": false
+        },
+        "note": "",
+        "is_recurring": false
+      },
+      {
+        "key": "equipment_cost",
+        "label": "设备购置",
+        "amount": 100000.0,
+        "category": "initial",
+        "group": "一次性投入",
+        "source": {
+          "kind": "user",
+          "label": "用户输入：初始投入与月度经营参数",
+          "url": null,
+          "retrieved_at": null,
+          "month": null,
+          "tool": null,
+          "params": {},
+          "note": null,
+          "is_mock": false
+        },
+        "note": "",
+        "is_recurring": false
+      },
+      {
+        "key": "initial_material_cost",
+        "label": "首批物料",
+        "amount": 15000.0,
+        "category": "initial",
+        "group": "一次性投入",
+        "source": {
+          "kind": "user",
+          "label": "用户输入：初始投入与月度经营参数",
+          "url": null,
+          "retrieved_at": null,
+          "month": null,
+          "tool": null,
+          "params": {},
+          "note": null,
+          "is_mock": false
+        },
+        "note": "",
+        "is_recurring": false
+      },
+      {
+        "key": "other_initial_cost",
+        "label": "其他一次性",
+        "amount": 20000.0,
+        "category": "initial",
+        "group": "一次性投入",
+        "source": {
+          "kind": "user",
+          "label": "用户输入：初始投入与月度经营参数",
+          "url": null,
+          "retrieved_at": null,
+          "month": null,
+          "tool": null,
+          "params": {},
+          "note": null,
+          "is_mock": false
+        },
+        "note": "",
+        "is_recurring": false
+      }
+    ],
+    "monthly_cost_items": [
+      {
+        "key": "rent",
+        "label": "月租金",
+        "amount": 10000.0,
+        "category": "monthly",
+        "group": "月度经营",
+        "source": {
+          "kind": "user",
+          "label": "用户输入：初始投入与月度经营参数",
+          "url": null,
+          "retrieved_at": null,
+          "month": null,
+          "tool": null,
+          "params": {},
+          "note": null,
+          "is_mock": false
+        },
+        "note": "",
+        "is_recurring": true
+      },
+      {
+        "key": "labor",
+        "label": "人工成本（4 人）",
+        "amount": 20000.0,
+        "category": "monthly",
+        "group": "月度经营",
+        "source": {
+          "kind": "user",
+          "label": "用户输入：初始投入与月度经营参数",
+          "url": null,
+          "retrieved_at": null,
+          "month": null,
+          "tool": null,
+          "params": {},
+          "note": null,
+          "is_mock": false
+        },
+        "note": "",
+        "is_recurring": true
+      },
+      {
+        "key": "material",
+        "label": "食材成本（营收 × 35%）",
+        "amount": 28350.0,
+        "category": "monthly",
+        "group": "月度经营",
+        "source": {
+          "kind": "user",
+          "label": "用户输入：初始投入与月度经营参数",
+          "url": null,
+          "retrieved_at": null,
+          "month": null,
+          "tool": null,
+          "params": {},
+          "note": null,
+          "is_mock": false
+        },
+        "note": "",
+        "is_recurring": true
+      },
+      {
+        "key": "utilities",
+        "label": "水电燃气",
+        "amount": 2500.0,
+        "category": "monthly",
+        "group": "月度经营",
+        "source": {
+          "kind": "user",
+          "label": "用户输入：初始投入与月度经营参数",
+          "url": null,
+          "retrieved_at": null,
+          "month": null,
+          "tool": null,
+          "params": {},
+          "note": null,
+          "is_mock": false
+        },
+        "note": "",
+        "is_recurring": true
+      },
+      {
+        "key": "other_monthly",
+        "label": "其他月度费用",
+        "amount": 3000.0,
+        "category": "monthly",
+        "group": "月度经营",
+        "source": {
+          "kind": "user",
+          "label": "用户输入：初始投入与月度经营参数",
+          "url": null,
+          "retrieved_at": null,
+          "month": null,
+          "tool": null,
+          "params": {},
+          "note": null,
+          "is_mock": false
+        },
+        "note": "",
+        "is_recurring": true
+      }
+    ],
+    "monthly_revenue_range": {
+      "low": 57600.0,
+      "base": 81000.0,
+      "high": 108000.0,
+      "unit": "元/月",
+      "source": {
+        "kind": "assumption",
+        "label": "示例营收区间：日客流 120~180 × 客单价 16~20",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      },
+      "note": ""
+    },
+    "monthly_net_profit_range": {
+      "low": 1940.0,
+      "base": 17150.0,
+      "high": 34700.0,
+      "unit": "元/月",
+      "source": {
+        "kind": "assumption",
+        "label": "示例净利区间：按月营收区间与固定成本推算",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      },
+      "note": ""
+    },
+    "payback_months_range": {
+      "low": 8.7896253602,
+      "base": 17.7842565598,
+      "high": 157.2164948454,
+      "unit": "月",
+      "source": {
+        "kind": "assumption",
+        "label": "示例回本区间：初始投入 ÷ 月净利区间",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      },
+      "note": ""
+    },
+    "scenarios": {
+      "optimistic": {
+        "name": "optimistic",
+        "label": "乐观",
+        "daily_customers": 180.0,
+        "monthly_revenue": 97200.0,
+        "monthly_total_cost": 67576.0,
+        "monthly_net_profit": 29624.0,
+        "payback_months": 10.2957061842,
+        "cumulative_payback_month": 10.2957061842,
+        "break_even_daily_customers": 98.1205085683,
+        "assumptions": {
+          "traffic_multiplier": 1.2,
+          "material_delta": -0.02
+        },
+        "note": "示例情景：客流 +20%、食材率 -2pp"
+      },
+      "neutral": {
+        "name": "neutral",
+        "label": "中性",
+        "daily_customers": 150.0,
+        "monthly_revenue": 81000.0,
+        "monthly_total_cost": 63850.0,
+        "monthly_net_profit": 17150.0,
+        "payback_months": 17.7842565598,
+        "cumulative_payback_month": 17.7842565598,
+        "break_even_daily_customers": 101.1396011396,
+        "assumptions": {
+          "traffic_multiplier": 1.0,
+          "material_delta": 0.0
+        },
+        "note": "基准情景"
+      },
+      "pessimistic": {
+        "name": "pessimistic",
+        "label": "悲观",
+        "daily_customers": 120.0,
+        "monthly_revenue": 64800.0,
+        "monthly_total_cost": 59476.0,
+        "monthly_net_profit": 5324.0,
+        "payback_months": 57.2877535687,
+        "cumulative_payback_month": 57.2877535687,
+        "break_even_daily_customers": 104.3503821282,
+        "assumptions": {
+          "traffic_multiplier": 0.8,
+          "material_delta": 0.02
+        },
+        "note": "示例情景：客流 -20%、食材率 +2pp"
+      }
+    },
+    "sensitivity": [
+      {
+        "factor": "daily_customers",
+        "factor_label": "日客流",
+        "value": 90.0,
+        "monthly_revenue": 48600.0,
+        "monthly_net_profit": -3910.0,
+        "payback_months": null,
+        "break_even_daily_customers": 101.1396011396,
+        "is_base": false,
+        "note": "低于保本客流，无法回本"
+      },
+      {
+        "factor": "daily_customers",
+        "factor_label": "日客流",
+        "value": 120.0,
+        "monthly_revenue": 64800.0,
+        "monthly_net_profit": 6620.0,
+        "payback_months": 46.0725075529,
+        "break_even_daily_customers": 101.1396011396,
+        "is_base": false,
+        "note": ""
+      },
+      {
+        "factor": "daily_customers",
+        "factor_label": "日客流",
+        "value": 150.0,
+        "monthly_revenue": 81000.0,
+        "monthly_net_profit": 17150.0,
+        "payback_months": 17.7842565598,
+        "break_even_daily_customers": 101.1396011396,
+        "is_base": true,
+        "note": ""
+      },
+      {
+        "factor": "daily_customers",
+        "factor_label": "日客流",
+        "value": 180.0,
+        "monthly_revenue": 97200.0,
+        "monthly_net_profit": 27680.0,
+        "payback_months": 11.0187861272,
+        "break_even_daily_customers": 101.1396011396,
+        "is_base": false,
+        "note": ""
+      },
+      {
+        "factor": "daily_customers",
+        "factor_label": "日客流",
+        "value": 210.0,
+        "monthly_revenue": 113400.0,
+        "monthly_net_profit": 38210.0,
+        "payback_months": 7.9822036116,
+        "break_even_daily_customers": 101.1396011396,
+        "is_base": false,
+        "note": ""
+      }
+    ],
+    "tornado": [
+      {
+        "factor": "daily_customers",
+        "factor_label": "日客流",
+        "low_value": 120.0,
+        "high_value": 180.0,
+        "base_value": 150.0,
+        "target_metric": "monthly_net_profit",
+        "low_target": 6620.0,
+        "high_target": 27680.0,
+        "base_target": 17150.0,
+        "low_profit": 6620.0,
+        "high_profit": 27680.0,
+        "low_break_even_daily_customers": 101.1396011396,
+        "high_break_even_daily_customers": 101.1396011396,
+        "swing": 21060.0,
+        "note": "基准 ±20%"
+      },
+      {
+        "factor": "average_order_value",
+        "factor_label": "客单价",
+        "low_value": 16.2,
+        "high_value": 19.8,
+        "base_value": 18.0,
+        "target_metric": "monthly_net_profit",
+        "low_target": 11885.0,
+        "high_target": 22415.0,
+        "base_target": 17150.0,
+        "low_profit": 11885.0,
+        "high_profit": 22415.0,
+        "low_break_even_daily_customers": 112.3773345996,
+        "high_break_even_daily_customers": 91.9450919451,
+        "swing": 10530.0,
+        "note": "基准 ±10%"
+      },
+      {
+        "factor": "material_cost_ratio",
+        "factor_label": "食材成本率",
+        "low_value": 0.32,
+        "high_value": 0.38,
+        "base_value": 0.35,
+        "target_metric": "monthly_net_profit",
+        "low_target": 19580.0,
+        "high_target": 14720.0,
+        "base_target": 17150.0,
+        "low_profit": 19580.0,
+        "high_profit": 14720.0,
+        "low_break_even_daily_customers": 96.6775599129,
+        "high_break_even_daily_customers": 106.0334528076,
+        "swing": 4860.0,
+        "note": "基准 ±3 个百分点"
+      },
+      {
+        "factor": "monthly_rent",
+        "factor_label": "月租金",
+        "low_value": 8000.0,
+        "high_value": 12000.0,
+        "base_value": 10000.0,
+        "target_metric": "monthly_net_profit",
+        "low_target": 19150.0,
+        "high_target": 15150.0,
+        "base_target": 17150.0,
+        "low_profit": 19150.0,
+        "high_profit": 15150.0,
+        "low_break_even_daily_customers": 95.4415954416,
+        "high_break_even_daily_customers": 106.8376068376,
+        "swing": 4000.0,
+        "note": "基准 ±20%"
+      }
+    ],
+    "budget": 300000.0,
+    "budget_status": "over",
+    "budget_remaining": 0.0,
+    "budget_exceeded": 5000.0,
+    "params_snapshot": {
+      "brand_name": "示例奶茶品牌",
+      "store_type": "mall",
+      "store_area": 40.0,
+      "employees": 4,
+      "franchise_fee": 80000.0,
+      "monthly_rent": 10000.0,
+      "deposit_months": 3,
+      "decoration_cost_per_sqm": 1500.0,
+      "equipment_cost": 100000.0,
+      "initial_material_cost": 15000.0,
+      "other_initial_cost": 20000.0,
+      "transfer_fee": 0.0,
+      "franchise_deposit": 0.0,
+      "design_fee": 0.0,
+      "training_fee": 0.0,
+      "license_fee": 0.0,
+      "opening_marketing_cost": 0.0,
+      "software_system_cost": 0.0,
+      "working_capital": 0.0,
+      "average_salary": 5000.0,
+      "daily_customers": 150.0,
+      "average_order_value": 18.0,
+      "material_cost_ratio": 0.35,
+      "monthly_utilities": 2500.0,
+      "monthly_other_cost": 3000.0,
+      "tax_rate": 0.0,
+      "monthly_marketing": 0.0,
+      "platform_commission_rate": 0.0,
+      "monthly_maintenance": 0.0,
+      "monthly_packaging": 0.0,
+      "monthly_insurance": 0.0,
+      "monthly_manager_cost": 0.0,
+      "franchise_royalty_rate": 0.0,
+      "operating_days_per_month": 30.0,
+      "ramp_months": 0,
+      "ramp_start_ratio": 0.6,
+      "ramp_curve": [],
+      "depreciation_months": 0,
+      "depreciable_asset_keys": [],
+      "optimistic_traffic_multiplier": 1.2,
+      "optimistic_material_delta": -0.02,
+      "pessimistic_traffic_multiplier": 0.8,
+      "pessimistic_material_delta": 0.02,
+      "budget": 300000.0,
+      "extras": {}
+    },
+    "ramp": [],
+    "warnings": [],
+    "sources": [
+      {
+        "kind": "user",
+        "label": "用户输入：初始投入与月度经营参数",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      },
+      {
+        "kind": "assumption",
+        "label": "三情景假设：客流 ×1.2/1.0/×0.8，食材率 ∓2 个百分点",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      },
+      {
+        "kind": "assumption",
+        "label": "敏感性假设：日客流档位 = 基准 150 × (0.6~1.4)",
+        "url": null,
+        "retrieved_at": null,
+        "month": null,
+        "tool": null,
+        "params": {},
+        "note": null,
+        "is_mock": false
+      }
+    ]
+  },
+  "confirmations": [],
+  "created_at": "2026-09-30T10:00:00+08:00",
+  "applied_at": null,
+  "notes": "T0 预置样例",
+  "extra": {}
+}

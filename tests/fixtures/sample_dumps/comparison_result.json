@@ -1,0 +1,156 @@
+{
+  "columns": [
+    {
+      "id": "ver-sample-0001",
+      "label": "示例方案 v1（商场店）",
+      "plan_id": "plan-sample-0001",
+      "version_id": "ver-sample-0001",
+      "plan_name": "商场店方案",
+      "version_no": 1,
+      "created_at": "2026-09-30T10:00:00+08:00",
+      "is_baseline": true,
+      "meta": {}
+    },
+    {
+      "id": "ver-sample-0002",
+      "label": "示例方案 v1（社区店）",
+      "plan_id": "plan-sample-0002",
+      "version_id": "ver-sample-0002",
+      "plan_name": "社区店方案",
+      "version_no": 1,
+      "created_at": "2026-09-30T10:05:00+08:00",
+      "is_baseline": false,
+      "meta": {}
+    }
+  ],
+  "rows": [
+    {
+      "key": "initial_investment",
+      "label": "初始投入",
+      "values": [
+        305000.0,
+        236000.0
+      ],
+      "unit": "元",
+      "delta_vs_baseline": [
+        0.0,
+        -69000.0
+      ],
+      "kind": "number",
+      "note": ""
+    },
+    {
+      "key": "monthly_revenue_range",
+      "label": "月营收区间",
+      "values": [
+        {
+          "low": 57600.0,
+          "base": 81000.0,
+          "high": 108000.0,
+          "unit": "元/月",
+          "source": null,
+          "note": ""
+        },
+        {
+          "low": 48000.0,
+          "base": 66000.0,
+          "high": 88000.0,
+          "unit": "元/月",
+          "source": null,
+          "note": ""
+        }
+      ],
+      "unit": "元/月",
+      "delta_vs_baseline": [
+        0.0,
+        -15000.0
+      ],
+      "kind": "range",
+      "note": ""
+    },
+    {
+      "key": "monthly_net_profit_range",
+      "label": "月净利区间",
+      "values": [
+        {
+          "low": 1940.0,
+          "base": 17150.0,
+          "high": 34700.0,
+          "unit": "元/月",
+          "source": null,
+          "note": ""
+        },
+        {
+          "low": 6200.0,
+          "base": 20720.0,
+          "high": 33000.0,
+          "unit": "元/月",
+          "source": null,
+          "note": ""
+        }
+      ],
+      "unit": "元/月",
+      "delta_vs_baseline": [
+        0.0,
+        3570.0
+      ],
+      "kind": "range",
+      "note": ""
+    },
+    {
+      "key": "payback_months",
+      "label": "回本周期",
+      "values": [
+        17.7842565598,
+        11.38996139
+      ],
+      "unit": "月",
+      "delta_vs_baseline": [
+        0.0,
+        -6.3942951698
+      ],
+      "kind": "number",
+      "note": ""
+    },
+    {
+      "key": "break_even_daily_customers",
+      "label": "保本日客流",
+      "values": [
+        101.1396011396,
+        58.4577114428
+      ],
+      "unit": "人/日",
+      "delta_vs_baseline": [
+        0.0,
+        -42.6818896968
+      ],
+      "kind": "number",
+      "note": ""
+    },
+    {
+      "key": "key_risks",
+      "label": "关键风险",
+      "values": [
+        [
+          "示例：预算超支 5,000 元",
+          "示例：悲观情景回本 57.3 个月"
+        ],
+        [
+          "示例：位置数据为 mock 样例"
+        ]
+      ],
+      "unit": "",
+      "delta_vs_baseline": [],
+      "kind": "list",
+      "note": ""
+    }
+  ],
+  "baseline_index": 0,
+  "highlights": [
+    "示例对比：社区店初始投入低 69,000 元、月净利中值高 3,570 元、回本快约 6.4 个月（示例数据，非真实结论）"
+  ],
+  "warnings": [
+    "示例数据（mock），不可作为真实投资依据"
+  ],
+  "generated_at": "2026-09-30T10:10:00+08:00"
+}

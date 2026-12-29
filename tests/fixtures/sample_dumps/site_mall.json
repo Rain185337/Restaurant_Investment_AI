@@ -1,0 +1,28 @@
+{
+  "id": "mock-mall-chunxi",
+  "name": "示例·春熙路商圈商场店",
+  "type": "mall",
+  "address": "成都市锦江区春熙路商圈（示例点位）",
+  "longitude": 104.0817,
+  "latitude": 30.657,
+  "aoi_id": "MOCK_AOI_CHUNXI_001",
+  "adcode": "510104",
+  "radius_m": 1000.0,
+  "wkt": null,
+  "month": "202609",
+  "city": "成都",
+  "business_district": "春熙路",
+  "is_mock": true,
+  "source": {
+    "kind": "mcp",
+    "label": "示例点位（mock，非真实地址解析）",
+    "url": null,
+    "retrieved_at": "2026-12-29T20:00:45+08:00",
+    "month": "202609",
+    "tool": "mock.resolve_sites",
+    "params": {},
+    "note": null,
+    "is_mock": true
+  },
+  "extra": {}
+}
