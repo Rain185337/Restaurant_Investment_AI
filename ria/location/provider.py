@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from ria.contracts import (
+    RiaNotFoundError,
     RiaUnavailableError,
     RiaValidationError,
     SiteSnapshot,
@@ -65,6 +66,7 @@ TOOL_POI_DETAIL = "amap_gapi_poi_query_category_brand_info"
 TOOL_REACH_WALK = "amap_gapi_site_reachable_walk"
 TOOL_REACH_DRIVE_RIDE = "amap_gapi_site_reachable_drive_ride"
 TOOL_PLACE_TEXT = "amap_v3_place_text"
+TOOL_FLOW_ADCODE_DAILY = "amap_gapi_month_adcode_flow_insight"
 
 # ---- 默认口径 ----
 DEFAULT_STATS_TYPE = "home"
@@ -74,12 +76,15 @@ DEFAULT_DAY_TYPES: tuple[tuple[str, str], ...] = (
     ("weekend", "weekend"),
     ("holiday", "holiday"),
 )
-DEFAULT_HOURS: tuple[int, ...] = (8, 11, 12, 17, 18, 19, 20)
+# P0-2：代表性早/午/下午茶/晚/夜宵时段（云睿小时接口支持逗号拼接多小时，单次调用不增加积分）
+DEFAULT_HOURS: tuple[int, ...] = (8, 9, 11, 12, 14, 15, 17, 18, 19, 20, 21)
 DEFAULT_REACH_MINUTES = 10
 REACH_MODES: tuple[str, ...] = ("walk", "bike", "drive")
 MAX_CANDIDATES = 5
 
 REAL_MCP_ENV = "RIA_REAL_MCP"
+# P0-1：同行政区基准（district_relative）默认关闭，避免额外消耗行政区客流 MCP 积分
+DISTRICT_BASELINE_ENV = "RIA_LOCATION_DISTRICT_BASELINE"
 INDEX_IS_NOT_PEOPLE_NOTE = "所有「指数」均为相对指数，不是人数；月级 / 月均天级 / 月均小时级数据非实时"
 
 _CIRCLE_WKT_RE = re.compile(
@@ -186,6 +191,12 @@ def _track_charge(method):
     return wrapper
 
 
+def _district_baseline_enabled() -> bool:
+    """是否附带行政区基准（默认关闭；仅显式 RIA_LOCATION_DISTRICT_BASELINE=1/true 时开启）。"""
+    flag = (os.getenv(DISTRICT_BASELINE_ENV) or "").strip().lower()
+    return flag in ("1", "true", "yes", "on", "y", "是", "开启")
+
+
 def _reach_modes_from_env() -> tuple[str, ...]:
     raw = (os.getenv("RIA_LOCATION_REACH_MODES") or "walk").strip().lower()
     modes = [m.strip() for m in raw.split(",") if m.strip()]
@@ -266,6 +277,14 @@ class BaseLocationProvider:
     ) -> CapabilityResult:  # pragma: no cover
         raise NotImplementedError
 
+    def district_traffic_baseline(self, adcode: str, month: str) -> dict[str, Any]:  # pragma: no cover
+        """可选扩展：同行政区月级客流基准（district_relative 校准用）。
+
+        返回 ``{"index": float, "month": "YYYYMM", "adcode": str, "source": SourceRef-dict, "note": str}``。
+        默认只在 ``RIA_LOCATION_DISTRICT_BASELINE=1`` 或显式调用时触发（真实模式会增加 1 次行政区查询）。
+        """
+        raise NotImplementedError
+
     # ---- 编排：一次取齐快照 ----
     def fetch_snapshot(self, site: SiteSpec, month: str) -> SiteSnapshot:
         """取点位月级快照：常驻客群 + 三档日型客流 + 小时客流 + 竞争 + 可达圈。"""
@@ -343,6 +362,21 @@ class BaseLocationProvider:
                 "walk_minutes": int(float(first_key)),
             }
 
+        snapshot_extra: dict[str, Any] = {
+            "provider": self.name,
+            "index_note": "指数为相对指数，不是人数；月均数据非实时",
+        }
+        # P0-1 可选增强：仅在显式开启且点位有 adcode 时附带同行政区月级客流基准（默认关闭，不额外耗积分）
+        if _district_baseline_enabled() and site.adcode:
+            try:
+                baseline = self.district_traffic_baseline(str(site.adcode), month)
+                if isinstance(baseline, Mapping) and baseline.get("index"):
+                    snapshot_extra["district_baseline"] = dict(baseline)
+                else:
+                    warnings.append("行政区基准未返回有效指数，district_relative 校准不可用")
+            except Exception as exc:  # noqa: BLE001 —— 可选增强失败不影响快照主流程
+                warnings.append(f"行政区基准获取失败（可选增强，已跳过）：{exc}")
+
         return SiteSnapshot(
             site=site,
             demographics=demographics,
@@ -356,7 +390,7 @@ class BaseLocationProvider:
             is_mock=bool(self.is_mock),
             month=month,
             warnings=_dedupe(warnings),
-            extra={"provider": self.name, "index_note": "指数为相对指数，不是人数；月均数据非实时"},
+            extra=snapshot_extra,
         )
 
     # ---- 公共辅助 ----
@@ -513,6 +547,62 @@ class MockLocationProvider(BaseLocationProvider):
                 f"内置示例数据按 {fixture_month} 口径整理，非实时；当前请求月份 {month} 与示例月份不同，数值不随月份变化"
             ]
         return []
+
+    # ---- 可选增强：同行政区月级客流基准（示例数据，仅在显式开启/调用时返回）----
+    def district_traffic_baseline(self, adcode: str, month: str) -> dict[str, Any]:
+        """示例行政区基准（mock）：取同 adcode 示例夹具的综合日指数 × 0.70 作为示例基准。
+
+        - 仅用于演示 ``district_relative`` 半校准；非真实行政区均值，带 ``is_mock=True`` 来源；
+        - 默认不会自动附加到快照（需 ``RIA_LOCATION_DISTRICT_BASELINE=1`` 或显式调用）。
+        """
+        month = v.validate_month(month)
+        code = str(adcode or "").strip()
+        if not code:
+            raise RiaValidationError("行政区代码 adcode 不能为空")
+        fixture = None
+        for fx in self._fixtures:
+            if str((fx.get("site") or {}).get("adcode") or "") == code:
+                fixture = fx
+                break
+        if fixture is None:
+            raise RiaNotFoundError(f"示例夹具中没有 adcode={code} 的行政区基准示例数据")
+        daily = fixture.get("daily_traffic") or {}
+        weights = {"workday": 0.70, "weekend": 0.25, "holiday": 0.05}
+        parts = [
+            float(nz.to_number(daily.get(key)) or 0.0) * weight
+            for key, weight in weights.items()
+            if nz.to_number(daily.get(key)) is not None
+        ]
+        if not parts:
+            raise RiaNotFoundError(f"示例夹具 adcode={code} 缺少日型客流，无法生成行政区基准示例")
+        weighted_index = sum(parts)
+        baseline_index = round(weighted_index * 0.70, 2)
+        # 示例口径：同时给出与示例点位同面积的基准密度（便于离线演示 district_relative 的同口径半校准）
+        site_block = fixture.get("site") or {}
+        radius_m = nz.to_number(site_block.get("radius_m"))
+        index_density = None
+        if radius_m is not None and float(radius_m) > 0:
+            area_km2 = 3.141592653589793 * (float(radius_m) / 1000.0) ** 2
+            index_density = round(baseline_index / area_km2, 4)
+        src = SourceRef.mcp(
+            tool="mock.district_baseline",
+            month=month,
+            label="示例行政区基准（mock，非真实行政区均值）",
+            is_mock=True,
+            params={"adcode": code, "ds": month},
+            note="示例行政区基准 = 同 adcode 示例点位综合日指数 × 0.70（模型示例，仅用于演示 district_relative 半校准）",
+        )
+        out = {
+            "index": baseline_index,
+            "month": month,
+            "adcode": code,
+            "scope": "district_example_mock",
+            "source": src.to_dict(),
+            "note": "示例数据（mock）：非真实行政区月级客流均值，仅用于离线演示 district_relative 半校准",
+        }
+        if index_density is not None:
+            out["index_density"] = index_density
+        return out
 
     # ---- 3 组能力 ----
     def demographics_profile(
@@ -1001,6 +1091,41 @@ class McpLocationProvider(BaseLocationProvider):
                 "resolver": "mcp_place_text",
             },
         )
+
+    @_track_charge
+    def district_traffic_baseline(self, adcode: str, month: str) -> dict[str, Any]:
+        """真实模式：调用 ``amap_gapi_month_adcode_flow_insight`` 取同行政区月级客流指数（计 1 次调用/积分）。
+
+        只在 ``RIA_LOCATION_DISTRICT_BASELINE=1``（自动附加）或显式调用时执行；
+        与 ``fetch_snapshot`` 一样受 ``RIA_REAL_MCP=0`` 硬关闭与缓存/额度保护约束。
+        """
+        month = v.validate_month(month)
+        code = str(adcode or "").strip()
+        if not code or not code.isdigit() or not (2 <= len(code) <= 6):
+            raise RiaValidationError(
+                f"行政区代码 adcode 非法：{adcode!r}（需为 2–6 位数字，如 510104）"
+            )
+        args = {"ds": month, "adcode": code, "dayType": "allday", "profile": "uv"}
+        payload = self._call_tool(TOOL_FLOW_ADCODE_DAILY, args)
+        query = nz.extract_query(payload)
+        index = nz.to_number(query.get("uv", query.get("uv_index"))) if isinstance(query, Mapping) else None
+        if index is None or index <= 0:
+            raise RiaUnavailableError(
+                f"行政区 {code} 月级客流基准返回缺少有效 uv 指数（月份 {month}）"
+            )
+        src = self._source(TOOL_FLOW_ADCODE_DAILY, month, args)
+        return {
+            "index": float(index),
+            "month": month,
+            "adcode": code,
+            "day_type": "allday",
+            "scope": "adcode_month_daily_index",
+            "source": src.to_dict(),
+            "note": (
+                f"云睿 MCP {TOOL_FLOW_ADCODE_DAILY}（adcode={code}, ds={month}, dayType=allday, profile=uv）；"
+                "指数为相对指数、月均数据非实时，不是人数"
+            ),
+        }
 
     @_track_charge
     def fetch_snapshot(self, site: SiteSpec, month: str) -> SiteSnapshot:

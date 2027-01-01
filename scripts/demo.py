@@ -50,7 +50,12 @@ from ria.contracts import (  # noqa: E402
 from ria.location import get_provider  # noqa: E402
 from ria.plans.service import PlanService  # noqa: E402
 from ria.report import apply_profile_rules, build_report, evaluate_risks  # noqa: E402
-from ria.revenue import estimate  # noqa: E402
+from ria.report.reverse_stress import (  # noqa: E402
+    evaluate_franchise_claim,
+    franchise_claim_from_params,
+)
+from ria.report.risks import classify_risk_tiers  # noqa: E402
+from ria.revenue import estimate, estimate_batch  # noqa: E402
 from ria.scenarios import build_plan_draft  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -194,9 +199,17 @@ def print_snapshot(snapshot: Any) -> None:
 
 
 def build_case(
-    store_type: str, dialogue: dict[str, Any], *, use_reference: bool, month: str
+    store_type: str,
+    dialogue: dict[str, Any],
+    *,
+    use_reference: bool,
+    month: str,
+    claim: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
-    """把对话确认结果接到场景模板、位置快照、营收模型、画像规则、测算与风险。"""
+    """把对话确认结果接到场景模板、位置快照、营收模型、画像规则、测算与风险。
+
+    ``claim``（可选）：品牌方招商宣称口径（P0-4 招商话术核验），只进入风险与报告对照，不影响测算数字。
+    """
     label = {"mall": "商场店 · 春熙路（示例）", "community": "社区店 · 建设路（示例）"}[store_type]
     profile = dialogue["profile"]
 
@@ -211,10 +224,10 @@ def build_case(
     params = replace(params, **overrides)
     # R3 口径：模板默认的成本参数是「示例默认值」，不是用户逐项核对的实际报价；
     # 界面测算页有「成本参数来源核对」勾选框（勾选后 defaults_used=False），此处保持未核对状态。
-    params = replace(
-        params,
-        extras={**dict(params.extras or {}), "defaults_used": True},
-    )
+    extras: dict[str, Any] = {**dict(params.extras or {}), "defaults_used": True}
+    if claim:
+        extras["franchise_claim"] = dict(claim)
+    params = replace(params, extras=extras)
 
     provider, site = pick_site(store_type)
     snapshot = provider.fetch_snapshot(site, month)
@@ -282,8 +295,116 @@ def print_estimate(case: dict[str, Any]) -> None:
     print(
         f"  假设 {len(est.assumptions)} 条 ｜ 来源 {len(est.sources)} 条 ｜ 警告 {len(est.warnings)} 条"
     )
+    extra = est.extra if isinstance(est.extra, dict) else {}
+    af = extra.get("audience_fit") if isinstance(extra.get("audience_fit"), dict) else {}
+    ts = extra.get("time_slot_fit") if isinstance(extra.get("time_slot_fit"), dict) else {}
+    pf = extra.get("price_tier_fit") if isinstance(extra.get("price_tier_fit"), dict) else {}
+    ca = extra.get("competition_analysis") if isinstance(extra.get("competition_analysis"), dict) else {}
+    print("  —— P0 位置特征诊断（模型假设/诊断，非实时、指数不是人数）——")
+    print(
+        f"  密度口径：{extra.get('site_index_density')}（{extra.get('density_basis')}；统计面积 {extra.get('scope_area_km2')} km²）"
+        f" ｜ 消费画像：{extra.get('consumption_profile_key')}（tilt {extra.get('consumption_tilt')}）"
+    )
+    if af:
+        print(
+            f"  客群-品类匹配：{af.get('status')} 得分 {af.get('score')} ｜ 温和系数 {af.get('factor')} ｜ "
+            + ("已计入日客流" if af.get("applied") else "仅诊断提示（默认不乘入日客流）")
+        )
+    if ts:
+        print(
+            f"  时段-业态对齐：{ts.get('status')} ｜ 对齐率 {ts.get('alignment_ratio')} ｜ "
+            f"覆盖率 {ts.get('coverage')} ｜ 等级 {ts.get('mismatch_level')}（采样不足时按 insufficient_hours 不误报）"
+        )
+    if pf:
+        print(
+            f"  餐饮价格带：期望消费 {pf.get('expected_dining_spend')} 元 ｜ 客单价锚点 {pf.get('anchor_aov')} 元 ｜ "
+            f"80% 累积上限 {pf.get('p80_upper_bound')} 元 ｜ 错配={pf.get('mismatch')}"
+        )
+    if ca:
+        print(
+            f"  竞争供需：demand_support={ca.get('demand_support')} ｜ 有效竞争负荷 {ca.get('effective_load')} ｜ "
+            f"集聚阶段 {ca.get('agglomeration_stage')}（{ca.get('agglomeration_label')}）"
+        )
     for warning in est.warnings[:2]:
         print(f"    ⚠ {warning}")
+
+
+def print_peer_batch(mall: dict[str, Any], community: dict[str, Any]) -> None:
+    """P0-1：多点位同口径相对校准（estimate_batch → peer_relative，半校准）。"""
+    print("  —— 多点位横向对比（estimate_batch，P0-1）——")
+    try:
+        ests = estimate_batch(
+            [mall["snapshot"], community["snapshot"]],
+            community["profile"],
+            community["params"],
+        )
+    except Exception as exc:  # 诊断输出失败不阻断演示
+        print(f"    （多点位对比生成失败，已跳过：{exc}）")
+        return
+    for label, est in zip((mall["label"], community["label"]), ests):
+        print(
+            f"    · {label}：校准 {est.calibration} ｜ 相对热度中位 {est.relative_heat.base:.3f}"
+            f"（区间 {est.relative_heat.low:.3f}~{est.relative_heat.high:.3f}）｜ 日客流中位 "
+            f"{est.daily_customers.base:,.1f} 人/日 ｜ 月营收中位 {est.monthly_revenue.base:,.0f} 元/月"
+        )
+    print(
+        "    · 说明：peer_relative 为半校准（未绑定真实参考店），围栏面积密度归一后按几何均值锚点 × 0.45 弹性；"
+        "适用于点位横向对比排序，单点绝对客流仍需参考店或实地计数核实。"
+    )
+
+
+def print_decision_support(case: dict[str, Any]) -> None:
+    """P0-4：三层决策门禁 + 逆向底线 + 招商话术核验（演示输出）。"""
+    risks = case["risks"]
+    gate = classify_risk_tiers(risks)
+    print("  —— 三层决策门禁（P0-4）——")
+    print(
+        f"    门禁状态：{gate.get('gate_label')}（红线拦截 {gate['counts']['hard_kill']} / "
+        f"可谈判优化 {gate['counts']['negotiable']} / 前置核实 {gate['counts']['verify_required']}）"
+    )
+    print(f"    说明：{gate.get('gate_text')}")
+    try:
+        from ria.report.reverse_stress import evaluate_reverse_stress
+
+        rs = evaluate_reverse_stress(
+            case["calc"], case["outcome"].params, profile=case["profile"], revenue=case["est"]
+        )
+    except Exception as exc:
+        print(f"    （逆向底线求解失败，已跳过：{exc}）")
+        return
+    rent = rs.get("rent") or {}
+    cust = rs.get("customers") or {}
+    runway = rs.get("cash_runway") or {}
+    print("  —— 逆向底线与安全边际（P0-4）——")
+    print(f"    目标回本（按风险偏好）：{rs.get('target_payback_months'):.0f} 个月")
+    if rs.get("max_affordable_rent") is not None:
+        print(
+            f"    最高可承受月租金（含押金联动）：{rs['max_affordable_rent']:,.2f} 元/月 ｜ 需降租 "
+            f"{rs.get('rent_gap', 0):,.2f} 元/月（约 {float(rs.get('rent_cut_pct') or 0):.0%}）"
+        )
+    else:
+        print(f"    最高可承受月租金：None（{rent.get('note')}）")
+    print(
+        f"    目标回本所需最低日客流：{rs.get('required_daily_customers')} 人/日 ｜ "
+        f"客流安全边际：{rs.get('safety_margin_pct')} ｜ 保本日客流 {cust.get('break_even_daily_customers')} 人/日"
+    )
+    print(
+        f"    营收压力情景（{runway.get('stress_revenue_ratio', 0.6):.0%} 营收）月净现金流："
+        f"{rs.get('stress_monthly_net_cashflow'):,.2f} 元/月 ｜ 流动资金存活月数：{rs.get('working_capital_runway_months')}"
+        f" ｜ 含预算缓冲：{rs.get('budget_buffer_runway_months')}"
+    )
+    claim_raw = franchise_claim_from_params(case["outcome"].params)
+    if claim_raw:
+        claim = evaluate_franchise_claim(claim_raw, case["calc"], case["est"], case["outcome"].params)
+        print("  —— 招商口径核验（照妖镜，P0-4）——")
+        print(
+            f"    宣称月营收 {claim.get('claimed_monthly_revenue')} 元 ｜ 相对模型（中位/高档）"
+            f"{claim.get('ratio_vs_base')} / {claim.get('ratio_vs_high')} 倍 ｜ 隐含坪效 {claim.get('implied_sales_per_sqm')} 元/㎡·月"
+        )
+        print(
+            f"    结论：{'明显偏乐观（触发 CLAIM_OVER_OPTIMISTIC）' if claim.get('over_optimistic') else '未明显偏离模型区间（仍需核实）'}"
+            f" ｜ 尽调：{claim.get('due_diligence')}"
+        )
 
 
 def print_rules_and_calc(case: dict[str, Any]) -> None:
@@ -484,6 +605,24 @@ def run_report(
         f"COST_DEFAULTS_USED 风险 {'有' if 'COST_DEFAULTS_USED' in risk_codes else '无'} ｜ "
         f"附录「参数来源声明」{'有' if '参数来源声明' in report.markdown else '无'}"
     )
+    gate = report.meta.get("decision_gate") or {}
+    rs = report.meta.get("reverse_stress") or {}
+    claim = report.meta.get("franchise_claim") or {}
+    print(
+        f"  P0 决策门禁：{gate.get('gate_label')}（红线 {gate.get('counts', {}).get('hard_kill', 0)} / "
+        f"可谈判 {gate.get('counts', {}).get('negotiable', 0)} / 前置核实 {gate.get('counts', {}).get('verify_required', 0)}）"
+        f" ｜ 三层门禁段 {'有' if '决策门禁（三层）' in report.markdown else '无'}"
+    )
+    print(
+        f"  逆向底线：目标回本 {rs.get('target_payback_months')} 个月 ｜ 最高可承受月租金 {rs.get('max_affordable_rent')} 元/月 ｜ "
+        f"目标客流 {rs.get('required_daily_customers')} 人/日 ｜ 逆向底线段 {'有' if '逆向底线与安全边际' in report.markdown else '无'}"
+    )
+    if claim.get("provided"):
+        print(
+            f"  招商口径核验：{'明显偏乐观（CLAIM_OVER_OPTIMISTIC）' if claim.get('over_optimistic') else '未明显偏离'} ｜ "
+            f"偏离（中位/高档）{claim.get('ratio_vs_base')}/{claim.get('ratio_vs_high')} 倍 ｜ 招商核验段 "
+            f"{'有' if '招商口径核验' in report.markdown else '无'}"
+        )
     print(f"  Markdown 长度：{len(report.markdown)} 字符")
     if report_path is not None:
         report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -544,10 +683,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print_snapshot(community["snapshot"])
     print_estimate(community)
     print_rules_and_calc(community)
+    print_peer_batch(mall, community)
+    print_decision_support(community)
 
-    # 案例 3：社区店 + 参考店校准（同尺度示例参考店）
+    # 案例 3：社区店 + 参考店校准（同尺度示例参考店）+ 招商宣称核验示例
     _step("5/8", "参考店校准示例（示例参考店：日客流 150 人，参考店指数 = 该站点日均指数）")
-    community_ref = build_case("community", community_dialogue, use_reference=True, month=month)
+    community_ref = build_case(
+        "community",
+        community_dialogue,
+        use_reference=True,
+        month=month,
+        claim={
+            "monthly_revenue": 150000.0,
+            "payback_months": 8.0,
+            "source_note": "演示示例：品牌方招商会宣称口径（非真实招商材料）",
+        },
+    )
+
     ref = community_ref["profile"].reference_store
     print(
         f"  示例参考店：日客流 {ref.daily_customers:.0f} 人 ｜ 客单价 {ref.average_order_value:.0f} 元 ｜ "
@@ -555,6 +707,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     print_estimate(community_ref)
     print_rules_and_calc(community_ref)
+    print_decision_support(community_ref)
 
     # 方案库 / 对比 / 回退 / 应用
     _step("6/8", "方案保存 / 对比 / 回退 / 确认后应用（T5 SQLite 方案库，不污染真实库）")
@@ -568,6 +721,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print("  · mock 示例数据：位置快照来自 ria/location/fixtures/*.json，非真实 MCP 返回、非实时。")
     print("  · 指数不是人数：日型/小时客流指数仅用于相对热度与校准，日客流为估算区间。")
     print("  · 默认未校准：相对热度 = 1.0 并给出警告；参考店校准需与候选点同口径同尺度。")
+    print("  · P0-1 多点位横向对比：estimate_batch → peer_relative（按围栏面积密度归一，夹紧半校准）。")
+    print("  · P0-2 位置特征诊断：餐饮价格区间桶 / 客群-品类匹配 / 时段对齐（采样不足不误报）。")
+    print("  · P0-3 供需分母竞争：高客流核心商圈的竞争惩罚更轻（有效竞争负荷），并检测同品牌蚕食。")
+    print("  · P0-4 三层决策门禁 + 逆向底线（最高可承受月租金/目标客流/现金存活月数）+ 招商口径核验。")
     print("  · 画像规则只调整建议参数（爬坡/管理成本/悲观情景），不改变确定性财务公式。")
     print("  · 成本参数初始为示例默认值（defaults_used=True → COST_DEFAULTS_USED 风险与参数来源声明）；")
     print("    在界面「测算与方案对比」勾选「成本参数来源核对」后转用户确认（defaults_used=False）。")

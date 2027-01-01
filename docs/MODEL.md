@@ -30,10 +30,14 @@
 | 参数来源标注（`defaults_used`） | `ria/calc/engine.py::_defaults_used`、`_item_source`、`USER_PARAMS_LABEL`、`DEFAULTS_USED_SOURCE_LABEL` |
 | 服务入口 `compute()` | `ria/calc/engine.py::compute` |
 | 位置→营收模型 `estimate()` | `ria/revenue/model.py::estimate` 及 `_compute_*` 内部函数 |
-| 品类基准与模型默认系数 | `ria/revenue/benchmarks.py::CATEGORY_BENCHMARKS`、`DEFAULT_MODEL_CONFIG` |
+| P0-1 相对校准（面积密度 / peer / district）与批量入口 | `ria/revenue/model.py::_compute_scope_area_km2`、`_compute_site_density`、`_peer_calibration`、`_district_calibration`、`estimate_batch`；`ria/location/provider.py::district_traffic_baseline`（`RIA_LOCATION_DISTRICT_BASELINE=1` 才自动附带） |
+| P0-2 价格区间桶 / 客群匹配 / 时段对齐 | `ria/revenue/fit.py`（`evaluate_audience_fit`、`evaluate_time_slot_fit`、`compute_price_bucket_profile`、`evaluate_price_tier_fit`）、`config/category_profiles.yaml`、`ria/revenue/model.py::_compute_consumption_profile` |
+| P0-3 供需分母竞争 / 同品牌蚕食 | `ria/revenue/model.py::_compute_competition`（`demand_support` / `effective_load` / 集聚阶段）、`_compute_self_cannibalization` |
+| P0-4 三层门禁 / 逆向保本 / 招商核验 | `ria/report/risks.py::classify_risk_tiers`、`RISK_CODES`；`ria/report/reverse_stress.py::evaluate_reverse_stress / max_affordable_rent / cash_runway_under_stress / evaluate_franchise_claim`；`config/profile_rules.yaml::risk_tiers / reverse_stress / franchise_claim` |
+| 品类基准与模型默认系数 | `ria/revenue/benchmarks.py::CATEGORY_BENCHMARKS`、`DEFAULT_MODEL_CONFIG`（含 P0 新增键）、`NON_NUMERIC_OVERRIDE_KEYS` |
 | 场景模板（商场店/社区店） | `config/scenarios.yaml` → `ria/scenarios/templates.py::list_templates / get_template / build_plan_draft` |
 | 画像规则 | `config/profile_rules.yaml` → `ria/report/rules.py::apply_profile_rules` |
-| 风险规则（16 类） | `config/profile_rules.yaml` → `ria/report/risks.py::evaluate_risks`、`defaults_used_flag` |
+| 风险规则（21 类）+ 三层门禁分类 | `config/profile_rules.yaml` → `ria/report/risks.py::evaluate_risks`、`classify_risk_tiers`、`RISK_CODES`、`defaults_used_flag` |
 | 建议/免责/措辞软化 | `ria/report/advice.py::DISCLAIMER`、`worst_case_cash_need`、`conditional_statements`、`soften_absolute_wording` |
 | 报告构建（标题回退 / 参数来源声明 / 对比表软化） | `ria/report/builder.py::build_report / to_markdown / render_markdown`、`_resolve_report_subject`、`_collect_assumptions`、`_build_comparison_section` |
 | 方案库/对比 | `ria/plans/service.py::PlanService`、`ria/plans/compare.py::build_comparison` |
@@ -43,10 +47,11 @@
 ```python
 from ria.calc import compute            # compute(params, profile=None, *, revenue_inputs=None, level="base") -> CalcResult
 from ria.calc import validate_params    # validate_params(params, *, allow_zero_order_value=False) -> CostParams
-from ria.revenue import estimate        # estimate(snapshot, profile, params=None, reference_store=None) -> RevenueEstimate
+from ria.revenue import estimate, estimate_batch  # estimate(snapshot, profile, params=None, reference_store=None) / estimate_batch(snapshots, profile, ...)
 from ria.scenarios import build_plan_draft
 from ria.report import apply_profile_rules, evaluate_risks, build_report
-from ria.report.risks import defaults_used_flag   # 参数底值是否示例默认值（params.extras → calc.params_snapshot 回落）
+from ria.report.risks import defaults_used_flag, classify_risk_tiers, RISK_CODES
+from ria.report.reverse_stress import evaluate_reverse_stress, evaluate_franchise_claim
 ```
 
 ---
@@ -256,15 +261,24 @@ from ria.report.risks import defaults_used_flag   # 参数底值是否示例默�
 - 高峰时段：`hourly_traffic` 中小时指数 ≥ 峰值 × 80% 的小时（`_compute_peak_hours`，阈值可覆盖）；
   结果写入 `extra["hourly_peak_hours"] / extra["peak_hour_share"]` 与假设文字，**不直接换算人数**。
 
-### 4.3 校准优先级与公式（日客流）
+### 4.3 校准优先级与公式（日客流，P0-1 五级阶梯）
 
 | 优先级 | `calibration` | 条件 | 日客流公式 |
 |---|---|---|---|
 | 1 | `reference_store` | 参考店 `daily_customers > 0` 且 `traffic_index > 0`，候选点日均指数 > 0 | 未修正日客流 = 参考店日客流 × (候选点日均指数 ÷ 参考店指数)；再乘竞争修正、可达修正；区间含参考店 ±15% |
-| 2 | `category_benchmark` | 存在**显式锚点**且综合日指数 > 0（或显式 opt-in 品类配置锚点） | 品类基准日客流区间 × 相对热度 × 竞争修正 × 可达修正 |
-| 3 | `uncalibrated`（**默认**） | 无参考店、无显式锚点（或显式锚点无效） | 品类基准日客流区间 × **1.0** × 竞争修正 × 可达修正；`capture_rate=None`；必须给未校准 warning |
+| 2 | `category_benchmark` | 存在**显式锚点**且综合日指数 > 0（或显式 opt-in 品类配置锚点） | 品类基准日客流区间 × 相对热度（弹性 0.80，夹紧 0.2~5.0，±15%）× 竞争修正 × 可达修正 |
+| 3 | `peer_relative`（**P0-1 新增**，`estimate_batch` 或 `params.extras["revenue_model"]["peer_index_densities"]` ≥2 个同月同口径对照点） | 多候选点同口径相对校准：`相对热度 = clamp(clamp(密度 ÷ 对照集合密度几何均值, 0.25, 4.0)^0.45, 0.55, 1.85)`，区间 ±18%；`capture_rate=None`；必给半校准 warning（适用于点位横向对比排序，单点绝对客流仍需参考店或实地计数核实） |
+| 4 | `district_relative`（**P0-1 新增**） | `snapshot.extra["district_baseline"]` 含同口径 `index_density` 或 `index`（+ 面积/月/来源）；月份一致；保守弹性 0.45、夹紧 0.55~1.85、±18%；`capture_rate=None`；半校准 warning；mock 示例基准仅在 `RIA_LOCATION_DISTRICT_BASELINE=1` 时附带（默认关闭，不额外耗积分） |
+| 5 | `uncalibrated`（**单点默认**） | 无参考店、无显式锚点、无对照点、无行政区基准（或基准无效/跨月/口径不一致） | 品类基准日客流区间 × **1.0** × 竞争修正 × 可达修正；`capture_rate=None`；必须给未校准 warning（D1 防呆底线：单点默认仍为 uncalibrated、relative_heat=1.0） |
 
-- 出处：`ria/revenue/model.py::_compute_daily_customers`、`_resolve_anchor`。
+- 出处：`ria/revenue/model.py::_resolve_calibration`、`_peer_calibration`、`_district_calibration`、`estimate_batch`、`_resolve_anchor`。
+- **围栏面积密度归一化（P0-1）**：`site_index_density = 综合日指数 ÷ scope_area_km2`；
+  面积优先取 `snapshot.extra/site.extra["scope_area_km2"]` → `CIRCLE(...)` WKT（半径米）→ `POLYGON(...)` WKT（经纬度等距投影 + 鞋带公式）→ `radius_m`；
+  纯 AOI 无面积元数据时退回原始指数（`density_basis="raw_index"`）并在 peer/district 分支给出「统计范围面积缺失，按原始指数比较，口径可能存在尺度差异」警告。
+  示例（mock 夹具）：春熙路 1km 围栏 ≈ 337,559 指数/km² vs 建设路 0.5km 围栏 ≈ 122,470 指数/km²（密度比约 2.76×，消除了 4× 几何面积偏差）。
+- **批量入口**：`ria.revenue.estimate_batch(snapshots, profile, params=None, reference_store=None) -> list[RevenueEstimate]`：
+  对每个快照取同批次中同月份、同 `density_basis`、密度有效的全部候选点（含自身，≥2 个）作为对照集合，经 `peer_index_densities` 传入 `estimate()`；
+  不修改调用方 `params`；参考店 / 显式锚点优先级仍高于 `peer_relative`。
 - **参考店校准**（`calibration="reference_store"`）：
   - 参考店指数视为「日均指数」（与 `snapshot_traffic_index` 同口径：`daily_traffic` 各日型均值 / `uv_index`），不做营业日历加权；
   - `low = 未修正 × (1−15%) × comp.low × reach.low`，`base = 未修正 × comp.base × reach.base`，`high = 未修正 × (1+15%) × comp.high × reach.high`；
@@ -285,19 +299,28 @@ from ria.report.risks import defaults_used_flag   # 参数底值是否示例默�
   `estimate` 不会因上游 `params.daily_customers / average_order_value == 0` 而启用隐式锚点：客单价只用参考店 / 用户输入（>0）/ 品类基准，
   日客流按上表三档优先级决定。
 
-### 4.4 竞争修正（竞争增强不抬高营收）
+### 4.4 竞争修正（P0-3 供需分母 + 竞争增强不抬高营收 + 同品牌蚕食）
 
 ```
-load  = 实际密度 ÷ 参考密度(6.0 个/km²)        # 缺失密度时用 数量 ÷ 参考数量(20 个)
-excess = max(0, load − 1)
-base  = clamp(1 / (1 + 0.12 × excess), 0.70, 1.0)
-low   = max(0.70, base × 0.92) ；high = min(1.0, base × 1.08)
+raw_load       = 实际密度 ÷ 参考密度(6.0 个/km²)          # 缺失密度时用 数量 ÷ 参考数量(20 个)
+demand_support = clamp(relative_heat_base ** 0.60, 0.60, 2.50)   # P0-3：客流分母（相对热度越高惩罚越轻）
+effective_load = raw_load ÷ demand_support
+base           = clamp(1 / (1 + 0.12 × max(0, effective_load − 1)), 0.70, 1.0)
+low = max(0.70, base × 0.92) ；high = min(1.0, base × 1.08)
 ```
 
 - 出处：`ria/revenue/model.py::_compute_competition`；默认系数在 `DEFAULT_MODEL_CONFIG`
   （`competition_reference_density_per_km2=6.0`、`competition_reference_count=20.0`、`competition_elasticity=0.12`、
-  `competition_floor=0.70`、`competition_band=0.08`）。
-- 低于参考密度**不给奖励**（=1.0），高于参考密度才温和下调；任意档位随竞争增强单调不增；下限 0.70。
+  `competition_floor=0.70`、`competition_band=0.08`、`competition_demand_gamma=0.60`、`competition_demand_min=0.60`、`competition_demand_max=2.50`）。
+- **两条数学性质**：① `relative_heat_base == 1.0`（单点未校准或固定客流）时 `demand_support = 1.0`、`effective_load = raw_load`，与原公式逐位一致；
+  ② 固定客流时竞争增强 → 系数严格单调不增且 ≤ 1.0；跨商圈比较时，高客流核心商圈因 `demand_support > 1.0`，竞争惩罚显著轻于同密度的低客流商圈。
+- **四档集聚状态**（写入 `RevenueEstimate.extra["competition_analysis"]["agglomeration_stage"]`）：
+  `sparse_unproven`（密度 < 2.0/km²，供给稀少需求待验证）→ `healthy_cluster`（密度 ≥2.0 且 effective_load ≤1.5，良性集聚）
+  → `crowded`（1.5 < effective_load ≤ 3.0，竞争拥挤）→ `oversaturated`（effective_load > 3.0，过密内卷）。
+- **同品牌蚕食**（`_compute_self_cannibalization` → `extra["self_cannibalization"]`）：扫描 `competition.items`，按 `profile.brand`/`params.brand_name`
+  （规范化子串/名称匹配，忽略空白标点；占位词「待定/未定/…」不扫描）统计 500m / 1000m 内同品牌门店数；缺失 `distance_m` 且统计半径 ≤1000m 时计入 1000m 桶；
+  500m 内 ≥1 家 → `SELF_CANNIBALIZATION(high)`；500m 内 0 家但 1000m 内 ≥2 家 → `medium`。
+- 低于参考密度**不给奖励**（=1.0），高于参考密度才温和下调；下限 0.70。
 - 缺失竞争数据 → 修正 = 1.0 + warning；说明文字固定注明「点位数量可能包含同一商场分区，不代表独立门店数」。
 
 ### 4.5 可达修正（步行覆盖）
@@ -315,18 +338,26 @@ low/high = base × (1 ∓ 5%)
 
 ```
 锚点优先级：参考店 average_order_value（>0，±10%）> 用户输入 params.average_order_value（>0，±10%）> 品类基准区间
-消费画像倾斜度 tilt = (p_high − p_low) ÷ Σp        # 优先 dining_consumption_level，其次 consumption_level
+消费画像（优先 dining_consumption_level，其次 consumption_level）：
+  分支 1（high/low 标签，兼容既有）：tilt = (p_high − p_low) ÷ Σp
+  分支 2（价格区间桶，P0-2 新增）：解析 0-49 / 50-99 / 100-199 / 500- / ≤30 / ≥200
+    桶中值：区间 (a+b)/2；开放上限 [a,∞) 取 1.25a；开放下限 [0,b] 取 0.5b
+    期望餐饮消费 E = Σ p_i·m_i；低消费占比 = Σ(mid ≤ 50)；高消费占比 = Σ(mid ≥ 100)
+    等效 tilt = 高消费占比 − 低消费占比
 factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
 客单价区间 = 锚点区间 × factor
+价格带错配诊断（fit.evaluate_price_tier_fit → extra["price_tier_fit"]）：
+  锚点客单价 > E × 1.60 或 > 商圈 80% 消费累积上限 → mismatch=True → 风险 PRICE_TIER_MISMATCH
 ```
 
 > 上游默认把 `params.average_order_value` 置 0（界面/CLI 不把示例基线当用户锚点）→ 走「品类基准区间 × 消费画像」；
 > 提供同口径参考店且给出客单价时，参考店客单价优先作锚点（未给客单价则仍取品类基准）。
 
-- 出处：`ria/revenue/model.py::_compute_aov`、`_consumption_tilt`；系数在 `DEFAULT_MODEL_CONFIG`
-  （`aov_consumption_strength=0.30`、`aov_max_adjustment=0.18`、`aov_user_band=0.10`、`aov_reference_band=0.10`）。
-- 无消费画像 → `factor = 1` + warning；`dining_consumption_level` 若为价格段桶键（如 `0-49/50-99`）且无 high/low 标签时，
-  回落到 `consumption_level`（T2 夹具实测走该回落，已在 `docs/notes/T3.md` 注明）。
+- 出处：`ria/revenue/model.py::_compute_aov`、`_compute_consumption_profile`；`ria/revenue/fit.py::compute_price_bucket_profile / evaluate_price_tier_fit`；
+  系数在 `DEFAULT_MODEL_CONFIG`（`aov_consumption_strength=0.30`、`aov_max_adjustment=0.18`、`aov_user_band=0.10`、`aov_reference_band=0.10`、
+  `price_tier_low_max=50`、`price_tier_high_min=100`、`price_tier_mismatch_ratio=1.60`、`price_tier_p80_share=0.80`、`price_tier_open_upper_factor=1.25`、`price_tier_open_lower_factor=0.50`）。
+- 无消费画像 → `factor = 1` + warning；T2 真实返回的 `dining_consumption_level` 为价格区间桶 → 走分支 2
+  （`extra["consumption_profile_key"] == "dining_consumption_level"`，不再回落到 consumption_level）；high/low 标签用例行为不变。
 - 定位：客单价只做**有限**倾斜（上限 ±18%），不是精确预测。
 
 ### 4.7 月营收与营业天数
@@ -366,6 +397,28 @@ factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
   `peak_hour_threshold_ratio`、`operating_days_default`。
 - 显式锚点别名：`anchor_traffic_index / anchor_index / benchmark_traffic_index / city_average_traffic_index`；
   opt-in：`use_category_anchor=True`；自定义品类基准：`category_benchmark={label, daily_customers:{low,base,high}, average_order_value:{...}, anchor_traffic_index?}`。
+
+---
+
+### 4.10 P0-2 客群匹配度 / 时段对齐 / 价格带诊断（`ria/revenue/fit.py` + `config/category_profiles.yaml`）
+
+- **客群-品类匹配度**（`evaluate_audience_fit(snapshot, category_key, profile_cfg)` → `extra["audience_fit"]`）：
+  - 子项得分 ∈ [0,1]：年龄 = clamp(目标年龄段占比 ÷ `target_age_benchmark_share`, 0, 1)；
+    偏好 = clamp(命中 `preference_keys` 占比 ÷ `preference_benchmark_share`, 0, 1)；
+    TGI = clamp((目标年龄段平均 TGI − 0.50) ÷ (1.50 − 0.50), 0, 1)。
+  - 加权得分 `score = Σ w_i·得分_i`（默认权重 年龄 0.45 / 偏好 0.35 / TGI 0.20）；缺失子维度按可用维度重归一化权重；全部缺失 → `status="insufficient_data"`、`score=None`、`factor=1.0`。
+  - 温和系数 `factor = 0.90 + (1.10 − 0.90) × score ∈ [0.90, 1.10]`。
+  - **默认仅诊断提示**（`DEFAULT_MODEL_CONFIG["enable_audience_adjustment"]=0.0`，不乘入日客流）；
+    显式 `params.extras["revenue_model"]["enable_audience_adjustment"]=True` 时才把 `factor` 乘入日客流（`extra["audience_fit"]["applied"]=True`）。
+  - `score < 0.45` → `AUDIENCE_MISMATCH(medium)`；`< 0.30` → `high`（阈值 `config/profile_rules.yaml::risks.audience`）。
+- **时段-业态对齐**（`evaluate_time_slot_fit(snapshot, category_key, profile_cfg)` → `extra["time_slot_fit"]`）：
+  - `coverage = |采样小时 ∩ primary_hours| ÷ |primary_hours|`；
+  - **防误判守卫**：采样小时 < 4 或 `coverage < 0.30` → `status="insufficient_hours"`、`mismatch_level="none"` + 核实提示，**绝不误报** `TIME_SLOT_MISMATCH`；
+  - 覆盖充分：`alignment_ratio = 主营时段指数均值 ÷ 全部采样小时指数均值`；`< 0.75` → `TIME_SLOT_MISMATCH(medium)`，`< 0.55` → `high`（`risks.time_slot`）。
+  - T2 位置层 `DEFAULT_HOURS` 已扩充为 `(8, 9, 11, 12, 14, 15, 17, 18, 19, 20, 21)`（云睿小时接口支持逗号拼接多小时，单次调用不增加积分）。
+- **餐饮价格带匹配**：见 §4.6（`extra["price_tier_fit"]`；`PRICE_TIER_MISMATCH` 触发条件为 `mismatch=True`）。
+- 配置 `config/category_profiles.yaml` 覆盖 7 个品类（milk_tea / coffee / fast_food / hotpot / breakfast / bakery / generic），
+  逐品类给出目标年龄段、基准占比、偏好键、主营时段、`crowd_bias`；为示例假设配置，可被上层覆盖（路径可用 `RIA_CATEGORY_PROFILES_PATH` 重定向）。
 
 ---
 
@@ -435,7 +488,8 @@ factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
 ## 7. 风险规则表（T6：`config/profile_rules.yaml::risks` → `ria/report/risks.py::evaluate_risks`）
 
 阈值全部在 `config/profile_rules.yaml::risks`（改 YAML 即改行为，代码不硬编码阈值）；输出按严重级 `high → medium → low` 排序（同级保持规则顺序）。
-共 **16 类**风险码（`config/profile_rules.yaml::risks.severities` 给出默认严重级；`COST_DEFAULTS_USED` 为 R3 新增）。
+共 **21 类**风险码（`config/profile_rules.yaml::risks.severities` 给出默认严重级；`COST_DEFAULTS_USED` 为 R3 新增，
+`PRICE_TIER_MISMATCH / AUDIENCE_MISMATCH / TIME_SLOT_MISMATCH / SELF_CANNIBALIZATION / CLAIM_OVER_OPTIMISTIC` 为 P0 新增；常量 `ria/report/risks.py::RISK_CODES`）。
 
 | code | 严重级 | 触发条件 | 核实建议（suggestion 要点） |
 |---|---|---|---|
@@ -455,6 +509,11 @@ factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
 | `MOCK_DATA` | medium | snapshot / revenue / calc 任一来源 `is_mock=True`（含 `snapshot.site.is_mock`） | 配置云睿 MCP 并切换 `LOCATION_PROVIDER=mcp` 重新取数，或实地计数 |
 | `UNCONFIRMED_FIELDS` | medium | `unconfirmed_fields` 非空 | 逐项确认或修改 AI 推断字段后再生成最终版本 |
 | `COST_DEFAULTS_USED` | medium | 参数底值来自表单示例默认值：`CostParams.extras["defaults_used"]` 为真（`params` 未携带该标记时回落 `calc.params_snapshot["extras"]["defaults_used"]`；`ria/report/risks.py::defaults_used_flag`） | 按实际加盟合同、租金/押金报价、装修与设备报价、当地人工行情逐项核实，并在测算页勾选「成本参数来源核对」后重新测算（`defaults_used=False` 后该风险消失） |
+| `PRICE_TIER_MISMATCH` | medium | `revenue.extra["price_tier_fit"]["mismatch"]` 为真（客单价锚点 > 商圈期望餐饮消费 ×1.6 或 > 80% 消费累积上限） | 按实际菜单与周边同类门店实收客单价核实；必要时调整产品/价格带或更换更匹配客群的商圈 |
+| `AUDIENCE_MISMATCH` | medium（得分 <0.30 → high） | `revenue.extra["audience_fit"]["score"] < 0.45`（`risks.audience.medium_below` / `high_below`） | 复核年龄结构/餐饮偏好/TGI 与目标客群假设；调整品类定位或更换更匹配客群的点位 |
+| `TIME_SLOT_MISMATCH` | medium（对齐率 <0.55 → high） | `revenue.extra["time_slot_fit"]` 为 `status="ok"` 且 `alignment_ratio < 0.75`；`insufficient_hours`（采样 <4 小时或覆盖率 <0.30）**不触发** | 核实早/午/晚各时段实地客流与营业时间；调整营业时段/产品结构或更换点位 |
+| `SELF_CANNIBALIZATION` | high（500m 内 ≥1 家）；medium（仅 1000m 内 ≥2 家） | `revenue.extra["self_cannibalization"]`（同品牌近距门店扫描；品牌为占位词不触发） | 核实加盟合同区域保护半径与品牌已开门店/规划门店；取得品牌方书面确认后再签约 |
+| `CLAIM_OVER_OPTIMISTIC` | medium | `CostParams.extras["franchise_claim"]` 存在且 `evaluate_franchise_claim` 判定过度乐观（宣称月营收 > 模型高档区间，或宣称回本 < 乐观情景回本 ×0.85） | 要求品牌方提供 3 家普通（非标杆）门店近 6 个月真实 POS 流水与水电单，并以实地客流/实际报价自行重算 |
 
 - 每条 `RiskItem` 含 `code / title / severity / evidence / message / suggestion / value / source`；
   不修改入参，兼容契约对象与字典；`params=None` 时回落 `calc.params_snapshot`。
@@ -476,6 +535,37 @@ factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
   忽略空白与中英文标点差异）；全部缺失/占位时回退 `餐饮项目`。即品牌写「待定」、品类为「奶茶」→ 标题「奶茶 开店投资分析报告」；
   真实品牌（如「CoCo都可」「7-11」）原样保留；`meta["report_subject"]` 记录取值。
 
+### 7.1 三层决策门禁（`config/profile_rules.yaml::risk_tiers` → `ria/report/risks.py::classify_risk_tiers`）
+
+- 全部 21 类风险码 100% 映射到三层（无遗漏）：**🔴 红线拦截 `hard_kill`**、**🟡 可谈判优化 `negotiable`**、**🔵 前置核实 `verify_required`**；
+  部分码按 severity 分流（`severity_codes`）：`RENT_RATIO_HIGH`（high→红线 / medium→可谈判）、`SELF_CANNIBALIZATION`、`TIME_SLOT_MISMATCH`、`AUDIENCE_MISMATCH` 同理。
+- 门禁状态优先级：`red_blocked`（存在 hard_kill）> `amber_negotiate`（存在 negotiable）> `blue_verify_first`（存在 verify_required）> `green_conditional`。
+- 输出写入 `ReportData.meta["decision_gate"]`（`gate_status / gate_label / gate_text / counts / hard_kill / negotiable / verify_required / tier_labels`），
+  并在报告「风险与核实清单」追加「决策门禁（三层）」表与摘要句（Markdown 含 `决策门禁（三层）`）。
+
+### 7.2 逆向保本与现金存活月数（`ria/report/reverse_stress.py`）
+
+设稳态月营收 `R`、变动成本率 `v`（食材+税费+平台佣金+品牌权益金，由 `(monthly_total_cost − fixed_monthly_costs) / monthly_revenue` 反推，与 `compute()` 口径一致）、
+月贡献毛利 `M = R(1−v)`、固定成本（不含租金）`F0`、初始投入（不含租金押金）`I0`、押金月数 `d`、目标回本 `T`（按风险偏好取 `risks.payback_threshold_months`：保守 24 / 均衡 36 / 进取 48）：
+
+- **最大可承受月租金（含押金联动）**：`r_max = (T·(M − F0) − I0) ÷ (T + d)`；若 `r_max ≤ 0` 或 `M − F0 ≤ 0` → `None` + 中文说明「即使免租…」；
+  同时给出 `rent_gap = max(0, 当前租金 − r_max)`、`rent_cut_pct`。把 `r_max` 代回 `compute()` 的静态回本与 `T` 偏差 < 0.01 个月（AC-7）。
+- **目标回本所需最低日客流**：`Q_target = (F_total + I_total ÷ T) ÷ (days × AOV × (1−v))`；
+  **客流安全边际** = `(Q_base − Q_break_even) ÷ Q_base`（负值表示中位预估低于保本线）。
+- **低谷期现金存活月数**：压力营收系数 `α = 0.60`（`config/profile_rules.yaml::reverse_stress.stress_revenue_ratio`）；
+  压力月净现金流 `CF = R·α·(1−v) − F_total`；若 `CF < 0`：`流动资金存活月数 = working_capital ÷ (−CF)`，
+  `含预算缓冲 = (working_capital + budget_remaining) ÷ (−CF)`；`CF ≥ 0` 则标注「该压力情景下无月度现金净流出」。
+- 输出写入 `ReportData.meta["reverse_stress"]`，并在报告「回本与保本」追加「逆向底线与安全边际（P0-4）」表（含来源 `[S#]`）。
+
+### 7.3 品牌方招商话术核验（`evaluate_franchise_claim`）
+
+- 输入：`CostParams.extras["franchise_claim"]`（可选 `daily_customers / monthly_revenue / payback_months / source_note`；仅给日客流时按 `日客流 × AOV × 营业天数` 折算月营收）。
+- 输出：宣称月营收、相对模型中位/高档偏离倍数（`ratio_vs_base / ratio_vs_high`）、隐含月坪效（`声称月营收 ÷ 面积`）、
+  对比模型乐观情景回本；当宣称月营收 > 模型高档区间 或 宣称回本 < 乐观回本 × 0.85（`franchise_claim.payback_ratio`）→ 触发 `CLAIM_OVER_OPTIMISTIC`。
+- 报告「风险与核实清单」追加「招商口径核验（照妖镜）」表与尽调要求（3 家普通门店近 6 个月真实 POS 流水与水电单），
+  `ReportData.meta["franchise_claim"]` 记录结构化结果；所有文案经 `soften_absolute_wording`（禁用词 0 命中）。
+- 界面：测算页「招商口径核验（可选）」三个输入（宣称日客流/月营收/回本月数）→ 写入 `params.extras["franchise_claim"]`（仅对照，不进入确定性测算）。
+
 ---
 
 ## 8. 默认值与配置来源（均为示例参考，需按当地实际核实）
@@ -484,9 +574,10 @@ factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
 |---|---|---|---|
 | `config/cost_defaults.yaml` | 41 个成本项默认值、行业经验参考区间（`items.*.range`）、来源说明、`default_depreciable_asset_keys` | T1 | 默认值必须与 `CostParams` 一致；参考区间为**离线整理的行业经验示例**，不是权威统计；`store_type_defaults` 为空（店型差异在 `scenarios.yaml`） |
 | `config/scenarios.yaml` | 商场店/社区店场景模板（14 个数值区间 + 6 个结构段落 + 来源） | T3 | 全部 `kind=assumption` 模型假设；可编辑；非真实报价 |
-| `config/profile_rules.yaml` | 画像规则与风险阈值、结论建议参数、`advice.defaults_used` 声明文案 | T6 | 阈值/数值全部在 YAML；`risks.severities` 给出 16 个风险码默认严重级（含 `cost_defaults_used: medium`）；`advice.default_verifications` 不含禁用词 |
+| `config/profile_rules.yaml` | 画像规则与风险阈值、三层门禁映射（`risk_tiers`）、逆向压力参数（`reverse_stress`）、招商核验比例（`franchise_claim`）、结论建议参数、`advice.defaults_used` 声明文案 | T6 | 阈值/数值全部在 YAML；`risks.severities` 给出 21 个风险码默认严重级（含 P0 新增 5 类）；`risk_tiers` 覆盖全部 21 类并给出 4 种门禁状态文案；`risks.audience / risks.time_slot / risks.self_cannibalization` 为 P0 阈值；`advice.default_verifications` 不含禁用词 |
+| `config/category_profiles.yaml` | P0-2 品类客群画像与主营时段（7 个品类：milk_tea / coffee / fast_food / hotpot / breakfast / bakery / generic） | T3（`ria/revenue/fit.py`） | 目标年龄段/基准占比/偏好键/主营时段/`crowd_bias` 均为**示例假设配置**；权重与阈值在 `DEFAULT_MODEL_CONFIG`（`audience_* / time_slot_*`） |
 | `config/location_codes.yaml` | 餐饮/购物分类代码子集 + 中文别名 + 来源/验证标注 | T2 | 仅 `050300`（探测实测）与 `060101`（HTML 官方示例）标 `verified: true`；品牌代码未收录（不臆造） |
-| `ria/revenue/benchmarks.py` | 品类基准日客流/客单价区间、模型默认系数 | T3 | 代码内配置（`CATEGORY_BENCHMARKS`、`DEFAULT_MODEL_CONFIG`），可被 `extras.revenue_model` 覆盖 |
+| `ria/revenue/benchmarks.py` | 品类基准日客流/客单价区间、模型默认系数（含 P0：`peer_*`、`district_*`、`audience_*`、`time_slot_*`、`price_tier_*`、`competition_demand_*`、`agglomeration_*`、`self_cannibalization_*`） | T3 | 代码内配置（`CATEGORY_BENCHMARKS`、`DEFAULT_MODEL_CONFIG`），可被 `extras.revenue_model` 覆盖；`peer_index_densities` / `peer_month` 为非数值覆盖键（`NON_NUMERIC_OVERRIDE_KEYS`） |
 
 **旧 API 回归基线**（`tests/unit/test_calc_legacy.py`、`python3 main.py`）：
 初始投入 305,000；月营收 81,000；月成本 63,850；月净利 17,150；静态回本 17.7843 个月；
@@ -512,6 +603,9 @@ factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
    不确定性较高；报告会给出 `LOCATION_UNCALIBRATED` 风险与未校准警告。
 5. **锚点尺度问题**：品类内置配置锚点（500~800）来自小尺度样例，默认不生效（`use_category_anchor=True` 才 opt-in）；
    显式锚点必须与候选点指数同口径同尺度（如参考店日均指数 / 同城均值），否则相对热度会被 clamp（0.2~5.0）而失真。
+   **P0 补充**：`peer_relative` / `district_relative` 属**半校准**（未绑定真实参考店，弹性 0.45、相对热度夹紧 0.55~1.85、±18% 不确定区间），
+   适合点位横向对比排序，单点绝对客流仍需参考店或实地计数核实；单点默认仍为 `uncalibrated`（D1 防呆底线）。
+   客群匹配度修正默认仅诊断提示（`enable_audience_adjustment=False`），显式 opt-in 后才以 [0.90,1.10] 温和系数乘入日客流。
 6. **样本与口径限制**：品类基准、成本参考区间、场景模板、画像规则阈值均为**示例/模型假设**（离线整理），
    不是官方统计或当地真实报价；mock 夹具由 HTML `verified-data` 与 2026-12-29 只读探测节选重建，非真实门店数据。
 7. **mock 数据声明**：`LOCATION_PROVIDER=mock`（默认）下全部位置数据 `is_mock=True`；

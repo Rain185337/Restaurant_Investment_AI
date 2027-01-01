@@ -55,7 +55,12 @@ from ria.report.advice import (
 )
 from ria.report.config import config_value, load_profile_rules_config, payback_threshold_months
 from ria.report.formatting import fmoney, fmonths, fnum, fpct, frange
-from ria.report.risks import defaults_used_flag, evaluate_risks
+from ria.report.reverse_stress import (
+    evaluate_franchise_claim,
+    evaluate_reverse_stress,
+    franchise_claim_from_params,
+)
+from ria.report.risks import classify_risk_tiers, defaults_used_flag, evaluate_risks
 from ria.report.rules import apply_profile_rules
 
 __all__ = ["build_report", "to_markdown", "render_markdown"]
@@ -66,8 +71,10 @@ _DAY_ORDER = ("workday", "weekend", "holiday")
 _RISK_PREF_LABELS = {"conservative": "保守", "balanced": "均衡", "aggressive": "进取"}
 _CALIBRATION_LABELS = {
     "reference_store": "参考店校准（同品牌/同品类参考店）",
-    "category_benchmark": "品类基准 × 相对热度",
-    "uncalibrated": "未校准（缺少参考店与品类基准）",
+    "category_benchmark": "品类基准 × 相对热度（显式锚点）",
+    "peer_relative": "多候选点相对热度校准（peer_relative，半校准；适用于横向对比排序）",
+    "district_relative": "同行政区基准相对热度校准（district_relative，半校准）",
+    "uncalibrated": "未校准（缺少参考店与同口径基准，相对热度按 1.0）",
 }
 #: 非 CostParams 字段的展示标签
 _EXTRA_FIELD_LABELS = {
@@ -612,6 +619,78 @@ def _build_location_section(
     else:
         body_parts.append("未提供营收预估（RevenueEstimate），位置 → 营收链路缺失，营收相关结论仅来自参数输入。")
 
+    # f) P0 位置特征诊断（客群匹配 / 时段对齐 / 价格带 / 竞争供需 / 同品牌蚕食）
+    if revenue is not None and isinstance(revenue.extra, Mapping):
+        ex = revenue.extra
+        diag_rows: list[list[str]] = []
+
+        def _diag(label: str, value: str, src_label: str) -> None:
+            tag = index.add(
+                SourceRef.assumption(src_label, is_mock=bool(revenue.is_mock)),
+                "位置特征诊断模型假设",
+            )
+            diag_rows.append([label, value, tag])
+
+        af = ex.get("audience_fit")
+        if isinstance(af, Mapping) and af.get("status") == "ok":
+            applied_txt = "已按系数计入日客流" if af.get("applied") else "仅诊断提示（未乘入日客流）"
+            _diag(
+                "客群-品类匹配度",
+                f"得分 {af.get('score')}（温和系数 {af.get('factor')}；{applied_txt}）",
+                "客群-品类匹配度模型假设（config/category_profiles.yaml）",
+            )
+        ts = ex.get("time_slot_fit")
+        if isinstance(ts, Mapping):
+            if ts.get("status") == "ok":
+                _diag(
+                    "时段-业态对齐",
+                    f"对齐率 {ts.get('alignment_ratio')}（覆盖率 {float(ts.get('coverage') or 0):.0%}；"
+                    f"等级 {ts.get('mismatch_level')}）",
+                    "时段-业态对齐模型假设（config/category_profiles.yaml）",
+                )
+            elif ts.get("status") == "insufficient_hours":
+                _diag(
+                    "时段-业态对齐",
+                    "小时采样不足，未判定（不误报时段错配；建议补充早/午/晚采样）",
+                    "时段-业态对齐模型假设（config/category_profiles.yaml）",
+                )
+        pf = ex.get("price_tier_fit")
+        if isinstance(pf, Mapping) and pf.get("expected_dining_spend") is not None:
+            _diag(
+                "餐饮价格带匹配",
+                f"商圈餐饮加权期望消费 {pf.get('expected_dining_spend')} 元；门店客单价锚点 {pf.get('anchor_aov')} 元"
+                f"（80% 累积上限约 {pf.get('p80_upper_bound')} 元；"
+                + ("存在错配嫌疑" if pf.get("mismatch") else "未见明显错配")
+                + "）",
+                "价格带错配诊断模型假设（dining_consumption_level 价格区间桶）",
+            )
+        ca = ex.get("competition_analysis")
+        if isinstance(ca, Mapping) and ca.get("effective_load") is not None:
+            _diag(
+                "竞争供需与集聚阶段",
+                f"供需分母 demand_support={ca.get('demand_support')}、有效竞争负荷 {ca.get('effective_load')}、"
+                f"集聚阶段 {ca.get('agglomeration_stage')}（{ca.get('agglomeration_label') or ''}）",
+                "供需分母竞争模型假设（P0-3）",
+            )
+        sc = ex.get("self_cannibalization")
+        if isinstance(sc, Mapping) and sc.get("status") == "checked" and (
+            int(sc.get("count_500") or 0) > 0 or int(sc.get("count_1000") or 0) > 0
+        ):
+            _diag(
+                "同品牌近距蚕食",
+                f"500 米内 {int(sc.get('count_500') or 0)} 家、1000 米内 {int(sc.get('count_1000') or 0)} 家同品牌门店",
+                "同品牌蚕食扫描（competition.items 品牌匹配）",
+            )
+        if diag_rows:
+            tables.append(
+                _table(
+                    "位置特征诊断（P0 决策链路）",
+                    ["指标", "诊断", "来源"],
+                    diag_rows,
+                    note="指数与分布为相对画像、非实时、不是人数；诊断结果为模型假设，需实地核实。",
+                )
+            )
+
     return ReportSection(
         key="location_basis",
         title="位置依据",
@@ -702,6 +781,8 @@ def _build_payback_section(
     profile: Optional[UserProfile],
     index: _SourceIndex,
     config: Mapping[str, Any],
+    *,
+    reverse_info: Optional[Mapping[str, Any]] = None,
 ) -> ReportSection:
     risk_preference = profile.risk_preference if profile is not None else None
     pref_label = _RISK_PREF_LABELS.get(risk_preference or "", "默认")
@@ -782,12 +863,113 @@ def _build_payback_section(
         + "口径：静态回本 = 初始投入 ÷ 稳态月净利（未折现）；累计净现金流回正月份含爬坡期（若启用）。"
         "保本日客流 = 固定月成本 ÷（客单价 × 营业天数 ×（1 - 变动成本率））。"
     )
+    tables_out: list[dict[str, Any]] = [_table("回本与保本指标", ["指标", "数值", "来源"], rows)]
+
+    # P0-4 逆向保本与安全边际（最大可承受租金 / 目标客流 / 现金存活月数）
+    if isinstance(reverse_info, Mapping) and reverse_info:
+        src_rent = SourceRef.assumption(
+            "逆向保本闭式解：r_max = (T·(M - F0) - I0) ÷ (T + d)（含押金联动）"
+        )
+        src_q = SourceRef.assumption(
+            "目标回本所需日客流 =（固定月成本 + 初始投入 ÷ 目标回本月数）÷（营业天数 × 客单价 ×（1 - 变动成本率））"
+        )
+        src_runway = SourceRef.assumption(
+            "低谷期现金存活月数（营收压力情景，config/profile_rules.yaml::reverse_stress.stress_revenue_ratio）"
+        )
+        rent_tag = index.add(src_rent)
+        q_tag = index.add(src_q)
+        runway_tag = index.add(src_runway)
+        target = float(reverse_info.get("target_payback_months") or 0)
+        rev_rows: list[list[str]] = []
+        rmax = reverse_info.get("max_affordable_rent")
+        if rmax is not None:
+            rc = reverse_info.get("rent") or {}
+            rev_rows.append(
+                [
+                    f"最高可承受月租金（目标回本 {target:.0f} 个月，含押金联动）",
+                    f"{float(rmax):,.2f} 元/月（当前 {float(rc.get('current_rent') or 0):,.2f} 元/月；"
+                    + (
+                        f"需降租 {float(rc.get('rent_gap') or 0):,.2f} 元/月，约 {float(rc.get('rent_cut_pct') or 0):.0%}）"
+                        if float(rc.get("rent_gap") or 0) > 0
+                        else "当前租金在该上限内）"
+                    ),
+                    rent_tag,
+                ]
+            )
+        else:
+            rev_rows.append(
+                [
+                    f"最高可承受月租金（目标回本 {target:.0f} 个月）",
+                    "即使免租（月租金 0 元）也无法在目标回本内收回投入，需优先改善营收或压降成本",
+                    rent_tag,
+                ]
+            )
+        req_q = reverse_info.get("required_daily_customers")
+        cust = reverse_info.get("customers") or {}
+        if req_q is not None:
+            cur_q = cust.get("current_daily_customers")
+            rev_rows.append(
+                [
+                    "目标回本所需最低日客流",
+                    f"{float(req_q):,.1f} 人/日"
+                    + (f"（当前预估中位 {float(cur_q):,.1f} 人/日）" if cur_q is not None else ""),
+                    q_tag,
+                ]
+            )
+        margin = reverse_info.get("safety_margin_pct")
+        if margin is not None:
+            margin_txt = f"{float(margin) * 100:+.1f}%"
+            if float(margin) < 0:
+                margin_txt += "（预估中位低于保本线，安全边际为负）"
+            rev_rows.append(["客流安全边际", margin_txt, q_tag])
+        cf = reverse_info.get("stress_monthly_net_cashflow")
+        ratio = float((reverse_info.get("cash_runway") or {}).get("stress_revenue_ratio") or 0.6)
+        if cf is not None:
+            rev_rows.append(
+                [
+                    f"营收压力情景（{ratio:.0%} 营收）月净现金流",
+                    f"{float(cf):,.2f} 元/月"
+                    + ("（该压力下无月度现金净流出）" if float(cf) >= 0 else "（该压力下每月现金净流出）"),
+                    runway_tag,
+                ]
+            )
+        wc_runway = reverse_info.get("working_capital_runway_months")
+        buf_runway = reverse_info.get("budget_buffer_runway_months")
+        if wc_runway is not None:
+            rev_rows.append(
+                [
+                    "低谷期现金存活月数（流动资金）",
+                    f"{float(wc_runway):,.1f} 个月"
+                    + (
+                        f"；含预算剩余缓冲约 {float(buf_runway):,.1f} 个月"
+                        if buf_runway is not None
+                        else ""
+                    ),
+                    runway_tag,
+                ]
+            )
+        elif cf is not None and float(cf) >= 0:
+            rev_rows.append(["低谷期现金存活月数", "该压力情景下无月度现金净流出，无需按缺口推算", runway_tag])
+        if rev_rows:
+            tables_out.append(
+                _table(
+                    "逆向底线与安全边际（P0-4）",
+                    ["指标", "数值", "来源"],
+                    rev_rows,
+                    note="逆向求解为确定性闭式解（与测算同一成本口径，含押金联动）；压力情景仅用于现金流安全垫评估。",
+                )
+            )
+            body += (
+                "\n\n逆向底线（按你的风险偏好目标回本）：最高可承受月租金、目标回本所需日客流与客流安全边际、"
+                "低谷期现金存活月数见下表；若当前租金高于上限或客流安全边际为负，可先按建议方向谈判/调整后重新测算。"
+            )
+
     return ReportSection(
         key="payback_breakeven",
         title="回本与保本",
         body=body,
         level=2,
-        tables=[_table("回本与保本指标", ["指标", "数值", "来源"], rows)],
+        tables=tables_out,
     )
 
 
@@ -1131,6 +1313,9 @@ def _build_risks_section(
     risks: Sequence[RiskItem],
     verification_checklist: Sequence[str],
     index: _SourceIndex,
+    *,
+    decision_gate: Optional[Mapping[str, Any]] = None,
+    claim_info: Optional[Mapping[str, Any]] = None,
 ) -> ReportSection:
     counts = {"high": 0, "medium": 0, "low": 0}
     for risk in risks:
@@ -1145,6 +1330,16 @@ def _build_risks_section(
     checklist_text = "最值得先核实的三件事：\n" + "\n".join(
         f"{i + 1}. {text}" for i, text in enumerate(verification_checklist)
     )
+    if isinstance(decision_gate, Mapping) and decision_gate:
+        counts = decision_gate.get("counts") or {}
+        body_head += (
+            f"\n\n决策门禁（三层）：{decision_gate.get('gate_label')} — "
+            f"{soften_absolute_wording(decision_gate.get('gate_text') or '')}"
+            f"（红线拦截 {counts.get('hard_kill', 0)} / 可谈判优化 {counts.get('negotiable', 0)} / "
+            f"前置核实 {counts.get('verify_required', 0)}）"
+        )
+    if isinstance(claim_info, Mapping) and claim_info.get("provided") and claim_info.get("over_optimistic"):
+        body_head += "\n\n招商口径核验：品牌方宣称口径明显高于模型区间（见「招商口径核验」表），请按表内尽调要求核实后再决策。"
     tables: list[dict[str, Any]] = []
     if risks:
         rows: list[list[str]] = []
@@ -1166,6 +1361,113 @@ def _build_risks_section(
                 rows,
             )
         )
+    # P0-4 三层决策门禁表（追加在风险清单表之后，保持 tables[0] 为风险清单）
+    if isinstance(decision_gate, Mapping) and decision_gate:
+        gate_rows: list[list[str]] = []
+        labels = decision_gate.get("tier_labels") or {}
+        for tier, title_default in (
+            ("hard_kill", "红线拦截"),
+            ("negotiable", "可谈判优化"),
+            ("verify_required", "前置核实"),
+        ):
+            items = decision_gate.get(tier) or []
+            codes_text = (
+                "、".join(
+                    f"{it.get('title') or it.get('code')}（{it.get('code')}·{it.get('severity')}）"
+                    for it in items
+                )
+                if items
+                else "—"
+            )
+            gate_rows.append(
+                [
+                    str(labels.get(tier) or title_default),
+                    codes_text,
+                    str(len(items)),
+                ]
+            )
+        gate_rows.append(
+            [
+                "门禁状态",
+                f"{decision_gate.get('gate_label')} — {decision_gate.get('gate_text')}",
+                str(min(int((decision_gate.get('counts') or {}).get("unmapped") or 0), 99)),
+            ]
+        )
+        tables.append(
+            _table(
+                "决策门禁（三层）",
+                ["门禁层级", "风险（标题 / 代码 / 严重级）", "数量"],
+                gate_rows,
+                note="红线拦截项需先消除或更换点位/店型；可谈判项可通过谈租金、缩面积、压装修或补安全垫改善；前置核实项须先补齐数据与参数核实。",
+            )
+        )
+
+    # P0-4 招商口径核验表（仅当用户提供 franchise_claim 时）
+    if isinstance(claim_info, Mapping) and claim_info.get("provided"):
+        claim_tag = index.add(
+            SourceRef.user("品牌方招商宣称口径（用户提供/招商材料转录）"),
+            "招商宣称口径",
+        )
+        model_tag = index.add(
+            SourceRef.assumption("模型营收/回本区间（位置驱动的营收预估与确定性测算）"),
+            "模型区间",
+        )
+        crow: list[list[str]] = []
+        if claim_info.get("claimed_daily_customers") is not None:
+            crow.append(["宣称日客流", f"{float(claim_info['claimed_daily_customers']):,.0f} 人/日", claim_tag])
+        if claim_info.get("claimed_monthly_revenue") is not None:
+            crow.append(
+                ["宣称月营收", f"{float(claim_info['claimed_monthly_revenue']):,.0f} 元/月", claim_tag]
+            )
+        if claim_info.get("claimed_payback_months") is not None:
+            crow.append(
+                ["宣称回本周期", f"{float(claim_info['claimed_payback_months']):,.1f} 个月", claim_tag]
+            )
+        if claim_info.get("model_monthly_revenue_base") is not None:
+            crow.append(
+                [
+                    "模型月营收（中位 / 高档）",
+                    f"{float(claim_info['model_monthly_revenue_base']):,.0f} / "
+                    f"{float(claim_info.get('model_monthly_revenue_high') or 0):,.0f} 元/月",
+                    model_tag,
+                ]
+            )
+        if claim_info.get("ratio_vs_high") is not None:
+            crow.append(
+                [
+                    "宣称月营收相对模型（中位 / 高档）倍数",
+                    f"{claim_info.get('ratio_vs_base')} 倍 / {claim_info.get('ratio_vs_high')} 倍",
+                    model_tag,
+                ]
+            )
+        if claim_info.get("implied_sales_per_sqm") is not None:
+            crow.append(
+                ["隐含月坪效", f"{float(claim_info['implied_sales_per_sqm']):,.0f} 元/㎡·月", claim_tag]
+            )
+        if claim_info.get("optimistic_payback_months") is not None:
+            crow.append(
+                [
+                    "模型乐观情景回本",
+                    f"{float(claim_info['optimistic_payback_months']):,.1f} 个月",
+                    model_tag,
+                ]
+            )
+        verdict = (
+            "明显偏乐观（已触发 CLAIM_OVER_OPTIMISTIC）"
+            if claim_info.get("over_optimistic")
+            else "未明显偏离模型区间（仍需实地核实）"
+        )
+        crow.append(["核验结论", verdict, model_tag])
+        crow.append(["尽调要求", str(claim_info.get("due_diligence") or ""), model_tag])
+        tables.append(
+            _table(
+                "招商口径核验（照妖镜）",
+                ["项目", "数值 / 说明", "来源"],
+                crow,
+                note="宣称口径仅作为对照信息；请以普通门店真实 POS 流水与水电单、实际租金报价为准。",
+            )
+        )
+
     return ReportSection(
         key="risks_checklist",
         title="风险与核实清单",
@@ -1489,6 +1791,17 @@ def build_report(
     verification_checklist = top_verifications(
         profile, calc_obj, revenue=revenue_obj, snapshot=snapshot_obj, risks=risks, config=config
     )
+    # P0-4：三层决策门禁 / 逆向保本 / 招商口径核验
+    decision_gate = classify_risk_tiers(risks, config=config)
+    reverse_info = evaluate_reverse_stress(
+        calc_obj, params, profile=profile, revenue=revenue_obj, config=config
+    )
+    claim_raw = franchise_claim_from_params(params)
+    claim_info = (
+        evaluate_franchise_claim(claim_raw, calc_obj, revenue_obj, params, config=config)
+        if claim_raw
+        else {"provided": False}
+    )
 
     site = snapshot_obj.site if snapshot_obj is not None else (
         version_obj.site if version_obj is not None else None
@@ -1526,6 +1839,11 @@ def build_report(
         is_mock=is_mock,
         config=config,
     )
+    if isinstance(decision_gate, Mapping):
+        summary += (
+            f"\n\n决策门禁（三层）：{decision_gate.get('gate_label')} — "
+            f"{soften_absolute_wording(decision_gate.get('gate_text') or '')}"
+        )
 
     key_metrics, key_metrics_section = _build_key_metrics(calc_obj, revenue_obj, profile, index)
 
@@ -1544,7 +1862,9 @@ def build_report(
             store_label=store_label,
         ),
         _build_cost_section(calc_obj, profile, index),
-        _build_payback_section(calc_obj, profile, index, config),
+        _build_payback_section(
+            calc_obj, profile, index, config, reverse_info=reverse_info
+        ),
         _build_scenarios_section(calc_obj, profile, index, config),
         _build_sensitivity_section(calc_obj, index, config),
         _build_profile_section(profile, applied_rules, rule_warnings, index),
@@ -1552,12 +1872,51 @@ def build_report(
     comparison_section = _build_comparison_section(comparisons_obj)
     if comparison_section is not None:
         sections.append(comparison_section)
-    sections.append(_build_risks_section(risks, verification_checklist, index))
+    sections.append(
+        _build_risks_section(
+            risks,
+            verification_checklist,
+            index,
+            decision_gate=decision_gate,
+            claim_info=claim_info,
+        )
+    )
 
     defaults_used = defaults_used_flag(params, calc_obj)
     assumptions = _collect_assumptions(
         version_obj, calc_obj, revenue_obj, config, defaults_used=defaults_used
     )
+    # P0-4 新增假设：逆向底线与安全边际 / 招商宣称核验
+    assumptions.append(
+        Assumption(
+            text=(
+                f"逆向保本（目标回本 {float(reverse_info.get('target_payback_months') or 0):.0f} 个月，含押金联动）："
+                + str((reverse_info.get("rent") or {}).get("note") or "")
+            ),
+            source=SourceRef.assumption(
+                "逆向保本求解口径（闭式解，与确定性测算同一成本结构）",
+                is_mock=is_mock,
+            ),
+            field="reverse_stress.rent",
+            value=reverse_info.get("max_affordable_rent"),
+            unit="元/月",
+        )
+    )
+    if claim_info.get("provided"):
+        assumptions.append(
+            Assumption(
+                text=(
+                    "品牌方招商宣称口径（用户提供，仅作对照）："
+                    + "；".join(claim_info.get("reasons") or [])
+                    if claim_info.get("reasons")
+                    else "品牌方招商宣称口径（用户提供，仅作对照，未明显偏离模型区间）"
+                ),
+                source=SourceRef.user("品牌方招商宣称口径（用户提供/招商材料转录）"),
+                field="franchise_claim",
+                value=claim_info.get("claimed_monthly_revenue"),
+                unit="元/月",
+            )
+        )
     defaults_declaration = ""
     if defaults_used:
         defaults_declaration = (
@@ -1601,6 +1960,9 @@ def build_report(
         "unconfirmed_fields": unconfirmed,
         "verification_checklist": verification_checklist,
         "has_comparison": comparison_section is not None,
+        "decision_gate": decision_gate,
+        "reverse_stress": reverse_info,
+        "franchise_claim": claim_info,
     }
 
     report = ReportData(

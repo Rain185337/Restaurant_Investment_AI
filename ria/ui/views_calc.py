@@ -330,6 +330,62 @@ def _render_revenue(est: RevenueEstimate) -> None:
     st.markdown("**修正系数**")
     st.markdown(display.markdown_table(["修正项", "区间", "来源"], adj_rows))
 
+    # P0 位置特征诊断（客群匹配 / 时段对齐 / 价格带 / 竞争供需 / 同品牌蚕食）
+    extra = est.extra if isinstance(est.extra, dict) else {}
+    diag_rows: list[list[str]] = []
+    af = extra.get("audience_fit")
+    if isinstance(af, dict) and af.get("status") == "ok":
+        diag_rows.append([
+            "客群-品类匹配度",
+            f"得分 {af.get('score')} ｜ 温和系数 {af.get('factor')} ｜ "
+            + ("已计入日客流" if af.get("applied") else "仅诊断提示（未乘入日客流）"),
+            "客群匹配模型假设（config/category_profiles.yaml）",
+        ])
+    ts = extra.get("time_slot_fit")
+    if isinstance(ts, dict):
+        if ts.get("status") == "ok":
+            diag_rows.append([
+                "时段-业态对齐",
+                f"对齐率 {ts.get('alignment_ratio')}（覆盖率 {float(ts.get('coverage') or 0):.0%}；等级 {ts.get('mismatch_level')}）",
+                "时段对齐模型假设（config/category_profiles.yaml）",
+            ])
+        elif ts.get("status") == "insufficient_hours":
+            diag_rows.append([
+                "时段-业态对齐",
+                "小时采样不足（不误报时段错配；建议补充早/午/晚代表时段采样）",
+                "时段对齐模型假设（config/category_profiles.yaml）",
+            ])
+    pf = extra.get("price_tier_fit")
+    if isinstance(pf, dict) and pf.get("expected_dining_spend") is not None:
+        diag_rows.append([
+            "餐饮价格带匹配",
+            f"商圈餐饮期望消费 {pf.get('expected_dining_spend')} 元 ｜ 客单价锚点 {pf.get('anchor_aov')} 元 ｜ "
+            f"80% 累积上限约 {pf.get('p80_upper_bound')} 元 ｜ "
+            + ("存在错配嫌疑" if pf.get("mismatch") else "未见明显错配"),
+            "价格带错配诊断（dining_consumption_level 价格区间桶）",
+        ])
+    ca = extra.get("competition_analysis")
+    if isinstance(ca, dict) and ca.get("effective_load") is not None:
+        diag_rows.append([
+            "竞争供需与集聚阶段",
+            f"供需分母 demand_support={ca.get('demand_support')} ｜ 有效竞争负荷 {ca.get('effective_load')} ｜ "
+            f"集聚阶段 {ca.get('agglomeration_stage')}（{ca.get('agglomeration_label') or ''}）",
+            "供需分母竞争模型假设（P0-3）",
+        ])
+    sc = extra.get("self_cannibalization")
+    if isinstance(sc, dict) and sc.get("status") == "checked" and (
+        int(sc.get("count_500") or 0) > 0 or int(sc.get("count_1000") or 0) > 0
+    ):
+        diag_rows.append([
+            "同品牌近距蚕食",
+            f"500 米内 {int(sc.get('count_500') or 0)} 家 ｜ 1000 米内 {int(sc.get('count_1000') or 0)} 家同品牌门店",
+            "同品牌蚕食扫描（competition.items 品牌匹配）",
+        ])
+    if diag_rows:
+        st.markdown("**位置特征诊断（P0 决策链路）**")
+        st.markdown(display.markdown_table(["诊断项", "结果", "来源"], diag_rows))
+        st.caption("诊断结果为模型假设（指数/分布为相对画像、非实时、不是人数），需实地核实。")
+
     if est.warnings:
         st.markdown("**营收预估提示（warnings）**")
         st.markdown("\n".join(f"- {warning}" for warning in est.warnings))
@@ -606,6 +662,29 @@ def render() -> None:
         "defaults_used": not bool(defaults_confirmed),
     }
 
+    # ---- 招商宣称核验（P0-4，可选）：仅作对照，不进入确定性测算 ----
+    with st.expander(
+        "招商口径核验（可选：填写品牌方招商宣称的日客流/月营收/回本，进行客观对照）", expanded=False
+    ):
+        claim_daily = widgets.number_input(
+            "招商宣称日客流（人/日，可选）", "calc_claim_daily", 0.0,
+            min_value=0.0, step=10.0, format="%.1f",
+        )
+        claim_monthly = widgets.number_input(
+            "招商宣称月营收（元/月，可选）", "calc_claim_monthly", 0.0,
+            min_value=0.0, step=1000.0, format="%.0f",
+        )
+        claim_payback = widgets.number_input(
+            "招商宣称回本周期（月，可选）", "calc_claim_payback", 0.0,
+            min_value=0.0, step=1.0, format="%.1f",
+        )
+        st.caption("招商宣称口径仅作对照（不进入确定性测算）；三项均留 0 表示不做核验。")
+    claim = flows.franchise_claim_from_inputs(
+        claim_daily, claim_monthly, claim_payback,
+        source_note="界面输入（品牌方招商宣称口径）",
+    )
+    params = flows.apply_franchise_claim(params, claim)
+
     # ---- 位置驱动营收：先估算（营收区间可提供日客流/客单价；模板参数可为 0） ----
     snapshot = st.session_state.get("ria_snapshot")
     est: Optional[RevenueEstimate] = None
@@ -654,14 +733,47 @@ def render() -> None:
         reference_store = (
             flows.make_reference_store(ref_customers, ref_index, ref_aov) if use_ref else None
         )
+        use_peer = widgets.checkbox(
+            "启用多点位横向相对校准（estimate_batch，P0-1；示例数据下自动对照另一示例点位；半校准）",
+            "calc_use_peer",
+            False,
+        )
+        peer_pairs: list[tuple[SiteSnapshot, RevenueEstimate]] = []
         try:
-            est = flows.estimate_revenue(snapshot, profile, params, reference_store)
+            if use_peer:
+                est, peer_pairs = flows.peer_batch_estimates(
+                    snapshot, profile, params, reference_store
+                )
+                if est is None:
+                    est = flows.estimate_revenue(snapshot, profile, params, reference_store)
+            else:
+                est = flows.estimate_revenue(snapshot, profile, params, reference_store)
         except RiaValidationError as exc:
             est_error = f"营收预估失败：{exc}"
             est = None
         except Exception as exc:
             est_error = f"营收预估失败：{exc}"
             est = None
+        if peer_pairs and est is not None:
+            st.markdown("**多点位横向对比（estimate_batch → peer_relative 半校准）**")
+            peer_rows = []
+            for snap_i, est_i in peer_pairs:
+                peer_rows.append([
+                    snap_i.site.name,
+                    display.calibration_label(est_i.calibration),
+                    display.range_text(est_i.relative_heat, "number"),
+                    display.range_text(est_i.daily_customers, "people"),
+                    display.range_text(est_i.monthly_revenue, "money"),
+                ])
+            st.markdown(
+                display.markdown_table(
+                    ["点位", "校准方式", "相对热度", "日客流区间", "月营收区间"], peer_rows
+                )
+            )
+            st.caption(
+                "peer_relative 为半校准（未绑定真实参考店），适用于点位横向对比排序；"
+                "单点绝对客流仍需参考店或实地计数核实。指数为相对指数、非人数、非实时。"
+            )
     else:
         st.info(
             "尚未查询点位快照：可在「点位与位置数据」查询后再估算位置驱动营收；"
@@ -739,6 +851,123 @@ def render() -> None:
     st.session_state["ria_calc"] = calc
     if calc is not None:
         _render_calc(calc, est)
+        # ---- P0-4 三层决策门禁 / 逆向底线 / 招商口径核验 ----
+        st.subheader("决策门禁与逆向底线（P0-4）")
+        try:
+            support = flows.decision_support_for(
+                profile,
+                calc,
+                est,
+                snapshot if isinstance(snapshot, SiteSnapshot) else None,
+                params,
+            )
+            gate = support["decision_gate"]
+            st.markdown(
+                f"**三层决策门禁**：{gate.get('gate_label')} — {gate.get('gate_text')}"
+                f"（红线拦截 {gate['counts'].get('hard_kill', 0)} / "
+                f"可谈判优化 {gate['counts'].get('negotiable', 0)} / "
+                f"前置核实 {gate['counts'].get('verify_required', 0)}）"
+            )
+            gate_rows = []
+            for tier_key, tier_label in (
+                ("hard_kill", "红线拦截"),
+                ("negotiable", "可谈判优化"),
+                ("verify_required", "前置核实"),
+            ):
+                items = gate.get(tier_key) or []
+                gate_rows.append([
+                    (gate.get("tier_labels") or {}).get(tier_key, tier_label),
+                    "、".join(
+                        f"{it.get('title') or it.get('code')}（{it.get('code')}·{it.get('severity')}）"
+                        for it in items
+                    ) or "—",
+                    str(len(items)),
+                ])
+            st.markdown(display.markdown_table(["门禁层级", "风险（标题 / 代码 / 严重级）", "数量"], gate_rows))
+
+            rs = support["reverse_stress"]
+            rent = rs.get("rent") or {}
+            cust = rs.get("customers") or {}
+            runway = rs.get("cash_runway") or {}
+            rs_rows = [
+                ["目标回本（按风险偏好）", f"{float(rs.get('target_payback_months') or 0):.0f} 个月", "config/profile_rules.yaml::risks.payback_threshold_months"],
+                [
+                    "最高可承受月租金（含押金联动）",
+                    (
+                        f"{display.fmt_money(rs.get('max_affordable_rent'))} 元/月"
+                        if rs.get("max_affordable_rent") is not None
+                        else "即使免租也无法在目标回本内收回投入"
+                    ),
+                    str(rent.get("note") or ""),
+                ],
+                [
+                    "需降租金额 / 比例",
+                    (
+                        f"{display.fmt_money(rs.get('rent_gap'))} 元/月（约 {float(rs.get('rent_cut_pct') or 0):.0%}）"
+                        if float(rs.get("rent_gap") or 0) > 0
+                        else "当前租金在目标回本上限内，无需降租"
+                    ),
+                    "逆向保本闭式解",
+                ],
+                [
+                    "目标回本所需最低日客流",
+                    f"{display.fmt_people(rs.get('required_daily_customers'))}（当前预估中位 {display.fmt_people(cust.get('current_daily_customers'))}）",
+                    "目标回本所需日客流公式",
+                ],
+                [
+                    "客流安全边际",
+                    (
+                        f"{float(rs.get('safety_margin_pct')) * 100:+.1f}%"
+                        + ("（预估中位低于保本线）" if float(rs.get("safety_margin_pct")) < 0 else "")
+                        if rs.get("safety_margin_pct") is not None
+                        else "—"
+                    ),
+                    "（预估中位日客流 - 保本日客流）÷ 预估中位日客流",
+                ],
+                [
+                    "营收压力情景（60%）月净现金流",
+                    f"{display.fmt_money(rs.get('stress_monthly_net_cashflow'))} 元/月",
+                    "reverse_stress.stress_revenue_ratio（默认 0.60）",
+                ],
+                [
+                    "低谷期现金存活月数（流动资金 / 含预算缓冲）",
+                    (
+                        f"{float(rs.get('working_capital_runway_months')):.1f} 个月"
+                        + (
+                            f" / {float(rs.get('budget_buffer_runway_months')):.1f} 个月"
+                            if rs.get("budget_buffer_runway_months") is not None
+                            else ""
+                        )
+                        if rs.get("working_capital_runway_months") is not None
+                        else "该压力情景下无月度现金净流出，无需按缺口推算"
+                    ),
+                    str(runway.get("note") or ""),
+                ],
+            ]
+            st.markdown("**逆向底线与安全边际**")
+            st.markdown(display.markdown_table(["指标", "数值", "口径 / 说明"], rs_rows))
+
+            claim_info = support["franchise_claim"]
+            if isinstance(claim_info, dict) and claim_info.get("provided"):
+                st.markdown("**招商口径核验（照妖镜）**")
+                claim_rows = [
+                    ["宣称月营收", f"{display.fmt_money(claim_info.get('claimed_monthly_revenue'))} 元/月"],
+                    [
+                        "相对模型中位 / 高档",
+                        f"{claim_info.get('ratio_vs_base')} 倍 / {claim_info.get('ratio_vs_high')} 倍",
+                    ],
+                    ["隐含月坪效", f"{display.fmt_money(claim_info.get('implied_sales_per_sqm'))} 元/㎡·月"],
+                    [
+                        "核验结论",
+                        "明显偏乐观（触发 CLAIM_OVER_OPTIMISTIC）"
+                        if claim_info.get("over_optimistic")
+                        else "未明显偏离模型区间（仍需实地核实）",
+                    ],
+                    ["尽调要求", str(claim_info.get("due_diligence") or "")],
+                ]
+                st.markdown(display.markdown_table(["项目", "数值 / 说明"], claim_rows))
+        except Exception as exc:  # 诊断展示失败不阻断测算主流程
+            st.warning(f"决策门禁/逆向底线展示失败（不影响上方测算结果）：{exc}")
 
     # ---- 保存为新版本 ----
     st.subheader("保存为新版本")

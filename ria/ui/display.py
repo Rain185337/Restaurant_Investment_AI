@@ -56,7 +56,9 @@ DISCLAIMER_BANNER = "本工具与生成报告均不构成投资建议；请在�
 
 CALIBRATION_LABELS: dict[str, str] = {
     "reference_store": "参考店校准",
-    "category_benchmark": "品类基准 × 相对热度",
+    "category_benchmark": "品类基准 × 相对热度（显式锚点）",
+    "peer_relative": "多候选点相对校准（peer_relative，半校准）",
+    "district_relative": "同行政区基准校准（district_relative，半校准）",
     "uncalibrated": "未校准（缺少参考店与同口径基准）",
 }
 

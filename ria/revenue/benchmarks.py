@@ -132,10 +132,61 @@ DEFAULT_MODEL_CONFIG: dict[str, Any] = {
     # 默认营业天数
     "operating_days_default": 30.0,
     "round_digits": 2,
+    # ---- P0-1 相对校准（peer_relative / district_relative，保守弹性 + 夹紧 + 不确定性区间）----
+    "peer_heat_elasticity": 0.45,
+    "peer_heat_ratio_min": 0.25,
+    "peer_heat_ratio_max": 4.00,
+    "peer_heat_min": 0.55,
+    "peer_heat_max": 1.85,
+    "peer_heat_uncertainty": 0.18,
+    "district_heat_elasticity": 0.45,
+    "district_heat_ratio_min": 0.25,
+    "district_heat_ratio_max": 4.00,
+    "district_heat_min": 0.55,
+    "district_heat_max": 1.85,
+    "district_heat_uncertainty": 0.18,
+    # ---- P0-2 客群匹配 / 时段对齐 / 价格带（默认仅诊断预警；显式 opt-in 才乘入日客流）----
+    "enable_audience_adjustment": 0.0,
+    "audience_age_weight": 0.45,
+    "audience_preference_weight": 0.35,
+    "audience_tgi_weight": 0.20,
+    "audience_tgi_floor": 0.50,
+    "audience_tgi_ceiling": 1.50,
+    "audience_factor_min": 0.90,
+    "audience_factor_max": 1.10,
+    "audience_mismatch_medium_below": 0.45,
+    "audience_mismatch_high_below": 0.30,
+    "time_slot_min_sampled_hours": 4.0,
+    "time_slot_min_coverage": 0.30,
+    "time_slot_mismatch_medium_below": 0.75,
+    "time_slot_mismatch_high_below": 0.55,
+    "price_tier_low_max": 50.0,
+    "price_tier_high_min": 100.0,
+    "price_tier_mismatch_ratio": 1.60,
+    "price_tier_p80_share": 0.80,
+    "price_tier_open_upper_factor": 1.25,
+    "price_tier_open_lower_factor": 0.50,
+    # ---- P0-3 供需分母竞争（demand_support 与集聚阶段）----
+    "competition_demand_gamma": 0.60,
+    "competition_demand_min": 0.60,
+    "competition_demand_max": 2.50,
+    "agglomeration_sparse_density_below": 2.00,
+    "agglomeration_healthy_load_max": 1.50,
+    "agglomeration_crowded_load_max": 3.00,
+    "self_cannibalization_radius_m": 500.0,
+    "self_cannibalization_outer_radius_m": 1000.0,
+    "self_cannibalization_outer_min_count": 2.0,
+    # ---- P0-4 逆向保本求解 / 招商核验（默认阈值，可被 config/profile_rules.yaml 覆盖）----
+    "target_payback_months_default": 36.0,
+    "stress_revenue_ratio": 0.60,
+    "franchise_claim_payback_ratio": 0.85,
 }
 
 #: 允许从覆盖配置中读取的键（其余键忽略，避免拼写错误静默生效）。
 OVERRIDABLE_CONFIG_KEYS: tuple[str, ...] = tuple(DEFAULT_MODEL_CONFIG.keys())
+
+#: 非数值型覆盖键（由 _extract_overrides / _build_config 单独处理）。
+NON_NUMERIC_OVERRIDE_KEYS: tuple[str, ...] = ("peer_index_densities", "peer_month")
 
 #: 覆盖配置中用于指定基准指数的别名（显式优先级高于品类配置锚点）。
 ANCHOR_OVERRIDE_KEYS: tuple[str, ...] = (

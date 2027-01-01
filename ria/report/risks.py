@@ -24,10 +24,50 @@ from ria.contracts import (
 )
 from ria.report.advice import soften_absolute_wording
 from ria.report.config import config_value, load_profile_rules_config, normalize_profile
+from ria.report.reverse_stress import evaluate_franchise_claim, franchise_claim_from_params
 
-__all__ = ["evaluate_risks", "defaults_used_flag"]
+__all__ = ["evaluate_risks", "classify_risk_tiers", "defaults_used_flag", "RISK_CODES"]
 
 _SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
+
+#: 全部 21 类风险码（P0 后：原 16 类 + PRICE_TIER_MISMATCH / AUDIENCE_MISMATCH /
+#: TIME_SLOT_MISMATCH / SELF_CANNIBALIZATION / CLAIM_OVER_OPTIMISTIC）。
+RISK_CODES: tuple[str, ...] = (
+    "PESSIMISTIC_NEGATIVE_PROFIT",
+    "BUDGET_OVER",
+    "PAYBACK_UNRECOVERABLE",
+    "PAYBACK_EXCEEDS_THRESHOLD",
+    "BREAK_EVEN_ABOVE_MEDIAN",
+    "BREAK_EVEN_ABOVE_PESSIMISTIC",
+    "NEGATIVE_MONTHLY_CASHFLOW",
+    "WORKING_CAPITAL_LOW",
+    "RENT_RATIO_HIGH",
+    "COST_ITEM_MISSING",
+    "COMPETITION_HIGH",
+    "SNAPSHOT_MISSING",
+    "LOCATION_UNCALIBRATED",
+    "MOCK_DATA",
+    "COST_DEFAULTS_USED",
+    "UNCONFIRMED_FIELDS",
+    "PRICE_TIER_MISMATCH",
+    "AUDIENCE_MISMATCH",
+    "TIME_SLOT_MISMATCH",
+    "SELF_CANNIBALIZATION",
+    "CLAIM_OVER_OPTIMISTIC",
+)
+
+_GATE_ORDER: tuple[str, ...] = ("hard_kill", "negotiable", "verify_required")
+_GATE_STATUS = {
+    "hard_kill": "red_blocked",
+    "negotiable": "amber_negotiate",
+    "verify_required": "blue_verify_first",
+}
+_GATE_LABELS = {
+    "red_blocked": "🔴 红线拦截",
+    "amber_negotiate": "🟡 可谈判优化",
+    "blue_verify_first": "🔵 前置核实",
+    "green_conditional": "🟢 条件式通过",
+}
 
 
 def _money(value: Optional[float]) -> str:
@@ -402,7 +442,9 @@ def _risk_cost_items(params: CostParams, config: Mapping[str, Any]) -> list[Risk
 
 
 def _risk_competition(
-    snapshot: Optional[SiteSnapshot], config: Mapping[str, Any]
+    snapshot: Optional[SiteSnapshot],
+    config: Mapping[str, Any],
+    revenue: Optional[RevenueEstimate] = None,
 ) -> list[RiskItem]:
     if snapshot is None:
         return []
@@ -432,6 +474,21 @@ def _risk_competition(
         )
     if count is not None:
         evidence_parts.append(f"数量警戒线：中 {count_medium:g}、高 {count_high:g} 家")
+    # P0-3：补充供需分母（有效竞争负荷）与集聚阶段证据
+    comp_analysis = None
+    if revenue is not None and isinstance(revenue.extra, Mapping):
+        comp_analysis = revenue.extra.get("competition_analysis")
+    if isinstance(comp_analysis, Mapping):
+        eff = comp_analysis.get("effective_load")
+        ds = comp_analysis.get("demand_support")
+        stage = comp_analysis.get("agglomeration_stage")
+        stage_label = comp_analysis.get("agglomeration_label")
+        if eff is not None and ds is not None:
+            evidence_parts.append(
+                f"供需分母 demand_support={float(ds):.3f}、有效竞争负荷 {float(eff):.3f}"
+            )
+        if stage:
+            evidence_parts.append(f"集聚阶段={stage}（{stage_label or ''}）")
     return [
         RiskItem(
             code="COMPETITION_HIGH",
@@ -441,6 +498,249 @@ def _risk_competition(
             message="同商圈同类门店密度较高，客流分流与价格竞争可能压缩营收与毛利。",
             suggestion="同一时段实地数同类门店的数量、排队与出杯/翻台速度，核实竞争强度并复核客单价假设。",
             value=density if density is not None else count,
+        )
+    ]
+
+
+def _risk_price_tier(
+    revenue: Optional[RevenueEstimate], config: Mapping[str, Any]
+) -> list[RiskItem]:
+    """P0-2/AC-4：门店客单价锚点显著高于商圈餐饮消费水平 → PRICE_TIER_MISMATCH。"""
+    if revenue is None or not isinstance(revenue.extra, Mapping):
+        return []
+    fit = revenue.extra.get("price_tier_fit")
+    if not isinstance(fit, Mapping) or not fit.get("mismatch"):
+        return []
+    reasons = [str(r) for r in (fit.get("reasons") or []) if r]
+    expected = fit.get("expected_dining_spend")
+    p80 = fit.get("p80_upper_bound")
+    anchor = fit.get("anchor_aov")
+    evidence_parts = [
+        f"门店客单价锚点 {anchor} 元 vs 商圈餐饮加权期望消费 {expected} 元"
+        + (f"（80% 消费累积上限约 {p80} 元）" if p80 is not None else ""),
+        f"低消费占比 {float(fit.get('low_consumption_share') or 0):.0%}",
+    ]
+    evidence_parts.extend(reasons)
+    return [
+        RiskItem(
+            code="PRICE_TIER_MISMATCH",
+            title="客单价与商圈消费价格带错配",
+            severity=_severity(config, "price_tier_mismatch"),
+            evidence="；".join(evidence_parts),
+            message=(
+                "门店客单价锚点明显高于该商圈餐饮消费价格带，按此客单价估算的营收与回本可能偏乐观。"
+            ),
+            suggestion=(
+                "按实际菜单定价与周边同类门店实收客单价核实；必要时调整产品/价格带，"
+                "或更换与目标客群消费水平更匹配的商圈与店型。"
+            ),
+            value=fit.get("ratio_anchor_to_expected"),
+        )
+    ]
+
+
+def _risk_audience(
+    revenue: Optional[RevenueEstimate], config: Mapping[str, Any]
+) -> list[RiskItem]:
+    """P0-2/AC-5①：商圈客群与品类目标客群匹配度过低 → AUDIENCE_MISMATCH。"""
+    if revenue is None or not isinstance(revenue.extra, Mapping):
+        return []
+    fit = revenue.extra.get("audience_fit")
+    if not isinstance(fit, Mapping) or fit.get("status") != "ok":
+        return []
+    score = fit.get("score")
+    if score is None:
+        return []
+    try:
+        medium_below = float(config_value(config, "risks", "audience", "medium_below"))
+        high_below = float(config_value(config, "risks", "audience", "high_below"))
+    except Exception:
+        medium_below, high_below = 0.45, 0.30
+    score_f = float(score)
+    if score_f >= medium_below:
+        return []
+    severity = "high" if score_f < high_below else "medium"
+    components = fit.get("components") or {}
+    detail = fit.get("detail") or {}
+    evidence = (
+        f"客群-品类匹配得分 {score_f:.2f}（警戒线：中 {medium_below:.2f}、高 {high_below:.2f}）；"
+        f"年龄得分 {components.get('age')}、偏好得分 {components.get('preference')}、TGI 得分 {components.get('tgi')}；"
+        f"目标年龄段实际占比 {detail.get('target_age_share')}（基准 {detail.get('target_age_benchmark_share')}）、"
+        f"偏好命中占比 {detail.get('preference_hit_share')}（基准 {detail.get('preference_benchmark_share')}）"
+    )
+    return [
+        RiskItem(
+            code="AUDIENCE_MISMATCH",
+            title="商圈客群与品类目标客群不匹配",
+            severity=severity,
+            evidence=evidence,
+            message=(
+                "该点位周边客群结构与所选品类的目标客群匹配度偏低，"
+                "实际客流转化为进店顾客的比例可能低于品类基准假设。"
+            ),
+            suggestion=(
+                "按年龄结构、餐饮偏好与 TGI 复核目标客群假设；考虑调整品类/产品定位，"
+                "或更换客群结构更匹配的候选点位后再测算。"
+            ),
+            value=round(score_f, 4),
+        )
+    ]
+
+
+def _risk_time_slot(
+    revenue: Optional[RevenueEstimate], config: Mapping[str, Any]
+) -> list[RiskItem]:
+    """P0-2/AC-5②③：主营时段与客流高峰错配 → TIME_SLOT_MISMATCH（采样不足时不误报）。"""
+    if revenue is None or not isinstance(revenue.extra, Mapping):
+        return []
+    fit = revenue.extra.get("time_slot_fit")
+    if not isinstance(fit, Mapping) or fit.get("status") != "ok":
+        # 防误判守卫：insufficient_hours / 缺失 → 绝不报 TIME_SLOT_MISMATCH
+        return []
+    ratio = fit.get("alignment_ratio")
+    if ratio is None:
+        return []
+    try:
+        medium_below = float(config_value(config, "risks", "time_slot", "medium_below"))
+        high_below = float(config_value(config, "risks", "time_slot", "high_below"))
+    except Exception:
+        medium_below, high_below = 0.75, 0.55
+    ratio_f = float(ratio)
+    if ratio_f >= medium_below:
+        return []
+    severity = "high" if ratio_f < high_below else "medium"
+    evidence = (
+        f"主营时段指数均值 ÷ 全部采样均值 = {ratio_f:.3f}"
+        f"（警戒线：中 {medium_below:.2f}、高 {high_below:.2f}）；"
+        f"主营时段覆盖率 {float(fit.get('coverage') or 0):.0%}；"
+        f"采样小时 {fit.get('sampled_hours')}，主营时段 {fit.get('primary_hours')}；"
+        "指数为相对指数、非实时、不是人数"
+    )
+    return [
+        RiskItem(
+            code="TIME_SLOT_MISMATCH",
+            title="主营时段与客流高峰错配",
+            severity=severity,
+            evidence=evidence,
+            message=(
+                "该业态主营时段的客流指数明显低于全天采样均值，"
+                "按时段经营可能错过真实高峰或营业时段与客流错位。"
+            ),
+            suggestion=(
+                "核实早/午/晚各时段实地客流与周边业态营业时间；考虑调整营业时段、产品结构，"
+                "或更换与主营时段更匹配的点位。"
+            ),
+            value=round(ratio_f, 4),
+        )
+    ]
+
+
+def _risk_self_cannibalization(
+    revenue: Optional[RevenueEstimate],
+    snapshot: Optional[SiteSnapshot],
+    profile: UserProfile,
+    params: CostParams,
+    config: Mapping[str, Any],
+) -> list[RiskItem]:
+    """P0-3：同品牌近距门店蚕食预警（500m 内 ≥1 家 → high；1000m 内 ≥2 家 → medium）。"""
+    info: Any = None
+    if revenue is not None and isinstance(revenue.extra, Mapping):
+        info = revenue.extra.get("self_cannibalization")
+    if not isinstance(info, Mapping) and snapshot is not None:
+        try:
+            from ria.revenue.model import _compute_self_cannibalization
+
+            info = _compute_self_cannibalization(snapshot, profile, params, {})
+        except Exception:
+            info = None
+    if not isinstance(info, Mapping) or info.get("status") != "checked":
+        return []
+    count_500 = int(info.get("count_500") or 0)
+    count_1000 = int(info.get("count_1000") or 0)
+    try:
+        outer_min = int(config_value(config, "risks", "self_cannibalization", "outer_min_count"))
+    except Exception:
+        outer_min = 2
+    if count_500 >= 1:
+        severity = "high"
+    elif count_500 == 0 and count_1000 >= outer_min:
+        severity = "medium"
+    else:
+        return []
+    matches = [m for m in (info.get("matches") or []) if isinstance(m, Mapping)]
+    match_text = "、".join(
+        f"{m.get('name') or m.get('brand') or '同品牌门店'}"
+        + (f"（约 {float(m['distance_m']):.0f} 米）" if m.get("distance_m") is not None else "")
+        for m in matches[:5]
+    )
+    evidence = (
+        f"品牌「{info.get('brand')}」：500 米内同品牌门店 {count_500} 家、"
+        f"1000 米内 {count_1000} 家" + (f"；匹配门店：{match_text}" if match_text else "")
+    )
+    return [
+        RiskItem(
+            code="SELF_CANNIBALIZATION",
+            title="同品牌近距门店蚕食风险",
+            severity=severity,
+            evidence=evidence,
+            message=(
+                "候选点位附近已存在同品牌门店，可能分流现有客源并与既有加盟商产生区域冲突，"
+                "实际进店客流与单店营收可能低于模型假设。"
+            ),
+            suggestion=(
+                "核实加盟合同中的区域保护半径条款与品牌在周边的已开门店/规划门店；"
+                "评估分流影响并取得品牌方书面确认后再签约。"
+            ),
+            value={"count_500": count_500, "count_1000": count_1000},
+        )
+    ]
+
+
+def _risk_franchise_claim(
+    calc: CalcResult,
+    revenue: Optional[RevenueEstimate],
+    params: CostParams,
+    config: Mapping[str, Any],
+) -> list[RiskItem]:
+    """P0-4/AC-8：品牌方招商宣称口径明显高于模型区间 → CLAIM_OVER_OPTIMISTIC。"""
+    claim = franchise_claim_from_params(params)
+    if not claim:
+        return []
+    result = evaluate_franchise_claim(claim, calc, revenue, params, config=config)
+    if not result.get("provided") or not result.get("over_optimistic"):
+        return []
+    parts: list[str] = []
+    if result.get("claimed_monthly_revenue") is not None:
+        parts.append(
+            f"宣称月营收 {_money(result['claimed_monthly_revenue'])} 元（模型中位 "
+            f"{_money(result.get('model_monthly_revenue_base'))} 元，约 {result.get('ratio_vs_base')} 倍；"
+            f"模型高档 {_money(result.get('model_monthly_revenue_high'))} 元，约 {result.get('ratio_vs_high')} 倍）"
+        )
+    if result.get("implied_sales_per_sqm") is not None:
+        parts.append(f"隐含月坪效约 {float(result['implied_sales_per_sqm']):,.0f} 元/㎡")
+    if result.get("claimed_payback_months") is not None:
+        parts.append(
+            f"宣称回本 {result['claimed_payback_months']} 个月 vs 模型乐观情景回本 "
+            f"{result.get('optimistic_payback_months')} 个月"
+        )
+    reasons = [str(r) for r in (result.get("reasons") or []) if r]
+    evidence = "；".join(parts + reasons)
+    return [
+        RiskItem(
+            code="CLAIM_OVER_OPTIMISTIC",
+            title="品牌方招商宣称口径明显偏乐观",
+            severity=_severity(config, "claim_over_optimistic"),
+            evidence=evidence,
+            message=(
+                "品牌方招商材料中的营收或回本口径明显高于本模型估算区间，"
+                "直接按招商口径决策可能高估收益、低估回本周期。"
+            ),
+            suggestion=str(result.get("due_diligence") or "要求品牌方提供普通门店真实流水后再决策。"),
+            value=result.get("ratio_vs_high") or result.get("claimed_monthly_revenue"),
+            source=SourceRef.user(
+                "品牌方招商宣称口径（用户提供/招商材料转录）",
+                note=str(result.get("source_note") or ""),
+            ),
         )
     ]
 
@@ -580,6 +880,65 @@ def _risk_unconfirmed_fields(
 
 
 # ---------------------------------------------------------------------------
+# P0-4 三层决策门禁分类
+# ---------------------------------------------------------------------------
+
+
+def classify_risk_tiers(
+    risks: Iterable[RiskItem], config: Optional[Mapping[str, Any]] = None
+) -> dict[str, Any]:
+    """把风险项分流到三层门禁：hard_kill（红线拦截）/ negotiable（可谈判优化）/ verify_required（前置核实）。
+
+    映射规则来自 ``config/profile_rules.yaml::risk_tiers``（覆盖全部 21 类风险码）；
+    返回门禁状态（red_blocked / amber_negotiate / blue_verify_first / green_conditional）与各层明细。
+    """
+    cfg = config if config is not None else load_profile_rules_config()
+    tiers_cfg = config_value(cfg, "risk_tiers")
+    buckets: dict[str, list[RiskItem]] = {t: [] for t in _GATE_ORDER}
+    unmapped: list[RiskItem] = []
+    for risk in risks or []:
+        placed = False
+        for tier in _GATE_ORDER:
+            spec = tiers_cfg.get(tier) or {}
+            codes = list(spec.get("codes") or [])
+            sev_codes = spec.get("severity_codes") or {}
+            if risk.code in codes or (
+                risk.code in sev_codes and risk.severity == sev_codes[risk.code]
+            ):
+                buckets[tier].append(risk)
+                placed = True
+                break
+        if not placed:
+            unmapped.append(risk)
+    status = "green_conditional"
+    for tier in _GATE_ORDER:
+        if buckets[tier]:
+            status = _GATE_STATUS[tier]
+            break
+    gate_messages = tiers_cfg.get("gate_status") or {}
+
+    def _brief(item: RiskItem) -> dict[str, Any]:
+        return {"code": item.code, "title": item.title, "severity": item.severity}
+
+    return {
+        "gate_status": status,
+        "gate_label": _GATE_LABELS.get(status, status),
+        "gate_text": str(gate_messages.get(status, "")),
+        "counts": {
+            **{t: len(buckets[t]) for t in _GATE_ORDER},
+            "unmapped": len(unmapped),
+        },
+        "hard_kill": [_brief(r) for r in buckets["hard_kill"]],
+        "negotiable": [_brief(r) for r in buckets["negotiable"]],
+        "verify_required": [_brief(r) for r in buckets["verify_required"]],
+        "unmapped": [_brief(r) for r in unmapped],
+        "tier_labels": {
+            t: str((tiers_cfg.get(t) or {}).get("label", t)) for t in _GATE_ORDER
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
 # 对外入口
 # ---------------------------------------------------------------------------
 
@@ -615,8 +974,15 @@ def evaluate_risks(
     risks.extend(_risk_rent_ratio(calc_obj, params_obj, config))
     risks.extend(_risk_cost_items(params_obj, config))
     risks.extend(_risk_cost_defaults_used(calc_obj, params_obj, config))
-    risks.extend(_risk_competition(snapshot_obj, config))
+    risks.extend(_risk_competition(snapshot_obj, config, revenue_obj))
     risks.extend(_risk_location(snapshot_obj, revenue_obj, calc_obj, config))
+    risks.extend(_risk_price_tier(revenue_obj, config))
+    risks.extend(_risk_audience(revenue_obj, config))
+    risks.extend(_risk_time_slot(revenue_obj, config))
+    risks.extend(
+        _risk_self_cannibalization(revenue_obj, snapshot_obj, prof, params_obj, config)
+    )
+    risks.extend(_risk_franchise_claim(calc_obj, revenue_obj, params_obj, config))
     risks.extend(_risk_unconfirmed_fields(unconfirmed_fields, config))
 
     risks.sort(key=lambda r: _SEVERITY_ORDER.get(r.severity, len(_SEVERITY_ORDER)))

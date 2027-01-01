@@ -440,3 +440,13 @@ class CachingLocationProvider:
     def reach(self, site: SiteSpec, **kwargs: Any) -> CapabilityResult:
         params = {**site_cache_params(site), **canonical_params(kwargs)}
         return self._invoke("reach", params, None, lambda: self.inner.reach(site, **kwargs))
+
+    def district_traffic_baseline(self, adcode: str, month: str) -> Any:
+        """P0-1 可选增强：同行政区月级客流基准（走缓存 + 额度保护，按 (adcode, month) 缓存）。"""
+        params = {"adcode": str(adcode or "").strip()}
+        return self._invoke(
+            "district_traffic_baseline",
+            params,
+            month,
+            lambda: self.inner.district_traffic_baseline(adcode, month),
+        )

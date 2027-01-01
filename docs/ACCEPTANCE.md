@@ -240,3 +240,49 @@ uv pip install --python /tmp/ria-t9-verify/bin/python -r requirements-dev.txt
 - **缺陷**：**无未关闭缺陷**。D6（低，T6）已由 T6 修复并由 T9 复核关闭（原 xfail 用例已转 PASS，含对比报告禁用词 0 命中）；W3 的 R3/R4 修复（`COST_DEFAULTS_USED` 第 16 类风险、`defaults_used` 来源标注、界面规则表 `budget_over`）均已回归验证（§5.2）。
 - **安全**：`.env` 未入库、凭证全仓 0 命中、`.env.example` 无真实值、异常/报告脱敏、mock 标识齐全。
 - **最终判定**：**通过验收（G3 条件满足）**。
+
+---
+
+## 9. P0 决策链路升级补充验收（2027-01-02，`docs/plans/P0_DECISION_UPGRADE_PLAN.md`）
+
+> 本改造在 `main@23ed5f3`（911 passed / 覆盖率 87% / smoke 6/6）基础上实施，未修改 `ria/contracts.py`；
+> 新增/修改口径详见 `docs/MODEL.md`（§4.3/4.4/4.6/4.10/§7.1–7.3）与 `docs/notes/P0.md`。
+
+### 9.1 指标验收（AC-1 ~ AC-14）
+
+| 编号 | 验收项 | 验收标准（摘要） | 结果 | 自动化证据 |
+|---|---|---|---|---|
+| AC-1 | 多点位客流排序恢复（无倒挂） | `estimate_batch` 后 mall/community 均 `peer_relative`；`mall.relative_heat.base > community`、`mall.daily_customers.base > community`；相对热度 ∈ [0.55,1.85] | PASS | `tests/unit/test_revenue_peer_calibration.py::test_ac1_estimate_batch_peer_relative_restores_ordering`、`tests/acceptance/test_acceptance_p0_decision.py::test_ac1_ac2_peer_relative_ordering_and_area_normalization`；demo 实测 heat 1.256 vs 0.796、日客流 113.0 vs 76.1 |
+| AC-2 | 围栏面积密度归一化 | 等密度 1000m 与 500m 围栏（原始指数差 4 倍）相对热度误差 < 1% | PASS | `test_ac2_area_normalization_equal_density_different_radius`、`test_ac1_ac2_...` |
+| AC-3 | 单点防呆底线不退化 | 单点无参考店/锚点/对照点/行政区基准 → `uncalibrated`、`relative_heat.base=1.0` + 未校准警告 | PASS | 既有 `tests/unit/test_revenue_t2_fixtures.py` 全绿 + `test_ac3_...` |
+| AC-4 | 餐饮价格区间桶解析与错配检测 | T2 夹具 `consumption_profile_key == dining_consumption_level` + 合法 `expected_dining_spend`；火锅 × 低消费快照触发 `PRICE_TIER_MISMATCH`；high/low 旧用例不变 | PASS | `tests/unit/test_revenue_fit.py`（24 条）、`tests/unit/test_report_decision_gate.py::test_price_tier_mismatch_triggered`、`test_acceptance_p0_decision.py::test_ac4_...`；既有 `test_revenue_adjustments.py` 全绿 |
+| AC-5 | 客群 TGI 与时段错配识别（含防误判） | 低匹配客群 → `AUDIENCE_MISMATCH`；早餐×夜间高峰 → `TIME_SLOT_MISMATCH`；仅 17/18/19 夹具 → `insufficient_hours` 不误报 | PASS | `tests/unit/test_revenue_fit.py`、`tests/unit/test_report_decision_gate.py::test_audience_mismatch_triggered_high_and_medium` / `test_time_slot_mismatch_triggered_and_insufficient_not_triggered`、`test_ac5_...` |
+| AC-6 | 供需分母竞争 + 同品牌蚕食预警 | 固定客流密度递增 → 竞争系数单调不增且 ≤1.0；高客流同密度惩罚更轻；500m 同品牌 → `SELF_CANNIBALIZATION(high)`；品牌「待定」不误报 | PASS | `tests/unit/test_revenue_competition_v2.py`（12 条）、`tests/acceptance/test_acceptance_p0_decision.py::test_ac6_...` |
+| AC-7 | 逆向保本闭式解析解精度 | `max_affordable_rent` 代回 `compute()` 后静态回本与目标 T 偏差 < 0.01 月；免租不可回本 → `None` + 中文说明；60% 压力下现金存活月数与手工一致 | PASS | `tests/unit/test_report_reverse_stress.py`（19 条）、`test_acceptance_p0_decision.py::test_ac7_...` |
+| AC-8 | 三层门禁与招商话术照妖镜 | 21 类风险码 100% 映射 `hard_kill/negotiable/verify_required`；招商宣称 > 模型高档 → `CLAIM_OVER_OPTIMISTIC` + 偏离倍数 + 隐含坪效；报告含三层门禁/逆向底线三数/招商核验且 UI 正常渲染 | PASS | `tests/unit/test_report_decision_gate.py`（9 条）、`tests/ui/test_app_p0.py`、`tests/acceptance/test_acceptance_matrix.py`（29 项） |
+| AC-9 | 禁用词零命中与非决策替代 | 新增文案与报告全文 `FORBIDDEN_ABSOLUTE_WORDS` 0 命中，保留「不构成投资建议」 | PASS | `tests/integration/test_pipeline.py`（含对比）禁用词扫描 + `test_report_decision_gate.py::test_report_integrates_...` + `test_acceptance_p0_decision.py::test_ac8_...` |
+| AC-10 | 配置化与来源可追溯 | 新增阈值/系数全部来自 `config/category_profiles.yaml`、`config/profile_rules.yaml`、`ria/revenue/benchmarks.py`；新增假设均带 `SourceRef` | PASS | `tests/unit/test_revenue_fit.py::test_category_profiles_config_all_categories`、`test_acceptance_p0_decision.py::test_ac10_...`、`docs/MODEL.md` §4.10/§7/§8 |
+| AC-11 | 离线安全与零凭证泄露 | 默认离线 0 外网 / 0 MCP 积分；安全验收全 PASS；`smoke.sh` 密钥扫描通过 | PASS | `tests/acceptance/test_acceptance_security.py`、`bash scripts/smoke.sh` 第 6 步（0 命中）、新增测试无网络调用 |
+| AC-12 | 旧基线与全量回归 | `python3 main.py` 基线 0 偏差；原 911 条测试全通过（1 条按 P0-2 口径更新预期：`test_item18` 先验证桶画像优先再验证 high/low 分支）；新增 P0 测试 ≥60 条、总数 ≥970 | PASS | `.venv/bin/python -m pytest -q` → **1000 passed**（新增 P0 测试 89 条：unit 80 + acceptance 8 + UI 1）；`python3 main.py` 输出不变（305000 / 17150 / 17.7842566 / 101.14→102 / 54615.38 / 三情景） |
+| AC-13 | 覆盖率达标 | `fit.py` / `reverse_stress.py` 行覆盖率 ≥90%；`ria/` 总体 ≥87% | PASS | `--cov=ria`：`ria/revenue/fit.py` **96%**、`ria/report/reverse_stress.py` **99%**、`TOTAL 88%` |
+| AC-14 | 端到端冒烟与文档一致 | `bash scripts/smoke.sh` 6/6 PASS；`docs/MODEL.md`、`docs/DEMO.md` 与新口径/实测数字同步 | PASS | `bash scripts/smoke.sh` 6/6；`docs/MODEL.md` §4.3/4.4/4.6/4.10/§7.1–7.3；`docs/DEMO.md` §2.2/§3.2/§3.3 数字已刷新 + §8 P0 演示要点 |
+
+### 9.2 实测命令与结果（2027-01-02，离线）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 全量测试 | `.venv/bin/python -m pytest -q` | ✅ **1000 passed**（unit 872 · ui 39 · integration 20 · e2e 1 · acceptance 68） |
+| 覆盖率 | `.venv/bin/python -m pytest -q --cov=ria --cov-report=term` | ✅ **TOTAL 88%**；`ria/revenue/fit.py` 96%、`ria/report/reverse_stress.py` 99%、`ria/revenue/model.py` 89% |
+| 一键冒烟 | `bash scripts/smoke.sh` | ✅ **6/6 PASS**（环境 → pytest → main 基线 → demo → AppTest → 密钥扫描） |
+| 旧基线 | `python3 main.py` | ✅ 输出不变（305000 / 81000 / 63850 / 17150 / 17.7842565598 / 保本 102 人·54615.38 元 / 超支 5000） |
+| 离线演示 | `.venv/bin/python scripts/demo.py --no-report` | ✅ 退出码 0；输出含 `estimate_batch` 多点位对比（peer_relative 1.256 vs 0.796）、位置特征诊断、三层门禁、逆向底线（最高可承受月租金 4,891.97 元/月等）、招商口径核验（3.216/2.241 倍 → CLAIM_OVER_OPTIMISTIC） |
+| 2026-12-29 旧验收 | `docs/ACCEPTANCE.md` §4 23 项矩阵 | ✅ 保持 PASS（P0 改造未改动既有清单功能，只升级口径并新增 5 类风险码/门禁/逆向求解） |
+
+### 9.3 P0 设计选项落地（对应计划 §6 三个待确认项）
+
+1. **客群匹配系数默认行为**：采用保守方案——`extra["audience_fit"]` 输出独立评分 + `AUDIENCE_MISMATCH` 风险，
+   `enable_audience_adjustment` 默认 **False（仅诊断提示）**；显式设 `params.extras["revenue_model"]["enable_audience_adjustment"]=True`
+   时以 [0.90, 1.10] 温和系数乘入日客流（已有单测固化 `applied=True` 分支）。原因：保持既有 911 条基线测试的精确数值不动，诊断与修正分离更透明。
+2. **行政区基准开关**：`RIA_LOCATION_DISTRICT_BASELINE` 默认关闭（不额外消耗 MCP 积分）；设 `1` 时 mock 附带示例基准 / 真实 MCP 调用 `amap_gapi_month_adcode_flow_insight`（缓存 + 额度保护）；多候选点对比默认走免费 `peer_relative`。
+3. **P1**：本轮仅落地 P0（Wave A→B→C）；P1 规划文档未创建，待 P0 复核后再决定。
+

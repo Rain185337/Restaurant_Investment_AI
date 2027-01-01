@@ -166,6 +166,111 @@ def _render_report(report: ReportData) -> None:
     else:
         st.caption("报告未识别到风险项。")
 
+    # ---- P0-4 三层决策门禁 / 逆向底线 / 招商口径核验 ----
+    gate = meta.get("decision_gate")
+    if isinstance(gate, dict) and gate:
+        st.subheader("决策门禁（三层）")
+        st.markdown(f"**{gate.get('gate_label')}** — {gate.get('gate_text')}")
+        gate_rows = []
+        for tier_key, tier_label in (
+            ("hard_kill", "红线拦截"),
+            ("negotiable", "可谈判优化"),
+            ("verify_required", "前置核实"),
+        ):
+            items = gate.get(tier_key) or []
+            gate_rows.append([
+                (gate.get("tier_labels") or {}).get(tier_key, tier_label),
+                "、".join(
+                    f"{it.get('title') or it.get('code')}（{it.get('code')}·{it.get('severity')}）"
+                    for it in items
+                ) or "—",
+                str(len(items)),
+            ])
+        st.markdown(display.markdown_table(["门禁层级", "风险（标题 / 代码 / 严重级）", "数量"], gate_rows))
+    rs = meta.get("reverse_stress")
+    if isinstance(rs, dict) and rs:
+        st.subheader("逆向底线与安全边际")
+        rent = rs.get("rent") or {}
+        rs_rows = [
+            [
+                "目标回本（按风险偏好）",
+                f"{float(rs.get('target_payback_months') or 0):.0f} 个月",
+                "config/profile_rules.yaml::risks.payback_threshold_months",
+            ],
+            [
+                "最高可承受月租金（含押金联动）",
+                (
+                    f"{display.fmt_money(rs.get('max_affordable_rent'))} 元/月"
+                    if rs.get("max_affordable_rent") is not None
+                    else "即使免租也无法在目标回本内收回投入"
+                ),
+                str(rent.get("note") or ""),
+            ],
+            [
+                "需降租金额 / 比例",
+                (
+                    f"{display.fmt_money(rs.get('rent_gap'))} 元/月（约 {float(rs.get('rent_cut_pct') or 0):.0%}）"
+                    if float(rs.get("rent_gap") or 0) > 0
+                    else "当前租金在目标回本上限内，无需降租"
+                ),
+                "逆向保本闭式解",
+            ],
+            [
+                "目标回本所需最低日客流",
+                display.fmt_people(rs.get("required_daily_customers")),
+                "目标回本所需日客流公式",
+            ],
+            [
+                "客流安全边际",
+                (
+                    f"{float(rs.get('safety_margin_pct')) * 100:+.1f}%"
+                    if rs.get("safety_margin_pct") is not None
+                    else "—"
+                ),
+                "（预估中位日客流 - 保本日客流）÷ 预估中位日客流",
+            ],
+            [
+                "营收压力情景（60%）月净现金流",
+                f"{display.fmt_money(rs.get('stress_monthly_net_cashflow'))} 元/月",
+                "reverse_stress.stress_revenue_ratio（默认 0.60）",
+            ],
+            [
+                "低谷期现金存活月数（流动资金 / 含预算缓冲）",
+                (
+                    f"{float(rs.get('working_capital_runway_months')):.1f} 个月"
+                    + (
+                        f" / {float(rs.get('budget_buffer_runway_months')):.1f} 个月"
+                        if rs.get("budget_buffer_runway_months") is not None
+                        else ""
+                    )
+                    if rs.get("working_capital_runway_months") is not None
+                    else "该压力情景下无月度现金净流出"
+                ),
+                "现金存活月数公式",
+            ],
+        ]
+        st.markdown(display.markdown_table(["指标", "数值", "口径 / 说明"], rs_rows))
+
+    claim = meta.get("franchise_claim")
+    if isinstance(claim, dict) and claim.get("provided"):
+        st.subheader("招商口径核验")
+        claim_rows = [
+            ["宣称月营收", f"{display.fmt_money(claim.get('claimed_monthly_revenue'))} 元/月"],
+            [
+                "相对模型中位 / 高档",
+                f"{claim.get('ratio_vs_base')} 倍 / {claim.get('ratio_vs_high')} 倍",
+            ],
+            ["隐含月坪效", f"{display.fmt_money(claim.get('implied_sales_per_sqm'))} 元/㎡·月"],
+            [
+                "核验结论",
+                "明显偏乐观（触发 CLAIM_OVER_OPTIMISTIC）"
+                if claim.get("over_optimistic")
+                else "未明显偏离模型区间（仍需实地核实）",
+            ],
+            ["尽调要求", str(claim.get("due_diligence") or "")],
+        ]
+        st.markdown(display.markdown_table(["项目", "数值 / 说明"], claim_rows))
+
     # ---- 待核实三项 ----
     st.subheader("最值得先核实的三件事")
     if report.verification_checklist:

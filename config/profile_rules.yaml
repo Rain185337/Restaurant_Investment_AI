@@ -117,6 +117,82 @@ risks:
     unconfirmed_fields: medium
     cost_item_missing: medium
     cost_defaults_used: medium
+    # ---- P0 新增 5 类风险默认严重级（具体阈值/级别可由下方各段覆盖）----
+    price_tier_mismatch: medium
+    audience_mismatch: medium
+    time_slot_mismatch: medium
+    self_cannibalization: high
+    claim_over_optimistic: medium
+  # P0-2 客群/时段/价格带风险阈值（与 ria/revenue/benchmarks.py 默认一致，可在此覆盖）
+  audience:
+    medium_below: 0.45   # 客群匹配得分 < 0.45 → medium；< high_below → high
+    high_below: 0.30
+  time_slot:
+    medium_below: 0.75   # 主营时段对齐率 < 0.75 → medium；< high_below → high
+    high_below: 0.55
+  # P0-3 同品牌蚕食阈值（数量来自 RevenueEstimate.extra['self_cannibalization']）
+  self_cannibalization:
+    near_radius_m: 500
+    outer_radius_m: 1000
+    outer_min_count: 2   # 500m 内 0 家但 1000m 内 ≥ 2 家 → medium；500m 内 ≥1 家 → high
+
+# ---------------- P0-4 三层决策门禁（21 类风险码 100% 映射） ----------------
+# 分流规则：
+#   - codes：该层级无条件包含的风险码；
+#   - severity_codes：仅当风险项 severity 命中指定值时归入该层级（如 RENT_RATIO_HIGH 仅 high 入红线）。
+# 门禁状态优先级：hard_kill（red_blocked）> negotiable（amber_negotiate）> verify_required（blue_verify_first）> green_conditional。
+risk_tiers:
+  hard_kill:
+    label: "红线拦截"
+    codes:
+      - PAYBACK_UNRECOVERABLE
+      - NEGATIVE_MONTHLY_CASHFLOW
+      - BREAK_EVEN_ABOVE_MEDIAN
+    severity_codes:
+      RENT_RATIO_HIGH: high
+      SELF_CANNIBALIZATION: high
+      TIME_SLOT_MISMATCH: high
+      AUDIENCE_MISMATCH: high
+  negotiable:
+    label: "可谈判优化"
+    codes:
+      - BUDGET_OVER
+      - PAYBACK_EXCEEDS_THRESHOLD
+      - PESSIMISTIC_NEGATIVE_PROFIT
+      - WORKING_CAPITAL_LOW
+      - COMPETITION_HIGH
+      - BREAK_EVEN_ABOVE_PESSIMISTIC
+      - PRICE_TIER_MISMATCH
+      - CLAIM_OVER_OPTIMISTIC
+    severity_codes:
+      RENT_RATIO_HIGH: medium
+      SELF_CANNIBALIZATION: medium
+      TIME_SLOT_MISMATCH: medium
+      AUDIENCE_MISMATCH: medium
+  verify_required:
+    label: "前置核实"
+    codes:
+      - MOCK_DATA
+      - SNAPSHOT_MISSING
+      - LOCATION_UNCALIBRATED
+      - COST_DEFAULTS_USED
+      - COST_ITEM_MISSING
+      - UNCONFIRMED_FIELDS
+  gate_status:
+    red_blocked: "存在红线拦截项：不建议在现有条件下推进签约，先消除红线项或更换点位/店型后重新测算。"
+    amber_negotiate: "存在可谈判/可优化项：可通过谈租金、免租期、缩面积、压装修或补充安全垫后重新测算，再决定是否推进。"
+    blue_verify_first: "存在前置核实项：数据或参数尚未按实际核实，结论仅作量级参考，请先完成核实清单。"
+    green_conditional: "未触发红线与主要可谈判项：仍须完成核实清单后再决策（条件式参考，不构成投资建议）。"
+
+# ---------------- P0-4 逆向保本与安全边际（ria/report/reverse_stress.py） ----------------
+reverse_stress:
+  # 低谷期营收压力达成率（0.60 = 营收仅达稳态的 60%）→ 现金存活月数
+  stress_revenue_ratio: 0.60
+
+# ---------------- P0-4 品牌方招商话术核验 ----------------
+franchise_claim:
+  # 宣称回本 < 乐观情景回本 × 该比例 → 视为过度乐观（CLAIM_OVER_OPTIMISTIC）
+  payback_ratio: 0.85
 
 # ---------------- 结论建议（条件式 / 概率式表述） ----------------
 advice:

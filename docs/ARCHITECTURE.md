@@ -78,13 +78,13 @@
 | `investment_calculator.py` | T1 | 旧 API 兼容壳（同名同返回键，委托新引擎） | `InvestmentParameters`、`calculate_*`、`validate_parameters`、`assess_budget` |
 | `ria/location/` | T2 | 位置数据层：云睿 MCP JSON-RPC 客户端、mock/mcp 双 Provider、地址解析/围栏/代码字典、规范化、缓存与额度保护、只读探测与夹具、`RIA_REAL_MCP=0` 硬关闭 | `get_provider()`、`resolve_sites()`、`fetch_snapshot()`（能力方法 `demographics_profile / traffic_daily / traffic_hourly / competition / reach`）、`invalidate_cache`、`cache_quota_status`、`resolve_codes`、校验函数 |
 | `amap_service.py` | T2 | 高德 REST 兜底（地理编码 / 分页周边 POI / 分类统计） | `geocode_address`、`search_nearby_poi`、`poi_category_stats` 等（兼容旧函数名） |
-| `ria/revenue/` | T3 | 位置指数→经营假设：综合指数、校准（参考店/显式锚点/未校准）、竞争/可达修正、客单价画像调整、来源与警告 | `ria.revenue.estimate()` |
+| `ria/revenue/` | T3 | 位置指数→经营假设：综合指数、五级校准（参考店 / 显式锚点 / peer_relative / district_relative / 未校准）、面积密度归一化、供需分母竞争与同品牌蚕食、价格区间桶客单价画像、客群匹配/时段对齐诊断、来源与警告 | `ria.revenue.estimate()`、`ria.revenue.estimate_batch()`、`ria/revenue/fit.py`（`evaluate_audience_fit`、`evaluate_time_slot_fit`、`compute_price_bucket_profile`、`evaluate_price_tier_fit`） |
 | `ria/scenarios/` | T3 | 商场店/社区店模板与 `PlanDraft` 骨架 | `list_templates()`、`get_template()`、`build_plan_draft()` |
 | `ria/agent/` | T4 | 中文槽位抽取（规则 + 可选 LLM 增强）、多轮追问、默认建议、确认/拒绝门禁 | `new_state`、`handle_message`、`next_question`、`confirm_fields`、`reject_fields`、`suggest_defaults` |
 | `ria/plans/` | T5 | SQLite 方案库、版本号自增、确认审计、对比、回退（复制为新版本）、确认后应用 | `PlanService`：`create_plan / list_plans / get_plan / save_version / list_versions / get_version / confirm_version / compare / rollback / apply_version / list_confirmations` |
-| `ria/report/` | T6 | 画像规则（`AppliedRule`）、风险规则库（`RiskItem`，16 类含 `COST_DEFAULTS_USED`）、条件式建议、最坏现金需求、中文报告模板、措辞软化（含对比表，D6 修复）、标题回退（品牌占位 → 品类，D5 修复）、`defaults_used` 参数来源声明 | `apply_profile_rules()`、`evaluate_risks()`、`defaults_used_flag()`、`build_report()`、`to_markdown()`、`render_markdown()` |
+| `ria/report/` | T6 | 画像规则（`AppliedRule`）、风险规则库（`RiskItem`，21 类含 `COST_DEFAULTS_USED` 与 P0 新增 5 类）、三层决策门禁（`classify_risk_tiers`）、逆向保本/现金存活月数/招商话术核验（`reverse_stress.py`）、条件式建议、最坏现金需求、中文报告模板、措辞软化（含对比表，D6 修复）、标题回退（品牌占位 → 品类，D5 修复）、`defaults_used` 参数来源声明 | `apply_profile_rules()`、`evaluate_risks()`、`classify_risk_tiers()`、`defaults_used_flag()`、`evaluate_reverse_stress()`、`evaluate_franchise_claim()`、`build_report()`、`to_markdown()`、`render_markdown()` |
 | `app.py` + `ria/ui/` | T7 | 中文 5 视图：对话开户、点位与位置数据、测算与方案对比、报告、版本历史；`ria/ui/` 11 个模块：`main`（装配/导航）、`charts`、`display`、`flows`（纯编排/参数与状态）、`sections`、`widgets`、`views_dialogue`、`views_location`、`views_calc`、`views_report`、`views_history` | `app.py` → `ria.ui.main.run_app()`；`streamlit run app.py`；`tests/ui` 38 条 AppTest |
-| `scripts/demo.py` | T8 | 纯命令行离线全流程演示（对话→确认→位置→营收→规则→测算→风险→保存/对比/回退/应用→报告）；与界面同一口径（aov/日客流默认 0 走品类基准；模板成本参数 `defaults_used=True`） | `python scripts/demo.py [--db/--report/--no-report/--month]` |
+| `scripts/demo.py` | T8 | 纯命令行离线全流程演示（对话→确认→位置→营收→规则→测算→风险→保存/对比/回退/应用→报告）；与界面同一口径（aov/日客流默认 0 走品类基准；模板成本参数 `defaults_used=True`）；P0 起展示 `estimate_batch` 多点位对比、位置特征诊断、三层门禁/逆向底线/招商核验 | `python scripts/demo.py [--db/--report/--no-report/--month]` |
 | `scripts/record_fixtures.py` | T2 | 可选：用真实 MCP 取数写夹具（需 `RIA_REAL_MCP=1`，默认拒绝联网） | `python scripts/record_fixtures.py` |
 | `scripts/smoke.sh` | T9 | 一键离线冒烟（6 步：环境 → 全量 pytest → `main.py` 基线 → `demo.py --no-report` → AppTest 冒烟 → 密钥扫描；中文分节 + PASS/FAIL 汇总） | `bash scripts/smoke.sh` |
 | `main.py` | T8 | 旧 CLI 基线示例（输出数值与改造前一致） | `python3 main.py` |
@@ -98,11 +98,12 @@
 |---|---|---|
 | `config/cost_defaults.yaml` | 41 个成本项默认值、参考区间/来源、默认折旧资产项 | `ria/calc/defaults.py`（PyYAML 惰性导入，缺失时内置兜底） |
 | `config/scenarios.yaml` | 商场店/社区店模板（数值区间 + 结构段落，逐项带来源） | `ria/scenarios/templates.py` |
-| `config/profile_rules.yaml` | 画像规则、风险阈值/严重级（含 `cost_defaults_used`）、结论建议参数（含 `advice.defaults_used` 声明文案） | `ria/report/config.py` / `rules.py` / `risks.py` / `builder.py` |
+| `config/profile_rules.yaml` | 画像规则、风险阈值/严重级（21 类）、三层门禁映射（`risk_tiers`）、逆向压力参数（`reverse_stress`）、招商核验比例（`franchise_claim`）、结论建议参数（含 `advice.defaults_used` 声明文案） | `ria/report/config.py` / `rules.py` / `risks.py` / `reverse_stress.py` / `builder.py` |
+| `config/category_profiles.yaml` | P0-2 品类客群画像与主营时段（7 个品类：目标年龄段/基准占比/偏好键/主营时段/`crowd_bias`） | `ria/revenue/fit.py` |
 | `config/location_codes.yaml` | 分类代码子集 + 中文别名 + 来源/验证标注 | `ria/location/codes.py` |
 | `ria/location/tool_registry.json` | 24 个真实 MCP 工具 schema、9 项 MVP 能力映射、响应形态 | `ria/location/registry.py` |
 | `ria/location/fixtures/*.json` | mock 示例点位（mall / community） | `ria/location/fixtures/__init__.py`、`MockLocationProvider` |
-| `ria/revenue/benchmarks.py` | 品类基准区间、营收模型默认系数 | `ria/revenue/model.py` |
+| `ria/revenue/benchmarks.py` | 品类基准区间、营收模型默认系数（含 P0：`peer_*` / `district_*` / `audience_*` / `time_slot_*` / `price_tier_*` / `competition_demand_*` / `agglomeration_*` / `self_cannibalization_*`） | `ria/revenue/model.py`、`ria/revenue/fit.py` |
 
 环境变量（全部可选，共 18 个；详见 `.env.example` 与 `docs/SECURITY.md`）：
 
@@ -114,6 +115,7 @@
 | `AMAP_API_KEY` | 空 | 高德 REST 地址解析 / 周边 POI 兜底 |
 | `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL` | 空 | OpenAI-compatible 抽取增强 |
 | `RIA_DATA_MONTH` | `202609` | 位置数据统计月份（YYYYMM） |
+| `RIA_LOCATION_DISTRICT_BASELINE` | 未设置（关闭） | 设为 `1` 时 `fetch_snapshot` 附带同行政区月级客流基准（`district_relative` 半校准；mock 为示例基准，真实 MCP 多 1 次行政区调用/积分） |
 | `RIA_DB_PATH` | `data/ria.db` | 方案库 SQLite 路径 |
 | `RIA_LOCATION_CACHE` | `1` | `0` 关闭位置缓存包装 |
 | `RIA_LOCATION_CACHE_PATH` | `data/location_cache.json` | 位置缓存 JSON 路径（测试经 `tests/conftest.py` 指向临时目录） |

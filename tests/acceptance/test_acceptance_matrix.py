@@ -680,8 +680,17 @@ def test_item18_demographics_feed_revenue_model(mock_data):
         snapshot.demographics
     )
 
+    # P0-2：真实返回的 dining_consumption_level 为价格区间桶，优先于 consumption_level 生效
+    bucket_est = estimate(snapshot, profile, params)
+    assert bucket_est.extra["consumption_profile_key"] == "dining_consumption_level"
+    assert bucket_est.extra["consumption_tilt"] is not None
+    price_fit = bucket_est.extra["price_tier_fit"]
+    assert price_fit["expected_dining_spend"] is not None
+
     def with_consumption(high: float, low: float) -> SiteSnapshot:
         def mutate(data):
+            # 移除价格区间桶画像，验证 high/low 标签分支（兼容既有口径）
+            data["demographics"].pop("dining_consumption_level", None)
             data["demographics"]["consumption_level"] = {
                 "high": high, "mid_high": 0.0, "mid": max(0.0, 1.0 - high - low),
                 "mid_low": 0.0, "low": low,

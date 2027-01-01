@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import copy
 import os
 from typing import Any, Mapping, Optional, Sequence
 
@@ -41,8 +42,14 @@ from ria.contracts import (
 from ria.location import get_provider
 from ria.plans.service import PlanService
 from ria.report.builder import build_report
+from ria.report.reverse_stress import (
+    evaluate_franchise_claim,
+    evaluate_reverse_stress,
+    franchise_claim_from_params,
+)
+from ria.report.risks import classify_risk_tiers, evaluate_risks
 from ria.report.rules import apply_profile_rules
-from ria.revenue import estimate
+from ria.revenue import estimate, estimate_batch
 from ria.scenarios import build_plan_draft, get_template, list_templates
 
 #: 5 个主视图（侧边导航顺序即演示顺序）。
@@ -329,6 +336,126 @@ def estimate_revenue(
     return estimate(snapshot, profile, params, reference_store=reference_store)
 
 
+def estimate_revenue_batch(
+    snapshots: Sequence[SiteSnapshot],
+    profile: UserProfile,
+    params: CostParams,
+    reference_store: Optional[ReferenceStore] = None,
+) -> list[RevenueEstimate]:
+    """P0-1 多点位同口径相对校准（estimate_batch → peer_relative，半校准）。"""
+    return estimate_batch(list(snapshots), profile, params, reference_store=reference_store)
+
+
+def peer_batch_estimates(
+    current_snapshot: SiteSnapshot,
+    profile: UserProfile,
+    params: CostParams,
+    reference_store: Optional[ReferenceStore] = None,
+) -> tuple[Optional[RevenueEstimate], list[tuple[SiteSnapshot, RevenueEstimate]]]:
+    """示例数据下的多点位横向对比：把当前快照与另一个 mock 示例候选点一起做 estimate_batch。
+
+    - 仅在 mock 模式下尝试补充对照点（真实模式不额外耗积分，回退单点估算）；
+    - 返回 (当前点位估算, [(快照, 估算), ...])；失败由调用方兜底回退到单点 ``estimate_revenue``。
+    """
+    snapshots: list[SiteSnapshot] = [current_snapshot]
+    if default_provider_mode() == "mock":
+        provider = get_provider("mock")
+        month = current_snapshot.month or current_snapshot.site.month or default_month()
+        try:
+            candidates = provider.resolve_sites("", city=None)
+        except Exception:
+            candidates = []
+        for site in candidates:
+            if site.id == current_snapshot.site.id:
+                continue
+            try:
+                other = provider.fetch_snapshot(site, month)
+            except Exception:
+                continue
+            snapshots.append(other)
+            break
+    ests = estimate_batch(snapshots, profile, params, reference_store=reference_store)
+    pairs = list(zip(snapshots, ests))
+    current_est = next(
+        (est for snap, est in pairs if snap.site.id == current_snapshot.site.id), None
+    )
+    return current_est, pairs
+
+
+def franchise_claim_from_inputs(
+    daily_customers: Any,
+    monthly_revenue: Any,
+    payback_months: Any,
+    source_note: str = "",
+) -> Optional[dict[str, Any]]:
+    """把界面输入的招商宣称口径组装为 ``franchise_claim`` 字典（全空返回 None）。"""
+    claim: dict[str, Any] = {}
+    for key, raw in (
+        ("daily_customers", daily_customers),
+        ("monthly_revenue", monthly_revenue),
+        ("payback_months", payback_months),
+    ):
+        try:
+            num = float(raw or 0.0)
+        except (TypeError, ValueError):
+            num = 0.0
+        if num > 0:
+            claim[key] = num
+    if not claim:
+        return None
+    if source_note:
+        claim["source_note"] = str(source_note)
+    return claim
+
+
+def apply_franchise_claim(
+    params: CostParams, claim: Optional[Mapping[str, Any]]
+) -> CostParams:
+    """返回带/不带 ``franchise_claim`` 的 CostParams 副本（不修改入参）。"""
+    new_params = copy.deepcopy(params)
+    extras = dict(new_params.extras or {})
+    if claim:
+        extras["franchise_claim"] = dict(claim)
+    else:
+        extras.pop("franchise_claim", None)
+    new_params.extras = extras
+    return new_params
+
+
+def decision_support_for(
+    profile: UserProfile,
+    calc: CalcResult,
+    revenue: Optional[RevenueEstimate],
+    snapshot: Optional[SiteSnapshot],
+    params: CostParams,
+    *,
+    unconfirmed_fields: Optional[Sequence[str]] = None,
+) -> dict[str, Any]:
+    """P0-4 界面辅助：风险 → 三层门禁 / 逆向底线 / 招商宣称核验（全部复用 report 层确定性函数）。"""
+    risks = evaluate_risks(
+        profile,
+        calc,
+        revenue=revenue,
+        snapshot=snapshot,
+        params=params,
+        unconfirmed_fields=list(unconfirmed_fields or []),
+    )
+    claim_raw = franchise_claim_from_params(params)
+    claim_info = (
+        evaluate_franchise_claim(claim_raw, calc, revenue, params)
+        if claim_raw
+        else {"provided": False}
+    )
+    return {
+        "risks": risks,
+        "decision_gate": classify_risk_tiers(risks),
+        "reverse_stress": evaluate_reverse_stress(
+            calc, params, profile=profile, revenue=revenue
+        ),
+        "franchise_claim": claim_info,
+    }
+
+
 def apply_rules(profile: UserProfile, params: CostParams) -> ProfileRuleOutcome:
     """计算用画像规则（不带 calc，避免循环依赖）。"""
     return apply_profile_rules(profile, params)
@@ -599,6 +726,11 @@ __all__ = [
     "apply_template_params",
     "make_reference_store",
     "estimate_revenue",
+    "estimate_revenue_batch",
+    "peer_batch_estimates",
+    "franchise_claim_from_inputs",
+    "apply_franchise_claim",
+    "decision_support_for",
     "apply_rules",
     "apply_rules_with_calc",
     "compute_with_rules",

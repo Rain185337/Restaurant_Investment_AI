@@ -363,7 +363,11 @@ def test_provider_fetch_snapshot_offline_end_to_end():
     assert snapshot.demographics["gender_distribution"] == {"female": 0.459404, "male": 0.540596}
     assert snapshot.visitor_profile["stats_type"] == "visit"
     assert snapshot.daily_traffic == {"workday": 881000.0, "weekend": 1435011.0, "holiday": 1500000.0}
-    assert snapshot.hourly_traffic == {"8": 8000.0, "11": 11000.0, "12": 12000.0, "17": 17000.0, "18": 18000.0, "19": 19000.0, "20": 20000.0}
+    assert snapshot.hourly_traffic == {
+        "8": 8000.0, "9": 9000.0, "11": 11000.0, "12": 12000.0, "14": 14000.0,
+        "15": 15000.0, "17": 17000.0, "18": 18000.0, "19": 19000.0, "20": 20000.0,
+        "21": 21000.0,
+    }
     assert snapshot.competition["count"] == 155
     assert snapshot.competition["density_per_km2"] == 49.34
     assert snapshot.competition["category_code"] == "050300"
@@ -412,7 +416,7 @@ def test_provider_sends_documented_arguments():
     assert {args["dayType"] for args in daily} == {"weekday", "weekend", "holiday"}
 
     hourly = calls[TOOL_FLOW_FENCE_HOURLY]
-    assert hourly["hours"] == "8,11,12,17,18,19,20"
+    assert hourly["hours"] == "8,9,11,12,14,15,17,18,19,20,21"  # P0-2 扩充代表时段（单次调用）
     assert hourly["profile"] == "uv"
 
     poi = calls[TOOL_POI_COUNT]
