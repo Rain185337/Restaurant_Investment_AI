@@ -1,6 +1,6 @@
 # 架构说明（ARCHITECTURE）
 
-> 状态：**W3 定稿**（在 T0 初版、T8 Wave 2 定稿基础上，按 T7 中文界面与 T9 验收交付后的最终实现更新）。
+> 状态：**P1 定稿**（在 T0 初版、W3 定稿、P0 决策链路升级基础上，按 P1 双渠道/产能/淡旺季/蒙特卡洛/实地踩点交付后的最终实现更新）。
 > 配套：`ria/contracts.py`（冻结契约）、`docs/notes/T0.md`（签名与口径细则）、`docs/MODEL.md`（公式/规则）、
 > `docs/FIXTURES.md`（数据来源）、`docs/SECURITY.md`（凭证与安全）、`docs/ACCEPTANCE.md`（23 项验收与证据）。
 
@@ -56,7 +56,7 @@
         compute(outcome.params, profile, revenue_inputs=..., level="base") ──▶ CalcResult
                （有效 revenue_inputs 时允许 params.average_order_value == 0：D3 已修复）
                                                                       │
-        evaluate_risks(profile, calc, revenue, snapshot, params) ──▶ list[RiskItem]（16 类风险码）
+        evaluate_risks(profile, calc, revenue, snapshot, params, monte_carlo=…) ──▶ list[RiskItem]（26 类风险码）
                                                                       │
         PlanService(plan_id).save_version(...) ──▶ PlanVersion（SQLite：plans / versions / confirmations）
                                                                       │
@@ -74,17 +74,17 @@
 | 模块/文件 | 任务 | 职责 | 公开入口（实际实现） |
 |---|---|---|---|
 | `ria/contracts.py` | Lead | 跨模块数据类型、枚举常量、异常、序列化、`SiteSnapshot` 容错访问器 | 只读 import |
-| `ria/calc/` | T1 | 确定性财务引擎：初始投入、月 P&L、折旧、爬坡、静态/累计回本、ROI、完整口径保本、三情景、自适应多因素敏感性/龙卷风、校验；`defaults_used` 参数来源标注 | `compute`、`validate_params(params, *, allow_zero_order_value=False)`、`revenue_inputs_order_value_is_valid`、`param_warnings`、`validate_revenue_inputs`、`param_defaults`、`cost_item_spec/source`、`make_legacy_params` |
+| `ria/calc/` | T1 | 确定性财务引擎：初始投入、月 P&L、折旧、爬坡、静态/累计回本、ROI、完整口径保本、三情景、自适应多因素敏感性/龙卷风、校验、双渠道成本联动（佣金仅外卖/包材按单）、淡旺季+爬坡逐月现金流时间轴（`ria/calc/cashflow.py`）、纯标准库确定性蒙特卡洛（`ria/calc/montecarlo.py`）；`defaults_used` 参数来源标注 | `compute`、`validate_params`、`revenue_inputs_order_value_is_valid`、`param_warnings`、`validate_revenue_inputs`、`param_defaults`、`cost_item_spec/source`、`make_legacy_params`、`simulate_cashflow_timeline`、`run_monte_carlo` |
 | `investment_calculator.py` | T1 | 旧 API 兼容壳（同名同返回键，委托新引擎） | `InvestmentParameters`、`calculate_*`、`validate_parameters`、`assess_budget` |
 | `ria/location/` | T2 | 位置数据层：云睿 MCP JSON-RPC 客户端、mock/mcp 双 Provider、地址解析/围栏/代码字典、规范化、缓存与额度保护、只读探测与夹具、`RIA_REAL_MCP=0` 硬关闭 | `get_provider()`、`resolve_sites()`、`fetch_snapshot()`（能力方法 `demographics_profile / traffic_daily / traffic_hourly / competition / reach`）、`invalidate_cache`、`cache_quota_status`、`resolve_codes`、校验函数 |
 | `amap_service.py` | T2 | 高德 REST 兜底（地理编码 / 分页周边 POI / 分类统计） | `geocode_address`、`search_nearby_poi`、`poi_category_stats` 等（兼容旧函数名） |
-| `ria/revenue/` | T3 | 位置指数→经营假设：综合指数、五级校准（参考店 / 显式锚点 / peer_relative / district_relative / 未校准）、面积密度归一化、供需分母竞争与同品牌蚕食、价格区间桶客单价画像、客群匹配/时段对齐诊断、来源与警告 | `ria.revenue.estimate()`、`ria.revenue.estimate_batch()`、`ria/revenue/fit.py`（`evaluate_audience_fit`、`evaluate_time_slot_fit`、`compute_price_bucket_profile`、`evaluate_price_tier_fit`） |
+| `ria/revenue/` | T3 | 位置指数→经营假设：综合指数、六级校准（参考店 / field_audit 实地踩点 / 显式锚点 / peer_relative / district_relative / 未校准）、面积密度归一化、供需分母竞争与同品牌蚕食、价格区间桶客单价画像、客群匹配/时段对齐诊断、双渠道（堂食+外卖）拆分与产能上限诊断、来源与警告 | `ria.revenue.estimate()`、`ria.revenue.estimate_batch()`、`ria/revenue/fit.py`、`ria/revenue/channels.py`（`evaluate_channels`、`evaluate_capacity`、`compute_bike_reach_factor`）、`ria/revenue/field_audit.py`（`evaluate_field_audit`、`evaluate_property_checks`、`evaluate_micro_exposure`） |
 | `ria/scenarios/` | T3 | 商场店/社区店模板与 `PlanDraft` 骨架 | `list_templates()`、`get_template()`、`build_plan_draft()` |
 | `ria/agent/` | T4 | 中文槽位抽取（规则 + 可选 LLM 增强）、多轮追问、默认建议、确认/拒绝门禁 | `new_state`、`handle_message`、`next_question`、`confirm_fields`、`reject_fields`、`suggest_defaults` |
 | `ria/plans/` | T5 | SQLite 方案库、版本号自增、确认审计、对比、回退（复制为新版本）、确认后应用 | `PlanService`：`create_plan / list_plans / get_plan / save_version / list_versions / get_version / confirm_version / compare / rollback / apply_version / list_confirmations` |
-| `ria/report/` | T6 | 画像规则（`AppliedRule`）、风险规则库（`RiskItem`，21 类含 `COST_DEFAULTS_USED` 与 P0 新增 5 类）、三层决策门禁（`classify_risk_tiers`）、逆向保本/现金存活月数/招商话术核验（`reverse_stress.py`）、条件式建议、最坏现金需求、中文报告模板、措辞软化（含对比表，D6 修复）、标题回退（品牌占位 → 品类，D5 修复）、`defaults_used` 参数来源声明 | `apply_profile_rules()`、`evaluate_risks()`、`classify_risk_tiers()`、`defaults_used_flag()`、`evaluate_reverse_stress()`、`evaluate_franchise_claim()`、`build_report()`、`to_markdown()`、`render_markdown()` |
-| `app.py` + `ria/ui/` | T7 | 中文 5 视图：对话开户、点位与位置数据、测算与方案对比、报告、版本历史；`ria/ui/` 11 个模块：`main`（装配/导航）、`charts`、`display`、`flows`（纯编排/参数与状态）、`sections`、`widgets`、`views_dialogue`、`views_location`、`views_calc`、`views_report`、`views_history` | `app.py` → `ria.ui.main.run_app()`；`streamlit run app.py`；`tests/ui` 38 条 AppTest |
-| `scripts/demo.py` | T8 | 纯命令行离线全流程演示（对话→确认→位置→营收→规则→测算→风险→保存/对比/回退/应用→报告）；与界面同一口径（aov/日客流默认 0 走品类基准；模板成本参数 `defaults_used=True`）；P0 起展示 `estimate_batch` 多点位对比、位置特征诊断、三层门禁/逆向底线/招商核验 | `python scripts/demo.py [--db/--report/--no-report/--month]` |
+| `ria/report/` | T6 | 画像规则（`AppliedRule`）、风险规则库（`RiskItem`，26 类含 `COST_DEFAULTS_USED` 与 P0/P1 新增 10 类）、三层决策门禁（`classify_risk_tiers`）、逆向保本/现金存活月数/招商话术核验（`reverse_stress.py`）、条件式建议、最坏现金需求、中文报告模板、措辞软化（含对比表，D6 修复）、标题回退（品牌占位 → 品类，D5 修复）、`defaults_used` 参数来源声明 | `apply_profile_rules()`、`evaluate_risks()`、`classify_risk_tiers()`、`defaults_used_flag()`、`evaluate_reverse_stress()`、`evaluate_franchise_claim()`、`build_report()`、`to_markdown()`、`render_markdown()` |
+| `app.py` + `ria/ui/` | T7 | 中文 5 视图：对话开户、点位与位置数据、测算与方案对比、报告、版本历史；`ria/ui/` 11 个模块：`main`（装配/导航）、`charts`、`display`、`flows`（纯编排/参数与状态）、`sections`、`widgets`、`views_dialogue`、`views_location`、`views_calc`、`views_report`、`views_history` | `app.py` → `ria.ui.main.run_app()`；`streamlit run app.py`；`tests/ui` 40 条 AppTest（含 P0/P1 AppTest） |
+| `scripts/demo.py` | T8 | 纯命令行离线全流程演示（对话→确认→位置→营收→规则→测算→风险→保存/对比/回退/应用→报告）；与界面同一口径；P0 起展示多点位对比/位置特征诊断/三层门禁/逆向底线/招商核验；P1 展示双渠道成本联动、淡旺季现金流、蒙特卡洛概率压力测试、实地踩点校准对比 | `python scripts/demo.py [--db/--report/--no-report/--month]` |
 | `scripts/record_fixtures.py` | T2 | 可选：用真实 MCP 取数写夹具（需 `RIA_REAL_MCP=1`，默认拒绝联网） | `python scripts/record_fixtures.py` |
 | `scripts/smoke.sh` | T9 | 一键离线冒烟（6 步：环境 → 全量 pytest → `main.py` 基线 → `demo.py --no-report` → AppTest 冒烟 → 密钥扫描；中文分节 + PASS/FAIL 汇总） | `bash scripts/smoke.sh` |
 | `main.py` | T8 | 旧 CLI 基线示例（输出数值与改造前一致） | `python3 main.py` |
@@ -98,8 +98,9 @@
 |---|---|---|
 | `config/cost_defaults.yaml` | 41 个成本项默认值、参考区间/来源、默认折旧资产项 | `ria/calc/defaults.py`（PyYAML 惰性导入，缺失时内置兜底） |
 | `config/scenarios.yaml` | 商场店/社区店模板（数值区间 + 结构段落，逐项带来源） | `ria/scenarios/templates.py` |
-| `config/profile_rules.yaml` | 画像规则、风险阈值/严重级（21 类）、三层门禁映射（`risk_tiers`）、逆向压力参数（`reverse_stress`）、招商核验比例（`franchise_claim`）、结论建议参数（含 `advice.defaults_used` 声明文案） | `ria/report/config.py` / `rules.py` / `risks.py` / `reverse_stress.py` / `builder.py` |
-| `config/category_profiles.yaml` | P0-2 品类客群画像与主营时段（7 个品类：目标年龄段/基准占比/偏好键/主营时段/`crowd_bias`） | `ria/revenue/fit.py` |
+| `config/profile_rules.yaml` | 画像规则、风险阈值/严重级（26 类）、三层门禁映射（`risk_tiers`）、逆向压力参数（`reverse_stress`）、招商核验比例（`franchise_claim`）、P1 产能/季节/蒙特卡洛阈值与分布（`monte_carlo`）、结论建议参数（含 `advice.defaults_used` 声明文案） | `ria/report/config.py` / `rules.py` / `risks.py` / `reverse_stress.py` / `builder.py` / `ria/calc/montecarlo.py` |
+| `config/category_profiles.yaml` | P0-2 品类客群画像与主营时段 + P1-1 渠道默认（`channel_defaults`）/产能（`capacity`）/12 月季节系数（`seasonality_curve`，均值=1.0）（7 个品类） | `ria/revenue/fit.py`、`ria/revenue/channels.py` |
+| `config/field_audit_rules.yaml` | P1-3 实地踩点规则：物业必检/一票否决、微观曝光评分权重与映射、品类客流漏斗率、竞品折算系数 | `ria/revenue/field_audit.py` |
 | `config/location_codes.yaml` | 分类代码子集 + 中文别名 + 来源/验证标注 | `ria/location/codes.py` |
 | `ria/location/tool_registry.json` | 24 个真实 MCP 工具 schema、9 项 MVP 能力映射、响应形态 | `ria/location/registry.py` |
 | `ria/location/fixtures/*.json` | mock 示例点位（mall / community） | `ria/location/fixtures/__init__.py`、`MockLocationProvider` |
@@ -180,9 +181,9 @@
 
 **交付状态（W3 收尾）**：全部工作包（T0–T9）已交付。
 
-- T0 契约与基线；T1–T6 六个模块；T7 中文 5 视图（`app.py` → `ria/ui/` 11 个模块，`tests/ui` 38 条 AppTest）；
+- T0 契约与基线；T1–T6 六个模块；T7 中文 5 视图（`app.py` → `ria/ui/` 11 个模块，`tests/ui` 40 条 AppTest）；
   T8 文档 / `scripts/demo.py` / 依赖与安全基线；T9 `tests/integration|e2e|acceptance`（81 条）、`scripts/smoke.sh`、`docs/ACCEPTANCE.md`。
-- 全量测试 **911 passed**（0 xfailed），覆盖率 **TOTAL 87%**；`bash scripts/smoke.sh` **6/6 PASS**；
+- 全量测试 **1112 passed**（0 xfailed），覆盖率 **TOTAL 88%**（P1 新模块 channels 99% / field_audit 99% / montecarlo 97% / cashflow 92%）；`bash scripts/smoke.sh` **6/6 PASS**；
   `python3 main.py` 基线不变；`scripts/demo.py` 退出码 0；`docs/ACCEPTANCE.md` 23 项清单全部 PASS、7 项基线回归通过。
 
 **已闭环的衔接缺陷 / 复核需求**：

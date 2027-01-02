@@ -1,0 +1,115 @@
+# P1-3 线下实地踩点回填规则配置（config/field_audit_rules.yaml）
+#
+# 口径约定：
+#   - 本文件为**示例假设配置**（非官方统计、非实时）；物业检查项、曝光评分权重、漏斗转化率
+#     均为可编辑示例，用于「线上初筛 → 线下踩点 → 客流漏斗反哺模型校准」的确定性闭环。
+#   - 物业硬件一票否决（property_checks）：blocking=true 且 applicable 的必检项被标记为
+#     fail_blocking（不可整改）→ 触发 PROPERTY_COMPLIANCE_BLOCK(high) → 三层门禁强制 🔴 红线拦截。
+#   - 微观曝光评分（micro_exposure）：4 项 1~5 分制，加权均分线性映射到 [factor_min, factor_max]
+#     （3.0 分对应 1.00；未填返回 1.00）。
+#   - 客流漏斗（funnel_rates）：Q_field = 日均有效过路客流 × (昭示捕捉率 × micro_exposure_factor)
+#     × 进店转化率；竞品小票法：Q_field = 竞品日单量 × 相对折算系数 × micro_exposure_factor。
+#   - 所有系数与阈值只在本文件/模型配置中维护；控制台/代码不硬编码业务阈值（仅兜底默认）。
+
+version: 1
+
+# ---------------- 物业硬件一票否决项 ----------------
+property_checks:
+  fire_safety:
+    label: "正规消防与产权清晰"
+    required_for: "all"          # 全品类必检
+    blocking: true
+    note: "核查消防验收/备案、产权与租赁资质；不可整改的硬伤按一票否决处理"
+  exhaust_and_env:
+    label: "独立排烟与环保合规"
+    required_for: ["fast_food", "hotpot"]  # 重油烟品类必检；茶饮/咖啡/轻食可选
+    blocking: true
+    note: "重油烟品类需独立排烟管井/油烟净化与环保手续；无排烟条件属不可整改硬伤"
+  power_capacity:
+    label: "电力负荷达标或增容可控"
+    required_for: "all"
+    blocking: true
+    note: "核对进户容量（kW）与设备总负荷；无法增容或增容成本极高按硬伤处理"
+  water_drainage:
+    label: "上下水/排污达标"
+    required_for: "all"
+    blocking: true
+    note: "核查给排水、隔油池/排污条件与物业限制"
+  rider_access:
+    label: "骑手临停与取餐动线通畅"
+    required_for: "delivery"     # 外卖订单占比 ≥ rider_key_risk_delivery_share 时标为关键风险
+    blocking: false              # 非一票否决项（关键风险提示）
+    note: "外卖占比高时，骑手临停困难/取餐动线受阻会直接影响出单效率（关键风险提示）"
+
+rider_key_risk_delivery_share: 0.30
+
+# 检查项取值归一化映射（支持中文/英文/布尔）
+status_keywords:
+  pass: ["pass", "ok", "true", "yes", "通过", "合格", "是", "有"]
+  fail_blocking: ["fail_blocking", "blocking", "fail", "false", "no", "不可整改", "硬伤", "不合格", "否", "无"]
+  fail_remediable: ["fail_remediable", "remediable", "可整改", "可修复", "需整改"]
+  unknown: ["unknown", "待核实", "未核实", "未检查", ""]
+
+# ---------------- 微观曝光与动线评分 ----------------
+micro_exposure:
+  score_min: 1.0
+  score_max: 5.0
+  neutral_score: 3.0
+  neutral_factor: 1.00
+  factor_min: 0.75
+  factor_max: 1.15
+  # 未填客流计数时是否允许用曝光系数温和修正日客流（仅在回填了曝光评分时生效）
+  apply_when_no_field_daily: true
+  weights:
+    visibility_cone: 0.35
+    main_flow_side: 0.30
+    storefront_width_access: 0.20
+    sun_shade_side: 0.15
+  items:
+    visibility_cone:
+      label: "视线锥体（20m/10m/5m 视线无遮挡）"
+      hint: "1 分=完全遮挡；3 分=部分可见；5 分=远距离正对主视角无遮挡"
+    main_flow_side:
+      label: "人流主动线顺路侧"
+      hint: "1 分=动线背面/死角；3 分=可见但需折返；5 分=主动线顺路第一眼"
+    storefront_width_access:
+      label: "面宽与无阶梯障碍"
+      hint: "1 分=窄门面/有台阶；3 分=一般；5 分=宽面宽、平进无台阶"
+    sun_shade_side:
+      label: "阳面/舒适侧"
+      hint: "1 分=西晒/阴暗；3 分=一般；5 分=朝向舒适停留（阳面/阴凉避晒）"
+
+# ---------------- 品类客流漏斗转化参数（示例假设） ----------------
+funnel_rates:
+  # 高峰时段实测 → 日均有效过路客流折算系数：日均有效过路 ≈ 高峰均值 × peak_to_daily_effective_hours
+  peak_to_daily_effective_hours: 8.0
+  categories:
+    milk_tea:
+      visibility_capture_rate: {low: 0.06, base: 0.10, high: 0.14}
+      entry_conversion_rate: {low: 0.12, base: 0.18, high: 0.25}
+    coffee:
+      visibility_capture_rate: {low: 0.05, base: 0.09, high: 0.13}
+      entry_conversion_rate: {low: 0.10, base: 0.16, high: 0.22}
+    fast_food:
+      visibility_capture_rate: {low: 0.08, base: 0.12, high: 0.16}
+      entry_conversion_rate: {low: 0.14, base: 0.22, high: 0.30}
+    hotpot:
+      visibility_capture_rate: {low: 0.02, base: 0.04, high: 0.07}
+      entry_conversion_rate: {low: 0.25, base: 0.35, high: 0.45}
+    breakfast:
+      visibility_capture_rate: {low: 0.08, base: 0.12, high: 0.16}
+      entry_conversion_rate: {low: 0.15, base: 0.22, high: 0.30}
+    bakery:
+      visibility_capture_rate: {low: 0.05, base: 0.08, high: 0.12}
+      entry_conversion_rate: {low: 0.15, base: 0.22, high: 0.30}
+    generic:
+      visibility_capture_rate: {low: 0.05, base: 0.08, high: 0.12}
+      entry_conversion_rate: {low: 0.12, base: 0.18, high: 0.25}
+
+# ---------------- 同商圈竞品小票对标参数 ----------------
+competitor_ticket:
+  # 相对位置/面积折算系数（避免新手直接照抄成熟老店峰值）；支持 low / base / high 或显式数值
+  relative_factor: {low: 0.70, base: 0.85, high: 1.00}
+  default_level: "base"
+  uncertainty_band: 0.10   # 输出区间 ±10%
+  note: "竞品小票/出杯计数需取同一时段、同一统计口径（工作日与周末分别计数取均值）；折算系数为示例假设"

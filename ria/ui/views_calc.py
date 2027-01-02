@@ -386,6 +386,83 @@ def _render_revenue(est: RevenueEstimate) -> None:
         st.markdown(display.markdown_table(["诊断项", "结果", "来源"], diag_rows))
         st.caption("诊断结果为模型假设（指数/分布为相对画像、非实时、不是人数），需实地核实。")
 
+    # ---- P1 诊断：实地踩点回填 / 产能上限 / 双渠道拆分 ----
+    p1_rows: list[list[str]] = []
+    fa = extra.get("field_audit")
+    if isinstance(fa, dict) and fa.get("provided"):
+        prop = fa.get("property") if isinstance(fa.get("property"), dict) else {}
+        if prop.get("provided"):
+            if prop.get("blocked"):
+                viol = "、".join(
+                    str(v.get("label") or v.get("key")) for v in prop.get("violations") or []
+                )
+                p1_rows.append(["物业硬件核查", f"不可整改硬伤（一票否决）：{viol}", "PROPERTY_COMPLIANCE_BLOCK → 🔴 红线拦截"])
+            else:
+                tail = ""
+                if prop.get("remediable"):
+                    tail += "；可整改：" + "、".join(str(v.get("label") or v.get("key")) for v in prop.get("remediable") or [])
+                if prop.get("key_risks"):
+                    tail += "；关键风险：" + "、".join(str(v.get("label") or v.get("key")) for v in prop.get("key_risks") or [])
+                if prop.get("missing_required"):
+                    tail += "；未核实必检项：" + "、".join(str(x) for x in prop.get("missing_required") or [])
+                p1_rows.append(["物业硬件核查", "未触发一票否决" + tail, "实地踩点回填（P1-3）"])
+        micro = fa.get("micro_exposure") if isinstance(fa.get("micro_exposure"), dict) else {}
+        if micro.get("provided"):
+            p1_rows.append([
+                "微观曝光评分",
+                f"得分 {micro.get('score')} → 修正系数 {micro.get('factor')}"
+                + ("（已温和修正日客流）" if fa.get("exposure_will_apply") else ""),
+                "实地踩点回填（P1-3）",
+            ])
+        dr = fa.get("daily_range")
+        dm = fa.get("daily_meta") if isinstance(fa.get("daily_meta"), dict) else {}
+        if isinstance(dr, dict):
+            p1_rows.append([
+                "实地客流校准（field_audit）",
+                f"{dr.get('low')} / {dr.get('base')} / {dr.get('high')} 人/日（{dm.get('mode')}）",
+                "实地踩点回填（P1-3；不重复乘竞争/可达修正）",
+            ])
+    cap = extra.get("capacity")
+    if isinstance(cap, dict) and cap.get("available"):
+        limiting = {"area": "面积", "employee": "员工数", "area_and_employee": "面积与员工数"}.get(
+            str(cap.get("limiting_factor") or ""), "面积/员工"
+        )
+        p1_rows.append([
+            "门店日产能上限（Q_max）",
+            f"{cap.get('max_daily_orders')} 单/日（限制因素：{limiting}）｜ 中位利用率 {float(cap.get('utilization_ratio') or 0):.0%}"
+            f" ｜ 中位 {cap.get('daily_customers_base')} / 高档 {cap.get('daily_customers_high')} 人/日"
+            f" ｜ 状态：{cap.get('exceeded')}"
+            + ("（已按上限封顶）" if cap.get("capped") else "（仅诊断预警）"),
+            "门店产能上限模型假设（config/category_profiles.yaml::capacity）",
+        ])
+    else:
+        p1_rows.append([
+            "门店日产能上限（Q_max）",
+            "未计算（需补充门店面积或员工数）",
+            "config/category_profiles.yaml::capacity",
+        ])
+    ch = extra.get("channels")
+    if isinstance(ch, dict) and ch.get("enabled"):
+        p1_rows.append([
+            "双渠道拆分（堂食 + 外卖）",
+            f"外卖占比 {float(ch.get('delivery_share') or 0):.0%} ｜ 外卖客单价系数 ×{float(ch.get('delivery_aov_multiplier') or 1):.2f}"
+            f" ｜ 骑行可达修正 ×{float(ch.get('bike_reach_factor') or 1):.3f}"
+            f"（骑行面积 {ch.get('bike_area_km2')} km²）",
+            "双渠道渠道参数（config/category_profiles.yaml::channel_defaults）",
+        ])
+        p1_rows.append([
+            "双渠道营收 / 履约成本口径",
+            f"日单量 堂食 {ch.get('dine_in_daily_orders'):.1f} / 外卖 {ch.get('delivery_daily_orders'):.1f} 单 ｜ "
+            f"外卖月营收 {display.fmt_money(ch.get('monthly_delivery_revenue'))}"
+            f"（占 {float(ch.get('delivery_revenue_share') or 0):.0%}）｜ 外卖佣金率 {float(ch.get('delivery_commission_rate') or 0):.1%}"
+            f"（仅外卖计提）｜ 单均包材 {float(ch.get('packaging_cost_per_order') or 0):.2f} 元/单",
+            "双渠道模型口径（P1-1）",
+        ])
+    if p1_rows:
+        st.markdown("**产能与双渠道 / 实地踩点诊断（P1）**")
+        st.markdown(display.markdown_table(["项目", "结果", "口径 / 来源"], p1_rows))
+        st.caption("产能上限仅诊断预警（勾选「产能封顶」后才截断日客流）；双渠道与实地踩点均为模型/实测假设，需实地核实。")
+
     if est.warnings:
         st.markdown("**营收预估提示（warnings）**")
         st.markdown("\n".join(f"- {warning}" for warning in est.warnings))
@@ -685,6 +762,116 @@ def render() -> None:
     )
     params = flows.apply_franchise_claim(params, claim)
 
+    # ---- P1 双渠道 / 产能上限 / 淡旺季季节系数（默认关闭，不影响 P0 基线数字） ----
+    profile_store_type = (
+        getattr(profile, "store_type", None)
+        or getattr(params, "store_type", None)
+        or ""
+    )
+    try:
+        ch_defaults = flows.channel_defaults_for(profile, profile_store_type)
+    except Exception:
+        ch_defaults = {
+            "category_key": "generic",
+            "default_delivery_share": 0.30,
+            "delivery_aov_multiplier": 1.10,
+            "delivery_commission_rate_default": 0.19,
+            "packaging_cost_per_order": 1.80,
+            "max_orders_per_sqm_day": 8.0,
+            "max_orders_per_employee_day": 90.0,
+        }
+    with st.expander("双渠道 / 产能上限 / 淡旺季（P1；默认关闭，不改动 P0 基线数字）", expanded=False):
+        channel_enabled = widgets.checkbox(
+            "启用双渠道营收与成本联动（堂食 + 外卖；平台佣金仅对外卖营收计提、包材按外卖单量计）",
+            "calc_channel_enabled",
+            False,
+        )
+        ccols1 = st.columns(2)
+        with ccols1[0]:
+            channel_share_pct = widgets.number_input(
+                "外卖订单占比（%）",
+                "calc_channel_share_pct",
+                round(float(ch_defaults["default_delivery_share"]) * 100.0, 1),
+                min_value=0.0,
+                max_value=100.0,
+                step=5.0,
+                format="%.1f",
+            )
+        with ccols1[1]:
+            channel_aov_mult = widgets.number_input(
+                "外卖客单价系数（相对堂食）",
+                "calc_channel_aov_mult",
+                float(ch_defaults["delivery_aov_multiplier"]),
+                min_value=0.5,
+                max_value=3.0,
+                step=0.05,
+                format="%.2f",
+            )
+        ccols2 = st.columns(2)
+        with ccols2[0]:
+            channel_commission_pct = widgets.number_input(
+                "外卖平台有效扣点（%，仅外卖营收）",
+                "calc_channel_commission_pct",
+                round(float(ch_defaults["delivery_commission_rate_default"]) * 100.0, 1),
+                min_value=0.0,
+                max_value=100.0,
+                step=1.0,
+                format="%.1f",
+            )
+        with ccols2[1]:
+            channel_packaging = widgets.number_input(
+                "单均外卖包材费（元/单）",
+                "calc_channel_packaging",
+                float(ch_defaults["packaging_cost_per_order"]),
+                min_value=0.0,
+                max_value=50.0,
+                step=0.1,
+                format="%.2f",
+            )
+        cap_at_capacity = widgets.checkbox(
+            "启用产能上限封顶（日客流超过 Q_max 时截断；默认仅诊断预警并触发 CAPACITY_EXCEEDED）",
+            "calc_cap_at_capacity",
+            False,
+        )
+        st.caption(
+            f"品类渠道默认：{ch_defaults.get('category_key')}（外卖占比 "
+            f"{float(ch_defaults['default_delivery_share']) * 100:.0f}%；产能参考 面积×"
+            f"{float(ch_defaults['max_orders_per_sqm_day']):g} 单/㎡·日、员工×"
+            f"{float(ch_defaults['max_orders_per_employee_day']):g} 单/人·日；"
+            "骑行可达圈来自位置快照 reach.bike，修正范围 [0.85, 1.15]）。"
+        )
+        season_enabled = widgets.checkbox(
+            "启用淡旺季 12 个月季节系数与爬坡期逐月现金流时间轴（SEASONAL_CASH_CRUNCH）",
+            "calc_season_enabled",
+            False,
+        )
+        opening_month = widgets.number_input(
+            "开业月份（1~12 月；用于对齐 12 个月季节系数）",
+            "calc_opening_month",
+            4.0,
+            min_value=1.0,
+            max_value=12.0,
+            step=1.0,
+            format="%.0f",
+        )
+        st.caption(
+            "季节系数来自 config/category_profiles.yaml（12 个月算术均值 = 1.0）；"
+            "淡旺季与爬坡叠加后最大累计经营现金缺口超过流动资金时触发 SEASONAL_CASH_CRUNCH。"
+        )
+    channel_model = flows.channel_model_from_inputs(
+        profile,
+        profile_store_type,
+        enabled=channel_enabled,
+        delivery_share_pct=channel_share_pct,
+        delivery_aov_multiplier=channel_aov_mult,
+        delivery_commission_rate_pct=channel_commission_pct,
+        packaging_cost_per_order=channel_packaging,
+        cap_at_capacity=cap_at_capacity,
+    )
+    params = flows.apply_channel_model(params, channel_model)
+    season_cfg = flows.seasonality_from_inputs(season_enabled, opening_month)
+    params = flows.apply_seasonality(params, season_cfg)
+
     # ---- 位置驱动营收：先估算（营收区间可提供日客流/客单价；模板参数可为 0） ----
     snapshot = st.session_state.get("ria_snapshot")
     est: Optional[RevenueEstimate] = None
@@ -780,6 +967,9 @@ def render() -> None:
             "当前可直接使用手动日客流/客单价参数测算。"
         )
 
+    # P1-1：把 estimate 解析出的双渠道参数（含骑行可达修正）同步给计算引擎，保证佣金/包材口径一致
+    if est is not None:
+        params = flows.sync_channel_model(params, est)
     # T1 D3：已接入有效营收区间时允许 params.average_order_value == 0（不把 est 中位回填进参数，
     # 避免估算值被 T3 再当成「用户输入锚点」，也保持 defaults_used 语义）
     revenue_inputs = est.to_financial_inputs() if est is not None else None
@@ -851,9 +1041,14 @@ def render() -> None:
     st.session_state["ria_calc"] = calc
     if calc is not None:
         _render_calc(calc, est)
-        # ---- P0-4 三层决策门禁 / 逆向底线 / 招商口径核验 ----
+        # ---- P0-4 三层决策门禁 / 逆向底线 / 招商口径核验（P1：传入蒙特卡洛结果与报告口径一致） ----
         st.subheader("决策门禁与逆向底线（P0-4）")
         try:
+            try:
+                mc_for_gate = flows.monte_carlo_for(profile, effective_params, calc, est)
+            except Exception:
+                mc_for_gate = None
+            st.session_state["ria_monte_carlo"] = mc_for_gate
             support = flows.decision_support_for(
                 profile,
                 calc,
@@ -861,6 +1056,7 @@ def render() -> None:
                 snapshot if isinstance(snapshot, SiteSnapshot) else None,
                 effective_params,
                 unconfirmed_fields=st.session_state.get("ria_pending_fields") or [],
+                monte_carlo=mc_for_gate,
             )
             gate = support["decision_gate"]
             st.markdown(
@@ -970,6 +1166,125 @@ def render() -> None:
                 st.markdown(display.markdown_table(["项目", "数值 / 说明"], claim_rows))
         except Exception as exc:  # 诊断展示失败不阻断测算主流程
             st.warning(f"决策门禁/逆向底线展示失败（不影响上方测算结果）：{exc}")
+
+    # ---- P1 概率压力测试（蒙特卡洛）与淡旺季现金流（P1-2 / P1-1） ----
+    if calc is not None:
+        st.subheader("概率压力测试与淡旺季现金流（P1）")
+        mc = st.session_state.get("ria_monte_carlo")
+        if not isinstance(mc, dict):
+            try:
+                mc = flows.monte_carlo_for(profile, effective_params, calc, est)
+            except Exception as exc:  # 展示失败不阻断主流程
+                mc = None
+                st.warning(f"蒙特卡洛模拟失败（不影响上方确定性测算）：{exc}")
+            st.session_state["ria_monte_carlo"] = mc
+        if isinstance(mc, dict):
+            st.markdown(
+                f"**蒙特卡洛模拟（{mc.get('n_trials')} 次，seed={mc.get('seed')}）**："
+                f"首年累计经营亏损概率 **{float(mc.get('first_year_loss_prob') or 0):.1%}**"
+                f"（警戒线 25% / 40%）；首年流动资金击穿概率 **{float(mc.get('cash_crunch_prob') or 0):.1%}**"
+                f"（警戒线 30% / 50%）。"
+            )
+            mc_rows = [
+                [
+                    "稳态月净利 P10 / P50 / P90",
+                    f"{display.fmt_money(mc.get('profit_p10'))} / {display.fmt_money(mc.get('profit_p50'))} / {display.fmt_money(mc.get('profit_p90'))}",
+                ],
+                ["稳态月亏损概率", f"{float(mc.get('monthly_loss_prob') or 0):.1%}"],
+                [
+                    "首年累计经营利润 P10 / P50 / P90",
+                    f"{display.fmt_money(mc.get('first_year_profit_p10'))} / {display.fmt_money(mc.get('first_year_profit_p50'))} / {display.fmt_money(mc.get('first_year_profit_p90'))}",
+                ],
+                ["首年累计经营亏损概率", f"{float(mc.get('first_year_loss_prob') or 0):.1%}"],
+                [
+                    "回本周期 P50 / P90（月）",
+                    f"{mc.get('payback_p50') if mc.get('payback_p50') is not None else '—'} / "
+                    f"{mc.get('payback_p90') if mc.get('payback_p90') is not None else '—'}",
+                ],
+                [
+                    "不可回本概率 / 阈值内回本概率",
+                    f"{float(mc.get('unrecoverable_prob') or 0):.1%} / "
+                    f"{float(mc.get('payback_within_threshold_prob') or 0):.1%}"
+                    f"（阈值 {float(mc.get('threshold_months') or 0):.0f} 个月）",
+                ],
+                ["首年流动资金击穿概率", f"{float(mc.get('cash_crunch_prob') or 0):.1%}"],
+            ]
+            st.markdown(display.markdown_table(["概率指标", "结果"], mc_rows))
+            for idx, (kind, title) in enumerate(
+                (
+                    ("steady_profit", "稳态月净利分布"),
+                    ("first_year_profit", "首年累计经营利润分布"),
+                    ("payback", "回本周期分布（可回本样本）"),
+                )
+            ):
+                fig = charts.monte_carlo_figure(mc, kind)
+                if fig is not None:
+                    st.markdown(f"**{title}**")
+                    st.plotly_chart(
+                        fig,
+                        width="stretch",
+                        config={"displayModeBar": False},
+                        key=f"calc_chart_mc_{idx}",
+                    )
+            st.caption(
+                "模拟概率基于所设输入分布假设（日客流/客单价/食材成本率/初始投入超支/外卖占比联合抽样，固定种子可复现），"
+                "不是真实发生概率，也不构成投资建议。"
+            )
+
+        if season_cfg:
+            try:
+                timeline = flows.cashflow_timeline_for(effective_params, calc, est)
+            except Exception as exc:
+                timeline = None
+                st.warning(f"淡旺季现金流模拟失败（不影响上方确定性测算）：{exc}")
+            st.session_state["ria_cashflow_timeline"] = timeline
+            if isinstance(timeline, dict):
+                pb = timeline.get("seasonal_payback_month")
+                st.markdown(
+                    f"**淡旺季 + 爬坡期现金流**（开业月份 {timeline.get('opening_month')} 月；季节系数来源："
+                    f"{timeline.get('seasonality_source')}）：含淡旺季累计回本 "
+                    + (f"{float(pb):.2f} 个月" if pb is not None else "600 个月内未转正")
+                    + f"；最大累计经营现金缺口 {display.fmt_money(timeline.get('peak_operating_deficit'))}"
+                    + ("（已超过流动资金）" if timeline.get("working_capital_breached") else "（在流动资金可覆盖范围内）")
+                )
+                cyc_rows = [
+                    ["开业月份", f"{int(timeline.get('opening_month') or 1)} 月"],
+                    [
+                        "12 个月季节系数",
+                        "[" + ", ".join(f"{x:g}" for x in (timeline.get("seasonality_curve") or [])) + "]",
+                    ],
+                    [
+                        "含爬坡 + 淡旺季累计回本",
+                        f"{float(pb):.2f} 个月" if pb is not None else "600 个月内未转正",
+                    ],
+                    ["最大累计经营现金缺口", display.fmt_money(timeline.get("peak_operating_deficit"))],
+                    [
+                        "现金流谷底",
+                        (
+                            f"第 {timeline.get('trough_month')} 个经营月（{timeline.get('trough_calendar_month')} 月）"
+                            if timeline.get("trough_month") is not None
+                            else "未出现累计经营现金缺口"
+                        ),
+                    ],
+                    [
+                        "流动资金 / 是否击穿",
+                        f"{display.fmt_money(timeline.get('working_capital'))} / "
+                        + ("已击穿（SEASONAL_CASH_CRUNCH）" if timeline.get("working_capital_breached") else "未击穿"),
+                    ],
+                ]
+                st.markdown(display.markdown_table(["项目", "结果"], cyc_rows))
+                fig = charts.cashflow_timeline_figure(timeline)
+                if fig is not None:
+                    st.plotly_chart(
+                        fig,
+                        width="stretch",
+                        config={"displayModeBar": False},
+                        key="calc_chart_cashflow",
+                    )
+                st.caption("逐月现金流口径与确定性测算一致（变动成本率 =（月总成本 − 固定成本）÷ 月营收），为模型假设不构成承诺。")
+        else:
+            st.session_state["ria_cashflow_timeline"] = None
+            st.caption("淡旺季现金流时间轴未启用：可在上方「双渠道 / 产能上限 / 淡旺季（P1）」勾选启用。")
 
     # ---- 保存为新版本 ----
     st.subheader("保存为新版本")

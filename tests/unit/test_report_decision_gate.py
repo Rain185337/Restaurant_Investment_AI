@@ -1,7 +1,7 @@
 """P0-4 三层决策门禁与招商话术照妖镜集成单测（AC-8 / AC-9）。
 
 覆盖：
-- 21 类风险码 100% 映射到 hard_kill / negotiable / verify_required（无遗漏、无多余）；
+- 26 类风险码 100% 映射到 hard_kill / negotiable / verify_required（无遗漏、无多余）；P1 后 23→26；
 - classify_risk_tiers 状态机（red_blocked / amber_negotiate / blue_verify_first / green_conditional）
   与 severity 条件分流（RENT_RATIO_HIGH / SELF_CANNIBALIZATION / TIME_SLOT_MISMATCH / AUDIENCE_MISMATCH）；
 - 5 类新风险码通过 estimate → evaluate_risks 实际触发（价格带 / 客群 / 时段 / 蚕食 / 招商宣称）；
@@ -91,8 +91,8 @@ def _mutate(snapshot, mutator):
 # ---------------------------------------------------------------------------
 
 
-def test_all_21_risk_codes_mapped_to_tiers_without_gap_or_extra():
-    assert len(RISK_CODES) == 21
+def test_all_26_risk_codes_mapped_to_tiers_without_gap_or_extra():
+    assert len(RISK_CODES) == 26
     # 源码里有对应的 RiskItem(code=...)
     src = pathlib.Path("ria/report/risks.py").read_text(encoding="utf-8")
     for code in RISK_CODES:

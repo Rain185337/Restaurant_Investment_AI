@@ -61,6 +61,8 @@ from ria.report.reverse_stress import (
     franchise_claim_from_params,
 )
 from ria.report.risks import classify_risk_tiers, defaults_used_flag, evaluate_risks
+from ria.calc.cashflow import simulate_cashflow_timeline
+from ria.calc.montecarlo import run_monte_carlo
 from ria.report.rules import apply_profile_rules
 
 __all__ = ["build_report", "to_markdown", "render_markdown"]
@@ -464,6 +466,7 @@ def _build_location_section(
     month: str,
     site_name: str,
     store_label: str,
+    field_audit: Optional[Mapping[str, Any]] = None,
 ) -> ReportSection:
     site = snapshot.site if snapshot is not None else None
     address = site.address if site is not None else ""
@@ -691,6 +694,73 @@ def _build_location_section(
                 )
             )
 
+    # ---- P1-3 实地踩点回填（物业红线 / 微观曝光 / 实测客流）----
+    if isinstance(field_audit, Mapping) and field_audit.get("provided"):
+        fa_src = SourceRef.user("实地踩点回填（用户实地核查/计数）")
+        fa_tag = index.add(fa_src)
+        fa_rows: list[list[str]] = []
+        prop = field_audit.get("property") if isinstance(field_audit.get("property"), Mapping) else {}
+        if prop.get("provided"):
+            if prop.get("blocked"):
+                viol = "、".join(
+                    str(v.get("label") or v.get("key")) for v in prop.get("violations") or []
+                )
+                prop_text = f"存在不可整改硬伤（一票否决）：{viol}"
+            else:
+                prop_text = "必检项未发现不可整改硬伤"
+                if prop.get("remediable"):
+                    prop_text += "；可整改项：" + "、".join(
+                        str(v.get("label") or v.get("key")) for v in prop.get("remediable") or []
+                    )
+                if prop.get("key_risks"):
+                    prop_text += "；关键风险：" + "、".join(
+                        str(v.get("label") or v.get("key")) for v in prop.get("key_risks") or []
+                    )
+                if prop.get("missing_required"):
+                    prop_text += "；未核实必检项：" + "、".join(str(x) for x in prop.get("missing_required") or [])
+            fa_rows.append(["物业硬件核查", prop_text, fa_tag])
+        micro = field_audit.get("micro_exposure") if isinstance(field_audit.get("micro_exposure"), Mapping) else {}
+        if micro.get("provided"):
+            fa_rows.append(
+                [
+                    "微观曝光评分",
+                    f"加权得分 {micro.get('score')}（1~5 分制）→ 修正系数 {micro.get('factor')}",
+                    fa_tag,
+                ]
+            )
+        dr = field_audit.get("daily_range")
+        meta = field_audit.get("daily_meta") if isinstance(field_audit.get("daily_meta"), Mapping) else {}
+        if isinstance(dr, Mapping):
+            basis = "过路客流漏斗" if meta.get("mode") == "footfall_funnel" else "竞品小票对标"
+            extra_txt = (
+                f"（模式：{basis}；日均有效过路客流 {meta.get('effective_footfall')}；"
+                f"曝光系数 {meta.get('exposure_factor')}）"
+                if meta.get("mode") == "footfall_funnel"
+                else f"（模式：{basis}；竞品日单量 {meta.get('competitor_daily_orders')}；"
+                f"相对折算系数 {meta.get('relative_factor')}；曝光系数 {meta.get('exposure_factor')}）"
+            )
+            fa_rows.append(
+                [
+                    "实地客流校准（field_audit）",
+                    f"日客流区间 {dr.get('low')} / {dr.get('base')} / {dr.get('high')} 人/日{extra_txt}",
+                    fa_tag,
+                ]
+            )
+        if not fa_rows:
+            fa_rows.append(["实地踩点回填", "已回填（未提供可展示项）", fa_tag])
+        tables.append(
+            _table(
+                "实地踩点回填（P1-3）",
+                ["项目", "内容", "来源"],
+                fa_rows,
+                note="实地踩点数据为用户实测/核查输入；转化率与曝光映射为示例假设（config/field_audit_rules.yaml）。",
+            )
+        )
+        body_parts.append(
+            "已接入线下实地踩点回填（P1-3）：物业硬件一票否决项、微观曝光评分与实测客流口径见「实地踩点回填」表；"
+            "若存在不可整改硬伤将触发红线拦截，不因租金低或营收高而绕过。"
+        )
+
     return ReportSection(
         key="location_basis",
         title="位置依据",
@@ -701,7 +771,10 @@ def _build_location_section(
 
 
 def _build_cost_section(
-    calc: CalcResult, profile: Optional[UserProfile], index: _SourceIndex
+    calc: CalcResult,
+    profile: Optional[UserProfile],
+    index: _SourceIndex,
+    channel_summary: Optional[Mapping[str, Any]] = None,
 ) -> ReportSection:
     total = float(calc.total_initial_investment or 0.0)
     body_parts = [
@@ -767,6 +840,56 @@ def _build_cost_section(
     else:
         body_parts.append("测算结果未提供月度成本明细（monthly_cost_items 为空）。")
 
+    # ---- P1-1 双渠道营收拆分 ----
+    if isinstance(channel_summary, Mapping) and channel_summary.get("enabled"):
+        ch_src = SourceRef.assumption(
+            "双渠道拆分（config/category_profiles.yaml::channel_defaults；可由 params.extras['channel_model'] 覆盖）",
+            note=str(channel_summary.get("note") or ""),
+        )
+        ch_tag = index.add(ch_src)
+        base_lv = (channel_summary.get("levels") or {}).get("base") or {}
+        ch_rows = [
+            ["外卖订单占比", f"{float(channel_summary.get('delivery_share') or 0):.0%}（{channel_summary.get('delivery_share_source')}）", ch_tag],
+            ["外卖客单价系数", f"×{float(channel_summary.get('delivery_aov_multiplier') or 1):.2f}", ch_tag],
+            [
+                "骑行可达圈（10 分钟）",
+                f"{channel_summary.get('bike_area_km2')} km² → 外卖可达修正 ×{float(channel_summary.get('bike_reach_factor') or 1):.3f}",
+                ch_tag,
+            ],
+            [
+                "日单量拆分（堂食 / 外卖）",
+                f"{float(base_lv.get('dine_in_daily_orders') or 0):,.1f} / {float(base_lv.get('delivery_daily_orders') or 0):,.1f} 单/日",
+                ch_tag,
+            ],
+            [
+                "月营收拆分（堂食 / 外卖）",
+                f"{fmoney(base_lv.get('dine_in_monthly_revenue'))} / {fmoney(base_lv.get('delivery_monthly_revenue'))}",
+                ch_tag,
+            ],
+            [
+                "外卖平台佣金率（仅外卖营收计提）",
+                f"{float(channel_summary.get('delivery_commission_rate') or 0):.1%} × 外卖月营收 {fmoney(channel_summary.get('monthly_delivery_revenue'))}",
+                ch_tag,
+            ],
+            [
+                "外卖包材",
+                f"外卖月单量 {float(channel_summary.get('monthly_delivery_orders') or 0):,.0f} 单 × {float(channel_summary.get('packaging_cost_per_order') or 0):.2f} 元/单",
+                ch_tag,
+            ],
+        ]
+        tables.append(
+            _table(
+                "双渠道营收与成本联动（P1-1）",
+                ["项目", "数值 / 口径", "来源"],
+                ch_rows,
+                note="平台佣金仅按外卖营收计提（不乘堂食营收）；包材 = 固定包材 + 外卖单量 × 单均包材；外卖单量受骑行可达圈调节。",
+            )
+        )
+        body_parts.append(
+            "已启用双渠道（堂食 + 外卖）模型：平台佣金只对外卖营收计提、包材按外卖单量计；"
+            "骑行可达圈调节外卖需求，拆分明细见「双渠道营收与成本联动」表。"
+        )
+
     return ReportSection(
         key="cost_breakdown",
         title="成本拆分",
@@ -783,6 +906,7 @@ def _build_payback_section(
     config: Mapping[str, Any],
     *,
     reverse_info: Optional[Mapping[str, Any]] = None,
+    cashflow_timeline: Optional[Mapping[str, Any]] = None,
 ) -> ReportSection:
     risk_preference = profile.risk_preference if profile is not None else None
     pref_label = _RISK_PREF_LABELS.get(risk_preference or "", "默认")
@@ -964,6 +1088,59 @@ def _build_payback_section(
                 "低谷期现金存活月数见下表；若当前租金高于上限或客流安全边际为负，可先按建议方向谈判/调整后重新测算。"
             )
 
+    # ---- P1-1 淡旺季 + 爬坡期现金流时间轴 ----
+    if isinstance(cashflow_timeline, Mapping) and cashflow_timeline:
+        cyc_src = SourceRef.assumption(
+            "淡旺季 + 爬坡期逐月现金流（config/category_profiles.yaml::seasonality_curve，均值 = 1.0）",
+            note=str(cashflow_timeline.get("seasonality_source") or ""),
+        )
+        cyc_tag = index.add(cyc_src)
+        pb = cashflow_timeline.get("seasonal_payback_month")
+        trough_m = cashflow_timeline.get("trough_month")
+        trough_cal = cashflow_timeline.get("trough_calendar_month")
+        cyc_rows = [
+            ["开业月份", f"{int(cashflow_timeline.get('opening_month') or 1)} 月", cyc_tag],
+            [
+                "12 个月季节系数",
+                "[" + ", ".join(f"{x:g}" for x in (cashflow_timeline.get("seasonality_curve") or [])) + "]",
+                cyc_tag,
+            ],
+            [
+                "含爬坡 + 淡旺季累计回本",
+                fmonths(pb) if pb is not None else "600 个月内未转正（不可回本或超过上限）",
+                cyc_tag,
+            ],
+            [
+                "最大累计经营现金缺口（除初始投入外）",
+                f"{fmoney(cashflow_timeline.get('peak_operating_deficit'))}"
+                + ("（超过流动资金，存在季节性现金击穿风险）" if cashflow_timeline.get("working_capital_breached") else "（在流动资金可覆盖范围内）"),
+                cyc_tag,
+            ],
+            [
+                "现金流谷底",
+                f"第 {int(trough_m)} 个经营月（对应 {trough_cal} 月）" if trough_m is not None else "未出现累计经营现金缺口",
+                cyc_tag,
+            ],
+            [
+                "流动资金",
+                f"{fmoney(cashflow_timeline.get('working_capital'))}"
+                + ("（已击穿）" if cashflow_timeline.get("working_capital_breached") else "（未击穿）"),
+                cyc_tag,
+            ],
+        ]
+        tables_out.append(
+            _table(
+                "淡旺季与爬坡期现金流（P1-1）",
+                ["指标", "数值", "来源"],
+                cyc_rows,
+                note="月营收 = 稳态月营收 × 爬坡系数 × 当月季节系数；净现金流 = 营收 × (1 − 变动成本率) − 固定月成本（与确定性测算同一口径）。",
+            )
+        )
+        body += (
+            "\n\n淡旺季与爬坡期现金流：含季节波动后的累计回本、最大累计经营现金缺口与谷底月份见「淡旺季与爬坡期现金流」表；"
+            "若缺口超过流动资金将触发 SEASONAL_CASH_CRUNCH。"
+        )
+
     return ReportSection(
         key="payback_breakeven",
         title="回本与保本",
@@ -978,6 +1155,7 @@ def _build_scenarios_section(
     profile: Optional[UserProfile],
     index: _SourceIndex,
     config: Mapping[str, Any],
+    monte_carlo: Optional[Mapping[str, Any]] = None,
 ) -> ReportSection:
     params_snapshot = calc.params_snapshot or {}
     opt_mult = params_snapshot.get("optimistic_traffic_multiplier", 1.2)
@@ -1059,6 +1237,66 @@ def _build_scenarios_section(
             f"静态回本 {fmonths(pessimistic.payback_months)}；"
             "若实际经营接近该情景，请提前准备现金补位方案（如压缩人工或延迟扩张）。"
         )
+    # ---- P1-2 概率压力测试（蒙特卡洛）----
+    if isinstance(monte_carlo, Mapping) and monte_carlo.get("n_trials"):
+        mc_src = SourceRef.assumption(
+            "蒙特卡洛模拟分布假设（config/profile_rules.yaml::monte_carlo，纯标准库确定性种子）",
+            note=f"n_trials={monte_carlo.get('n_trials')}、seed={monte_carlo.get('seed')}",
+        )
+        mc_tag = index.add(mc_src)
+
+        def _mc_num(key: str, unit: str = "") -> str:
+            val = monte_carlo.get(key)
+            if val is None:
+                return "—"
+            text = f"{float(val):,.2f}" if isinstance(val, (int, float)) and not isinstance(val, bool) else str(val)
+            return f"{text}{unit}"
+
+        def _mc_pct(key: str) -> str:
+            val = monte_carlo.get(key)
+            return f"{float(val) * 100:.1f}%" if isinstance(val, (int, float)) and not isinstance(val, bool) else "—"
+
+        mc_rows = [
+            ["模拟次数 / 随机种子", f"{monte_carlo.get('n_trials')} 次 / seed={monte_carlo.get('seed')}", mc_tag],
+            [
+                "稳态月净利 P10 / P50 / P90",
+                f"{_mc_num('profit_p10')} / {_mc_num('profit_p50')} / {_mc_num('profit_p90')} 元/月",
+                mc_tag,
+            ],
+            ["稳态月亏损概率", _mc_pct("monthly_loss_prob"), mc_tag],
+            [
+                "首年累计经营利润 P10 / P50 / P90",
+                f"{_mc_num('first_year_profit_p10')} / {_mc_num('first_year_profit_p50')} / {_mc_num('first_year_profit_p90')} 元",
+                mc_tag,
+            ],
+            ["首年累计经营亏损概率", _mc_pct("first_year_loss_prob"), mc_tag],
+            [
+                "回本周期 P50 / P90（月）",
+                f"{_mc_num('payback_p50')} / {_mc_num('payback_p90')}",
+                mc_tag,
+            ],
+            [
+                "不可回本概率 / 风险阈值内回本概率",
+                f"{_mc_pct('unrecoverable_prob')} / {_mc_pct('payback_within_threshold_prob')}"
+                f"（阈值 {float(monte_carlo.get('threshold_months') or 0):.0f} 个月）",
+                mc_tag,
+            ],
+            ["首年流动资金击穿概率", _mc_pct("cash_crunch_prob"), mc_tag],
+        ]
+        tables.append(
+            _table(
+                "概率压力测试（蒙特卡洛 2,000 次模拟）",
+                ["指标", "结果", "来源"],
+                mc_rows,
+                note="模拟概率基于所设分布假设（日客流/客单价/食材成本率/初始投入超支/外卖占比联合抽样），不是真实发生概率，也不构成投资建议。",
+            )
+        )
+        body_parts.append(
+            "概率压力测试（P1-2）：通过确定性种子蒙特卡洛模拟输出 P10/P50/P90 分位、"
+            "首年累计经营亏损概率与首年流动资金击穿概率（见「概率压力测试」表）；"
+            "模拟概率基于所设输入分布假设，不代表真实发生概率，也不构成投资建议。"
+        )
+
     return ReportSection(
         key="scenarios",
         title="三情景（乐观 / 中性 / 悲观）",
@@ -1792,6 +2030,46 @@ def build_report(
     applied_rules = list(outcome.rules)
     rule_warnings = list(outcome.warnings)
 
+    # ---- P1：蒙特卡洛概率模拟（默认开启，可配置关闭）----
+    category_key = None
+    channel_summary: Optional[Mapping[str, Any]] = None
+    field_audit_info: Optional[Mapping[str, Any]] = None
+    if revenue_obj is not None and isinstance(revenue_obj.extra, Mapping):
+        category_key = revenue_obj.extra.get("category_key")
+        if isinstance(revenue_obj.extra.get("channels"), Mapping) and revenue_obj.extra["channels"].get("enabled"):
+            channel_summary = revenue_obj.extra["channels"]
+        if isinstance(revenue_obj.extra.get("field_audit"), Mapping):
+            field_audit_info = revenue_obj.extra["field_audit"]
+    mc_cfg = config.get("monte_carlo") if isinstance(config, Mapping) else {}
+    mc_enabled = bool((mc_cfg or {}).get("enabled_default", True))
+    params_mc = params.extras.get("monte_carlo") if isinstance(params.extras, Mapping) else None
+    if isinstance(params_mc, Mapping) and "enabled" in params_mc:
+        mc_enabled = bool(params_mc.get("enabled"))
+    monte_carlo: Optional[Mapping[str, Any]] = None
+    if mc_enabled:
+        try:
+            monte_carlo = run_monte_carlo(
+                calc_obj,
+                revenue_obj,
+                params,
+                profile,
+                config=config,
+                category_key=category_key,
+            )
+        except Exception:
+            monte_carlo = None
+    cashflow_timeline: Optional[Mapping[str, Any]] = None
+    season_cfg = params.extras.get("seasonality") if isinstance(params.extras, Mapping) else None
+    if isinstance(season_cfg, Mapping) and (
+        season_cfg.get("enabled") or "opening_month" in season_cfg or "curve" in season_cfg
+    ):
+        try:
+            cashflow_timeline = simulate_cashflow_timeline(
+                calc_obj, params, category_key=category_key
+            )
+        except Exception:
+            cashflow_timeline = None
+
     # 风险规则库
     unconfirmed = _collect_unconfirmed_fields(version_obj)
     risks = evaluate_risks(
@@ -1801,6 +2079,7 @@ def build_report(
         snapshot=snapshot_obj,
         params=params,
         unconfirmed_fields=unconfirmed,
+        monte_carlo=monte_carlo,
     )
     verification_checklist = top_verifications(
         profile, calc_obj, revenue=revenue_obj, snapshot=snapshot_obj, risks=risks, config=config
@@ -1880,6 +2159,20 @@ def build_report(
         summary += (
             f"\n\n逆向底线（按 {target_m:.0f} 个月回本目标）：{rent_str}；{margin_str}；{runway_str}。"
         )
+    if isinstance(monte_carlo, Mapping) and monte_carlo.get("n_trials"):
+        loss_p = float(monte_carlo.get("first_year_loss_prob") or 0.0)
+        crunch_p = float(monte_carlo.get("cash_crunch_prob") or 0.0)
+        summary += (
+            f"\n\n概率压力测试（蒙特卡洛 {int(monte_carlo.get('n_trials') or 0):,} 次模拟）："
+            f"首年累计经营亏损概率约 {loss_p * 100:.1f}%，首年流动资金击穿概率约 {crunch_p * 100:.1f}%"
+            "（模拟概率基于所设输入分布假设，不代表真实发生概率，也不构成投资建议）。"
+        )
+    if isinstance(cashflow_timeline, Mapping):
+        deficit = float(cashflow_timeline.get("peak_operating_deficit") or 0.0)
+        summary += (
+            f"\n\n淡旺季现金流：开业后最大累计经营现金缺口约 {fmoney(deficit)}"
+            + ("（超过流动资金，存在季节性现金击穿风险）。" if cashflow_timeline.get("working_capital_breached") else "（在流动资金可覆盖范围内）。")
+        )
 
     key_metrics, key_metrics_section = _build_key_metrics(calc_obj, revenue_obj, profile, index)
 
@@ -1896,12 +2189,18 @@ def build_report(
             month=month,
             site_name=site_name,
             store_label=store_label,
+            field_audit=field_audit_info,
         ),
-        _build_cost_section(calc_obj, profile, index),
+        _build_cost_section(calc_obj, profile, index, channel_summary=channel_summary),
         _build_payback_section(
-            calc_obj, profile, index, config, reverse_info=reverse_info
+            calc_obj,
+            profile,
+            index,
+            config,
+            reverse_info=reverse_info,
+            cashflow_timeline=cashflow_timeline,
         ),
-        _build_scenarios_section(calc_obj, profile, index, config),
+        _build_scenarios_section(calc_obj, profile, index, config, monte_carlo=monte_carlo),
         _build_sensitivity_section(calc_obj, index, config),
         _build_profile_section(profile, applied_rules, rule_warnings, index),
     ]
@@ -1960,6 +2259,23 @@ def build_report(
                 )
             )
         )
+    if isinstance(monte_carlo, Mapping):
+        for mc_assumption in monte_carlo.get("assumptions") or []:
+            if isinstance(mc_assumption, Assumption):
+                assumptions.append(_softened_assumption(mc_assumption))
+    if isinstance(cashflow_timeline, Mapping) and cashflow_timeline.get("source") is not None:
+        assumptions.append(
+            _softened_assumption(
+                Assumption(
+                    text=str(cashflow_timeline.get("note") or ""),
+                    source=cashflow_timeline["source"],
+                    field="seasonality_cashflow",
+                    value=cashflow_timeline.get("peak_operating_deficit"),
+                    unit="元",
+                    note=f"seasonality_source={cashflow_timeline.get('seasonality_source')}",
+                )
+            )
+        )
     defaults_declaration = ""
     if defaults_used:
         defaults_declaration = (
@@ -2006,6 +2322,10 @@ def build_report(
         "decision_gate": decision_gate,
         "reverse_stress": reverse_info,
         "franchise_claim": claim_info,
+        "monte_carlo": monte_carlo,
+        "cashflow_timeline": cashflow_timeline,
+        "channel_summary": channel_summary,
+        "field_audit": field_audit_info,
     }
 
     report = ReportData(

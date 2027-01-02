@@ -30,8 +30,8 @@ __all__ = ["evaluate_risks", "classify_risk_tiers", "defaults_used_flag", "RISK_
 
 _SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 
-#: 全部 21 类风险码（P0 后：原 16 类 + PRICE_TIER_MISMATCH / AUDIENCE_MISMATCH /
-#: TIME_SLOT_MISMATCH / SELF_CANNIBALIZATION / CLAIM_OVER_OPTIMISTIC）。
+#: 全部 26 类风险码（P1 后：P0 的 21 类 + CAPACITY_EXCEEDED / SEASONAL_CASH_CRUNCH /
+#: PROPERTY_COMPLIANCE_BLOCK / HIGH_LOSS_PROBABILITY / CASH_CRUNCH_PROB_HIGH）。
 RISK_CODES: tuple[str, ...] = (
     "PESSIMISTIC_NEGATIVE_PROFIT",
     "BUDGET_OVER",
@@ -54,6 +54,12 @@ RISK_CODES: tuple[str, ...] = (
     "TIME_SLOT_MISMATCH",
     "SELF_CANNIBALIZATION",
     "CLAIM_OVER_OPTIMISTIC",
+    # ---- P1 新增 5 类 ----
+    "CAPACITY_EXCEEDED",
+    "SEASONAL_CASH_CRUNCH",
+    "PROPERTY_COMPLIANCE_BLOCK",
+    "HIGH_LOSS_PROBABILITY",
+    "CASH_CRUNCH_PROB_HIGH",
 )
 
 _GATE_ORDER: tuple[str, ...] = ("hard_kill", "negotiable", "verify_required")
@@ -745,6 +751,339 @@ def _risk_franchise_claim(
     ]
 
 
+def _risk_property_compliance(
+    revenue: Optional[RevenueEstimate],
+    snapshot: Optional[SiteSnapshot],
+    params: CostParams,
+    profile: UserProfile,
+    config: Mapping[str, Any],
+) -> list[RiskItem]:
+    """P1-3/AC-5：实地踩点存在不可整改物业/消防/排烟/电力/上下水硬伤 → 一票否决（high → 红线拦截）。"""
+    info: Any = None
+    if revenue is not None and isinstance(revenue.extra, Mapping):
+        fa = revenue.extra.get("field_audit")
+        if isinstance(fa, Mapping):
+            prop = fa.get("property")
+            if isinstance(prop, Mapping) and prop.get("provided"):
+                info = prop
+    if info is None:
+        raw: Any = None
+        if isinstance(params.extras, Mapping):
+            raw = params.extras.get("field_audit")
+        if snapshot is not None and isinstance(snapshot.extra, Mapping):
+            other = snapshot.extra.get("field_audit")
+            if other is not None:
+                try:
+                    from ria.revenue.field_audit import merge_field_audit_raw
+
+                    raw = merge_field_audit_raw(other, raw)
+                except Exception:
+                    raw = raw if raw is not None else other
+        if raw is None:
+            return []
+        try:
+            from ria.revenue import channels as channels_mod
+            from ria.revenue.field_audit import evaluate_field_audit
+
+            category_key = None
+            if revenue is not None and isinstance(revenue.extra, Mapping):
+                category_key = revenue.extra.get("category_key")
+            if not category_key:
+                category_key = channels_mod.resolve_category_key(getattr(profile, "category", None))
+            channel_raw = None
+            if isinstance(params.extras, Mapping) and isinstance(params.extras.get("channel_model"), Mapping):
+                channel_raw = params.extras.get("channel_model")
+            store_type = getattr(profile, "store_type", None) or getattr(params, "store_type", None)
+            ch_cfg = channels_mod.normalize_channel_model_overrides(
+                channel_raw, store_type=store_type, category_key=category_key
+            )
+            evaluated = evaluate_field_audit(
+                raw,
+                category_key=category_key,
+                delivery_share=float(ch_cfg.get("delivery_share") or 0.0),
+            )
+            info = evaluated.get("property")
+        except Exception:
+            return []
+    if not isinstance(info, Mapping) or not info.get("blocked"):
+        return []
+    violations = [v for v in (info.get("violations") or []) if isinstance(v, Mapping)]
+    labels = "、".join(str(v.get("label") or v.get("key") or "必检项") for v in violations) or "必检项"
+    return [
+        RiskItem(
+            code="PROPERTY_COMPLIANCE_BLOCK",
+            title="物业硬件存在不可整改硬伤（一票否决）",
+            severity=_severity(config, "property_compliance_block"),
+            evidence=(
+                f"实地踩点物业必检项标记为不可整改：{labels}"
+                f"（共 {int(info.get('blocking_count') or len(violations))} 项，适用品类/外卖占比下必检）"
+            ),
+            message=(
+                "存在不可整改的物业/消防/排烟/电力/上下水硬伤，按一票否决处理，"
+                "不因租金低或营收高而绕过；在该硬伤消除前不建议推进签约。"
+            ),
+            suggestion=(
+                "先向物业/品牌工程确认能否整改并取得书面确认（含报价与工期），"
+                "或更换满足硬性条件的点位后重新测算；同时核实骑手取餐动线等关键风险。"
+            ),
+            value=int(info.get("blocking_count") or len(violations)),
+            source=SourceRef.user("实地踩点物业硬件核查（用户回填）"),
+        )
+    ]
+
+
+def _risk_capacity(
+    revenue: Optional[RevenueEstimate], config: Mapping[str, Any]
+) -> list[RiskItem]:
+    """P1-1/AC-2：预估日客流超过门店面积/人力产能上限 Q_max → CAPACITY_EXCEEDED。"""
+    if revenue is None or not isinstance(revenue.extra, Mapping):
+        return []
+    cap = revenue.extra.get("capacity")
+    if not isinstance(cap, Mapping):
+        return []
+    exceeded = cap.get("exceeded")
+    if exceeded not in ("base", "high_only"):
+        return []
+    try:
+        cfg_cap = config_value(config, "risks", "capacity")
+        base_sev = str(cfg_cap.get("base_exceeded_severity", "high"))
+        high_only_sev = str(cfg_cap.get("high_only_severity", "medium"))
+    except Exception:
+        base_sev, high_only_sev = "high", "medium"
+    severity = base_sev if exceeded == "base" else high_only_sev
+    qmax = cap.get("max_daily_orders")
+    base_q = cap.get("daily_customers_base")
+    high_q = cap.get("daily_customers_high")
+    util = cap.get("utilization_ratio")
+    limiting = {"area": "面积", "employee": "员工数", "area_and_employee": "面积与员工数"}.get(
+        str(cap.get("limiting_factor") or ""), "面积/员工"
+    )
+    capped = bool(cap.get("capped"))
+    evidence = (
+        f"预估中位日客流 {float(base_q or 0.0):,.2f}、高档 {float(high_q or 0.0):,.2f} 单/日 vs "
+        f"产能上限 Q_max={float(qmax or 0.0):,.2f} 单/日（限制因素：{limiting}；"
+        f"中位利用率 {float(util or 0.0):.0%}）"
+        + ("；已按产能上限封顶（cap_at_capacity=True）" if capped else "")
+    )
+    return [
+        RiskItem(
+            code="CAPACITY_EXCEEDED",
+            title="预估日客流超过门店产能上限",
+            severity=severity,
+            evidence=evidence,
+            message=(
+                "按当前面积/员工配置，预估客流（中位或高档）超过门店可承接的日产能上限，"
+                "可能导致高峰期排队流失、出品/服务下降，实际营收与回本可能低于模型假设。"
+            ),
+            suggestion=(
+                "核对面积与排班是否足以承接该客流（增加员工/优化动线/预点单），"
+                "或缩小面积/调整店型/下调客流假设后重新测算；必要时开启产能封顶再评估。"
+            ),
+            value=round(float(util or 0.0), 4),
+        )
+    ]
+
+
+def _risk_seasonal_cashflow(
+    calc: CalcResult,
+    revenue: Optional[RevenueEstimate],
+    params: CostParams,
+    profile: UserProfile,
+    config: Mapping[str, Any],
+) -> list[RiskItem]:
+    """P1-1/AC-3：淡旺季 + 爬坡期最大累计经营现金缺口超过流动资金 → SEASONAL_CASH_CRUNCH。"""
+    extras = params.extras if isinstance(params.extras, Mapping) else {}
+    season_cfg = extras.get("seasonality")
+    if not isinstance(season_cfg, Mapping):
+        return []
+    if not (season_cfg.get("enabled") or "opening_month" in season_cfg or "curve" in season_cfg):
+        return []
+    try:
+        from ria.calc.cashflow import simulate_cashflow_timeline
+        from ria.revenue import channels as channels_mod
+
+        category_key = None
+        if revenue is not None and isinstance(revenue.extra, Mapping):
+            category_key = revenue.extra.get("category_key")
+        if not category_key:
+            category_key = channels_mod.resolve_category_key(getattr(profile, "category", None))
+        try:
+            ratio_cfg = config_value(config, "risks", "seasonality", "trough_deficit_ratio")
+        except Exception:
+            ratio_cfg = 1.0
+        timeline = simulate_cashflow_timeline(
+            calc, params, category_key=category_key, opening_month=season_cfg.get("opening_month")
+        )
+    except Exception:
+        return []
+    deficit = float(timeline.get("peak_operating_deficit") or 0.0)
+    wc = float(timeline.get("working_capital") or 0.0)
+    try:
+        threshold_ratio = float(ratio_cfg)
+    except (TypeError, ValueError):
+        threshold_ratio = 1.0
+    if deficit <= 0 or deficit <= wc * threshold_ratio + 1e-9:
+        return []
+    payback = timeline.get("seasonal_payback_month")
+    payback_text = f"{float(payback):.2f} 个月" if payback is not None else "600 个月内不可回本"
+    trough_month = timeline.get("trough_month")
+    trough_cal = timeline.get("trough_calendar_month")
+    evidence = (
+        f"淡旺季+爬坡逐月现金流（开业月份 {timeline.get('opening_month')} 月，季节系数来源 "
+        f"{timeline.get('seasonality_source')}）：最大累计经营现金缺口 "
+        f"{deficit:,.2f} 元 > 流动资金 {wc:,.2f} 元；谷底在第 {trough_month} 个经营月"
+        f"（{trough_cal} 月）；含淡旺季累计回本 {payback_text}"
+    )
+    return [
+        RiskItem(
+            code="SEASONAL_CASH_CRUNCH",
+            title="淡季叠加爬坡期现金缺口超过流动资金",
+            severity=_severity(config, "seasonal_cash_crunch"),
+            evidence=evidence,
+            message=(
+                "按 12 个月季节系数与爬坡期逐月模拟，开业后累计经营现金流的谷底缺口超过现有流动资金，"
+                "淡季叠加爬坡可能出现现金周转压力，需要额外补垫资金。"
+            ),
+            suggestion=(
+                f"预留不低于 {deficit:,.0f} 元的流动资金（或在开业前落实备用资金），"
+                "并考虑把开业时点避开淡季、谈免租期/缓交租金、淡季压缩排班与营销投放后再测算。"
+            ),
+            value=deficit,
+            source=SourceRef.assumption(
+                "淡旺季+爬坡逐月现金流模拟（config/category_profiles.yaml::seasonality_curve，均值 = 1.0）",
+                note="按与确定性测算一致的变动成本率与固定月成本逐月推算，不构成承诺",
+            ),
+        )
+    ]
+
+
+def _risk_monte_carlo(
+    calc: CalcResult,
+    revenue: Optional[RevenueEstimate],
+    params: CostParams,
+    profile: UserProfile,
+    config: Mapping[str, Any],
+    monte_carlo: Optional[Mapping[str, Any]] = None,
+) -> list[RiskItem]:
+    """P1-2/AC-4：蒙特卡洛首年亏损概率 / 现金击穿概率达阈值 → 2 类概率风险。"""
+    try:
+        mc_cfg = config_value(config, "monte_carlo")
+    except Exception:
+        mc_cfg = {}
+    params_mc = params.extras.get("monte_carlo") if isinstance(params.extras, Mapping) else None
+    result: Optional[Mapping[str, Any]] = None
+    if monte_carlo is not None:
+        # 调用方显式传入结果（builder/UI）或显式传空映射禁用；未传（None）才按配置自动运行
+        if isinstance(monte_carlo, Mapping) and "n_trials" in monte_carlo:
+            result = monte_carlo
+        else:
+            return []
+    else:
+        # 低层风险函数不隐式跑模拟（保持既有单测/旧演示口径逐项不变）；
+        # 报告生成（builder）与界面测算页会默认计算并显式传入结果；
+        # 若调用方希望仅调用 evaluate_risks 时也自动计算，可在 params.extras["monte_carlo"]["enabled"]=True。
+        explicit_enabled = isinstance(params_mc, Mapping) and bool(params_mc.get("enabled"))
+        if not explicit_enabled:
+            return []
+        try:
+            from ria.calc.montecarlo import run_monte_carlo
+
+            category_key = None
+            if revenue is not None and isinstance(revenue.extra, Mapping):
+                category_key = revenue.extra.get("category_key")
+            result = run_monte_carlo(
+                calc,
+                revenue,
+                params,
+                profile,
+                config=config,
+                category_key=category_key,
+            )
+        except Exception:
+            return []
+    if not isinstance(result, Mapping):
+        return []
+
+    def _threshold(key: str, default: float) -> float:
+        from ria.report.config import config_value as _cv
+
+        try:
+            return float(_cv(config, "risks", "monte_carlo", key))
+        except Exception:
+            return default
+
+    loss_medium = _threshold("loss_prob_medium", 0.25)
+    loss_high = _threshold("loss_prob_high", 0.40)
+    cash_medium = _threshold("cash_crunch_prob_medium", 0.30)
+    cash_high = _threshold("cash_crunch_prob_high", 0.50)
+    n_trials = int(result.get("n_trials") or 0)
+    seed = result.get("seed")
+    disclaimer_source = SourceRef.assumption(
+        "蒙特卡洛模拟（config/profile_rules.yaml::monte_carlo，纯标准库确定性种子）",
+        note="模拟概率基于输入假设分布，不代表真实发生概率，不构成投资建议",
+    )
+    risks: list[RiskItem] = []
+    loss_prob = result.get("first_year_loss_prob")
+    if isinstance(loss_prob, (int, float)) and not isinstance(loss_prob, bool) and float(loss_prob) >= loss_medium - 1e-12:
+        prob = float(loss_prob)
+        severity = "high" if prob >= loss_high - 1e-12 else _severity(config, "high_loss_probability")
+        if severity not in ("high", "medium", "low"):
+            severity = "medium"
+        risks.append(
+            RiskItem(
+                code="HIGH_LOSS_PROBABILITY",
+                title="首年经营亏损概率偏高（蒙特卡洛模拟）",
+                severity=severity,
+                evidence=(
+                    f"{n_trials} 次模拟（seed={seed}）：首年累计经营亏损概率 {prob:.1%}"
+                    f"（警戒线：中 {loss_medium:.0%}、高 {loss_high:.0%}）；首年累计经营利润 P10/P50/P90 = "
+                    f"{result.get('first_year_profit_p10')} / {result.get('first_year_profit_p50')} / "
+                    f"{result.get('first_year_profit_p90')} 元；稳态月净利 P10/P50/P90 = "
+                    f"{result.get('profit_p10')} / {result.get('profit_p50')} / {result.get('profit_p90')} 元/月"
+                ),
+                message=(
+                    "在客流、客单价、食材成本率、初始投入超支等多因素联合波动下，首年累计经营亏损的概率偏高，"
+                    "实际结果可能比单点确定性测算更差。"
+                ),
+                suggestion=(
+                    "优先核实并锁定客流/客单价假设与固定成本（谈租金、缩面积、压装修），"
+                    "并按模拟结果预留现金缓冲；模拟概率基于假设分布，需以实地数据复核。"
+                ),
+                value=round(prob, 4),
+                source=disclaimer_source,
+            )
+        )
+    cash_prob = result.get("cash_crunch_prob")
+    if isinstance(cash_prob, (int, float)) and not isinstance(cash_prob, bool) and float(cash_prob) >= cash_medium - 1e-12:
+        prob = float(cash_prob)
+        severity = "high" if prob >= cash_high - 1e-12 else _severity(config, "cash_crunch_prob_high")
+        if severity not in ("high", "medium", "low"):
+            severity = "medium"
+        risks.append(
+            RiskItem(
+                code="CASH_CRUNCH_PROB_HIGH",
+                title="首年流动资金被击穿概率偏高（蒙特卡洛模拟）",
+                severity=severity,
+                evidence=(
+                    f"{n_trials} 次模拟（seed={seed}）：首年最大累计经营现金缺口超过流动资金"
+                    f"（{result.get('working_capital')} 元）的概率 {prob:.1%}"
+                    f"（警戒线：中 {cash_medium:.0%}、高 {cash_high:.0%}）"
+                ),
+                message=(
+                    "多因素联合波动下，首年经营现金流谷底击穿现有流动资金的概率偏高，"
+                    "若淡季或爬坡不及预期，可能出现资金周转压力。"
+                ),
+                suggestion=(
+                    "提高流动资金预留（至少覆盖模拟的现金缺口高位），并考虑分批投入、谈免租期、"
+                    "压缩淡季排班与延迟非必要开支。"
+                ),
+                value=round(prob, 4),
+                source=disclaimer_source,
+            )
+        )
+    return risks
+
+
 def _risk_location(
     snapshot: Optional[SiteSnapshot],
     revenue: Optional[RevenueEstimate],
@@ -951,6 +1290,7 @@ def evaluate_risks(
     params: Optional[CostParams | Mapping[str, Any]] = None,
     *,
     unconfirmed_fields: Optional[list[str]] = None,
+    monte_carlo: Optional[Mapping[str, Any]] = None,
 ) -> list[RiskItem]:
     """按风险规则库评估风险，返回 ``RiskItem`` 列表（code/severity/evidence/message/suggestion）。
 
@@ -983,6 +1323,11 @@ def evaluate_risks(
         _risk_self_cannibalization(revenue_obj, snapshot_obj, prof, params_obj, config)
     )
     risks.extend(_risk_franchise_claim(calc_obj, revenue_obj, params_obj, config))
+    # ---- P1 新增 5 类：物业红线 / 产能上限 / 淡旺季现金缺口 / 蒙特卡洛概率风险 ----
+    risks.extend(_risk_property_compliance(revenue_obj, snapshot_obj, params_obj, prof, config))
+    risks.extend(_risk_capacity(revenue_obj, config))
+    risks.extend(_risk_seasonal_cashflow(calc_obj, revenue_obj, params_obj, prof, config))
+    risks.extend(_risk_monte_carlo(calc_obj, revenue_obj, params_obj, prof, config, monte_carlo))
     risks.extend(_risk_unconfirmed_fields(unconfirmed_fields, config))
 
     risks.sort(key=lambda r: _SEVERITY_ORDER.get(r.severity, len(_SEVERITY_ORDER)))

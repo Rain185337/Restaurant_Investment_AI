@@ -278,6 +278,108 @@ def tornado_figures(items: Sequence[TornadoItem]) -> list[tuple[str, go.Figure]]
     return figures
 
 
+def monte_carlo_figure(
+    monte_carlo: Any, kind: str = "steady_profit"
+) -> Optional[go.Figure]:
+    """P1-2 蒙特卡洛分布直方图（只读 ``histograms`` 分箱数据，不做统计计算）。"""
+    if not isinstance(monte_carlo, dict):
+        return None
+    histograms = monte_carlo.get("histograms")
+    hist = None
+    if isinstance(histograms, dict):
+        hist = histograms.get(kind)
+    if not hist and kind == "steady_profit":
+        hist = monte_carlo.get("histogram")
+    if not isinstance(hist, list) or not hist:
+        return None
+    labels: list[str] = []
+    ratios: list[float] = []
+    counts: list[int] = []
+    colors: list[str] = []
+    for bucket in hist:
+        if not isinstance(bucket, dict):
+            continue
+        start = bucket.get("bin_start")
+        end = bucket.get("bin_end")
+        try:
+            start_f = float(start)
+            end_f = float(end)
+            ratio = float(bucket.get("ratio") or 0.0)
+            count = int(bucket.get("count") or 0)
+        except (TypeError, ValueError):
+            continue
+        center = (start_f + end_f) / 2.0
+        labels.append(f"{start_f:,.0f}~{end_f:,.0f}")
+        ratios.append(round(ratio * 100.0, 2))
+        counts.append(count)
+        if kind in ("steady_profit", "first_year_profit"):
+            colors.append(_COLOR_GREEN if center >= 0 else _COLOR_RED)
+        else:
+            colors.append(_COLOR_BLUE)
+    if not labels:
+        return None
+    n_trials = int(monte_carlo.get("n_trials") or sum(counts))
+    if kind == "steady_profit":
+        title = f"蒙特卡洛模拟：稳态月净利分布（{n_trials:,} 次，元/月）"
+        x_title = "稳态月净利区间（元/月）"
+    elif kind == "first_year_profit":
+        title = f"蒙特卡洛模拟：首年累计经营利润分布（{n_trials:,} 次，元）"
+        x_title = "首年累计经营利润区间（元）"
+    else:
+        title = f"蒙特卡洛模拟：回本周期分布（可回本样本，月）"
+        x_title = "回本周期区间（月）"
+    fig = go.Figure(
+        go.Bar(
+            x=labels,
+            y=ratios,
+            marker_color=colors,
+            customdata=counts,
+            hovertemplate="%{x}<br>占比 %{y:.2f}%（%{customdata} 次）<extra></extra>",
+        )
+    )
+    return _layout(fig, title=title, x_title=x_title, y_title="样本占比（%）")
+
+
+def cashflow_timeline_figure(timeline: Any) -> Optional[go.Figure]:
+    """P1-1 淡旺季 + 爬坡逐月累计现金流曲线（只读时间轴序列）。"""
+    if not isinstance(timeline, dict):
+        return None
+    series = timeline.get("monthly_series")
+    if not isinstance(series, list) or not series:
+        return None
+    months = [int(row.get("month_index") or i + 1) for i, row in enumerate(series)]
+    cumulative = [float(row.get("cumulative_cashflow") or 0.0) for row in series]
+    operating = [float(row.get("cumulative_operating") or 0.0) for row in series]
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=months,
+            y=cumulative,
+            mode="lines",
+            name="累计现金流（含初始投入）",
+            line=dict(color=_COLOR_BLUE, width=2),
+            hovertemplate="第 %{x} 月<br>累计现金流 %{y:,.0f} 元<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=months,
+            y=operating,
+            mode="lines",
+            name="累计经营现金流",
+            line=dict(color=_COLOR_ORANGE, width=2, dash="dash"),
+            hovertemplate="第 %{x} 月<br>累计经营 %{y:,.0f} 元<extra></extra>",
+        )
+    )
+    fig.add_hline(y=0, line_color="#888888", line_width=1)
+    return _layout(
+        fig,
+        title="淡旺季 + 爬坡期逐月累计现金流（P1-1）",
+        x_title="开业后经营月",
+        y_title="累计现金流（元）",
+    )
+
+
 __all__ = [
     "hourly_traffic_figure",
     "daily_traffic_figure",
@@ -285,4 +387,6 @@ __all__ = [
     "tgi_figure",
     "scenario_profit_figure",
     "tornado_figures",
+    "monte_carlo_figure",
+    "cashflow_timeline_figure",
 ]

@@ -273,6 +273,119 @@ def _render_report(report: ReportData) -> None:
         ]
         st.markdown(display.markdown_table(["项目", "数值 / 说明"], claim_rows))
 
+    # ---- P1 概率压力测试 / 双渠道 / 淡旺季 / 实地踩点 ----
+    mc = meta.get("monte_carlo")
+    if isinstance(mc, dict) and mc.get("n_trials"):
+        st.subheader("概率压力测试（蒙特卡洛）")
+        st.markdown(
+            f"{mc.get('n_trials')} 次模拟（seed={mc.get('seed')}）：首年累计经营亏损概率 "
+            f"**{float(mc.get('first_year_loss_prob') or 0):.1%}**；首年流动资金击穿概率 "
+            f"**{float(mc.get('cash_crunch_prob') or 0):.1%}**；回本周期 P50/P90 = "
+            f"{mc.get('payback_p50') if mc.get('payback_p50') is not None else '—'} / "
+            f"{mc.get('payback_p90') if mc.get('payback_p90') is not None else '—'} 个月。"
+        )
+        mc_rows = [
+            [
+                "稳态月净利 P10 / P50 / P90",
+                f"{display.fmt_money(mc.get('profit_p10'))} / {display.fmt_money(mc.get('profit_p50'))} / {display.fmt_money(mc.get('profit_p90'))}",
+            ],
+            ["稳态月亏损概率", f"{float(mc.get('monthly_loss_prob') or 0):.1%}"],
+            [
+                "首年累计经营利润 P10 / P50 / P90",
+                f"{display.fmt_money(mc.get('first_year_profit_p10'))} / {display.fmt_money(mc.get('first_year_profit_p50'))} / {display.fmt_money(mc.get('first_year_profit_p90'))}",
+            ],
+            ["首年累计经营亏损概率", f"{float(mc.get('first_year_loss_prob') or 0):.1%}"],
+            [
+                "不可回本概率 / 阈值内回本概率",
+                f"{float(mc.get('unrecoverable_prob') or 0):.1%} / {float(mc.get('payback_within_threshold_prob') or 0):.1%}"
+                f"（阈值 {float(mc.get('threshold_months') or 0):.0f} 个月）",
+            ],
+            ["首年流动资金击穿概率", f"{float(mc.get('cash_crunch_prob') or 0):.1%}"],
+        ]
+        st.markdown(display.markdown_table(["概率指标", "结果"], mc_rows))
+        st.caption("模拟概率基于所设输入分布假设，不是真实发生概率，也不构成投资建议。")
+
+    channel = meta.get("channel_summary")
+    if isinstance(channel, dict) and channel.get("enabled"):
+        st.subheader("双渠道营收与成本联动（P1-1）")
+        base_lv = (channel.get("levels") or {}).get("base") or {}
+        ch_rows = [
+            ["外卖订单占比", f"{float(channel.get('delivery_share') or 0):.0%}（{channel.get('delivery_share_source')}）"],
+            ["外卖客单价系数", f"×{float(channel.get('delivery_aov_multiplier') or 1):.2f}"],
+            [
+                "骑行可达圈（10 分钟）",
+                f"{channel.get('bike_area_km2')} km² → 外卖可达修正 ×{float(channel.get('bike_reach_factor') or 1):.3f}",
+            ],
+            [
+                "日单量（堂食 / 外卖）",
+                f"{float(base_lv.get('dine_in_daily_orders') or 0):,.1f} / {float(base_lv.get('delivery_daily_orders') or 0):,.1f} 单/日",
+            ],
+            [
+                "月营收（堂食 / 外卖）",
+                f"{display.fmt_money(base_lv.get('dine_in_monthly_revenue'))} / {display.fmt_money(base_lv.get('delivery_monthly_revenue'))}",
+            ],
+            [
+                "外卖平台佣金率（仅外卖营收）",
+                f"{float(channel.get('delivery_commission_rate') or 0):.1%} × 外卖月营收 {display.fmt_money(channel.get('monthly_delivery_revenue'))}",
+            ],
+            [
+                "外卖包材",
+                f"外卖月单量 {float(channel.get('monthly_delivery_orders') or 0):,.0f} 单 × {float(channel.get('packaging_cost_per_order') or 0):.2f} 元/单",
+            ],
+        ]
+        st.markdown(display.markdown_table(["项目", "数值 / 口径"], ch_rows))
+
+    fa = meta.get("field_audit")
+    if isinstance(fa, dict) and fa.get("provided"):
+        st.subheader("实地踩点回填（P1-3）")
+        fa_rows: list[list[str]] = []
+        prop = fa.get("property") if isinstance(fa.get("property"), dict) else {}
+        if prop.get("provided"):
+            if prop.get("blocked"):
+                viol = "、".join(str(v.get("label") or v.get("key")) for v in prop.get("violations") or [])
+                fa_rows.append(["物业硬件核查", f"不可整改硬伤（一票否决）：{viol}（PROPERTY_COMPLIANCE_BLOCK）"])
+            else:
+                tail = ""
+                if prop.get("remediable"):
+                    tail += "；可整改：" + "、".join(str(v.get("label") or v.get("key")) for v in prop.get("remediable") or [])
+                if prop.get("key_risks"):
+                    tail += "；关键风险：" + "、".join(str(v.get("label") or v.get("key")) for v in prop.get("key_risks") or [])
+                fa_rows.append(["物业硬件核查", "未触发一票否决" + tail])
+        micro = fa.get("micro_exposure") if isinstance(fa.get("micro_exposure"), dict) else {}
+        if micro.get("provided"):
+            fa_rows.append(["微观曝光评分", f"得分 {micro.get('score')} → 修正系数 {micro.get('factor')}"])
+        dr = fa.get("daily_range")
+        dm = fa.get("daily_meta") if isinstance(fa.get("daily_meta"), dict) else {}
+        if isinstance(dr, dict):
+            fa_rows.append(["实地客流校准（field_audit）", f"{dr.get('low')} / {dr.get('base')} / {dr.get('high')} 人/日（{dm.get('mode')}）"])
+        if fa_rows:
+            st.markdown(display.markdown_table(["项目", "结果"], fa_rows))
+
+    tl = meta.get("cashflow_timeline")
+    if isinstance(tl, dict) and tl:
+        st.subheader("淡旺季与爬坡期现金流（P1-1）")
+        pb = tl.get("seasonal_payback_month")
+        tl_rows = [
+            ["开业月份", f"{int(tl.get('opening_month') or 1)} 月"],
+            ["季节系数来源", str(tl.get("seasonality_source") or "")],
+            ["含爬坡 + 淡旺季累计回本", f"{float(pb):.2f} 个月" if pb is not None else "600 个月内未转正"],
+            ["最大累计经营现金缺口", display.fmt_money(tl.get("peak_operating_deficit"))],
+            [
+                "现金流谷底",
+                (
+                    f"第 {tl.get('trough_month')} 个经营月（{tl.get('trough_calendar_month')} 月）"
+                    if tl.get("trough_month") is not None
+                    else "未出现累计经营现金缺口"
+                ),
+            ],
+            [
+                "流动资金 / 是否击穿",
+                f"{display.fmt_money(tl.get('working_capital'))} / "
+                + ("已击穿（SEASONAL_CASH_CRUNCH）" if tl.get("working_capital_breached") else "未击穿"),
+            ],
+        ]
+        st.markdown(display.markdown_table(["项目", "结果"], tl_rows))
+
     # ---- 待核实三项 ----
     st.subheader("最值得先核实的三件事")
     if report.verification_checklist:

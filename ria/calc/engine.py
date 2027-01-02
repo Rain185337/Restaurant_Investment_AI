@@ -503,10 +503,88 @@ def _build_initial_items(cp: CostParams, amounts: Mapping[str, float]) -> list[C
     return items
 
 
+def _channel_cost_context(
+    cp: CostParams, monthly_revenue: float, average_order_value: float
+) -> Optional[dict[str, float]]:
+    """P1-1 双渠道成本联动上下文（未开启 ``extras["channel_model"]`` 时返回 None，旧路径 0 变化）。
+
+    开启时（``channel_model.enabled`` 为真）：
+      - 平台佣金 = 外卖营收 × 外卖佣金率（**仅对外卖营收计提，不乘堂食营收**）；
+      - 包材耗材 = 固定月包材 + 外卖月单量 × 单均包材费；
+      - 外卖营收占比由外卖订单占比 share、外卖客单价系数 mult、骑行可达修正 bike 共同决定：
+        ``delivery_revenue_share = share·bike·mult ÷ ((1−share) + share·bike·mult)``；
+        等价地，外卖单量 = 总单量 × share × bike，其中总单量 = 月营收 ÷（客单价 × 上式分母）。
+    """
+    extras = cp.extras if isinstance(cp.extras, Mapping) else {}
+    raw = extras.get("channel_model")
+    if not isinstance(raw, Mapping):
+        return None
+    enabled_raw = raw.get("enabled")
+    if isinstance(enabled_raw, str):
+        enabled = enabled_raw.strip().lower() in ("1", "true", "yes", "on", "y", "是", "开启")
+    else:
+        enabled = bool(enabled_raw)
+    if not enabled:
+        return None
+
+    def _num(key: str, default: float) -> float:
+        val = raw.get(key)
+        if isinstance(val, bool) or val is None:
+            return default
+        try:
+            num = float(val)
+        except (TypeError, ValueError):
+            return default
+        return num if math.isfinite(num) else default
+
+    share = min(1.0, max(0.0, _num("delivery_share", 0.0)))
+    mult = max(0.05, _num("delivery_aov_multiplier", 1.0))
+    bike = max(0.05, _num("bike_reach_factor", 1.0))
+    commission_rate = min(
+        1.0, max(0.0, _num("delivery_commission_rate", float(cp.platform_commission_rate)))
+    )
+    packaging_per_order = max(0.0, _num("packaging_cost_per_order", 0.0))
+    denom = (1.0 - share) + share * bike * mult
+    delivery_revenue_share = (share * bike * mult / denom) if denom > 0 else 0.0
+    revenue = float(monthly_revenue or 0.0)
+    delivery_revenue = revenue * delivery_revenue_share
+    total_orders = (
+        revenue / (float(average_order_value) * denom)
+        if average_order_value > 0 and denom > 0
+        else 0.0
+    )
+    delivery_orders = total_orders * share * bike
+    commission = delivery_revenue * commission_rate
+    packaging_extra = delivery_orders * packaging_per_order
+    effective_commission_rate = commission / revenue if revenue > 0 else commission_rate
+    return {
+        "delivery_share": share,
+        "delivery_aov_multiplier": mult,
+        "bike_reach_factor": bike,
+        "delivery_commission_rate": commission_rate,
+        "packaging_cost_per_order": packaging_per_order,
+        "delivery_revenue": delivery_revenue,
+        "delivery_revenue_share": delivery_revenue_share,
+        "delivery_orders": delivery_orders,
+        "commission": commission,
+        "packaging_extra": packaging_extra,
+        "effective_commission_rate": effective_commission_rate,
+    }
+
+
 def _build_monthly_items(
-    cp: CostParams, state: _State, depreciation: float, asset_base: float
+    cp: CostParams,
+    state: _State,
+    depreciation: float,
+    asset_base: float,
+    *,
+    channel_ctx: Optional[Mapping[str, float]] = None,
+    fixed_costs: Optional[Mapping[str, float]] = None,
 ) -> list[CostItem]:
-    """月度成本明细：旧 API 的 5 项始终输出，扩展/比例/折旧项仅在有金额时输出。"""
+    """月度成本明细：旧 API 的 5 项始终输出，扩展/比例/折旧项仅在有金额时输出。
+
+    ``channel_ctx`` 非空（P1-1 双渠道开启）时：平台佣金只按外卖营收计提、包材含外卖单量 × 单均包材费。
+    """
     items: list[CostItem] = []
     for key in _MONTHLY_OUTPUT_ORDER:
         label = _MONTHLY_LABELS[key]
@@ -530,13 +608,40 @@ def _build_monthly_items(
             )
         elif key in _MONTHLY_RATIO_FIELDS:
             rate = float(getattr(cp, _MONTHLY_RATIO_FIELDS[key]))
-            amount = state.monthly_revenue * rate
-            note = f"月营收 × {rate:.2%}"
-            source = _item_source(cp, label=label, formula=f"口径：{label} = 月营收 × {rate:.2%}")
+            if key == "platform_commission" and channel_ctx is not None:
+                amount = channel_ctx["commission"]
+                note = (
+                    f"外卖营收 {channel_ctx['delivery_revenue']:,.2f} 元 × 外卖佣金率 "
+                    f"{channel_ctx['delivery_commission_rate']:.2%}（仅外卖渠道计提，堂食不计）"
+                )
+                source = _item_source(
+                    cp,
+                    label=label,
+                    formula="口径：平台佣金 = 外卖营收 × 外卖佣金率（仅外卖渠道计提）",
+                )
+            else:
+                amount = state.monthly_revenue * rate
+                note = f"月营收 × {rate:.2%}"
+                source = _item_source(
+                    cp, label=label, formula=f"口径：{label} = 月营收 × {rate:.2%}"
+                )
         else:
             amount = float(getattr(cp, _MONTHLY_FIXED_FIELDS[key]))
             note = ""
             source = _item_source(cp, label=label)
+            if key == "monthly_packaging" and channel_ctx is not None:
+                if fixed_costs is not None and "monthly_packaging" in fixed_costs:
+                    amount = float(fixed_costs["monthly_packaging"])
+                else:
+                    amount = amount + channel_ctx["packaging_extra"]
+                note = (
+                    f"固定包材 {float(cp.monthly_packaging):,.2f} 元 + 外卖 "
+                    f"{channel_ctx['delivery_orders']:,.0f} 单/月 × "
+                    f"{channel_ctx['packaging_cost_per_order']:.2f} 元/单"
+                )
+                source = _item_source(
+                    cp, label=label, formula="口径：包材耗材 = 固定包材 + 外卖单量 × 单均包材"
+                )
         if key not in _LEGACY_MONTHLY_KEYS and amount == 0:
             continue
         items.append(
@@ -890,11 +995,22 @@ def compute(
         warnings.append("已设置折旧摊销年限，但可折旧资产合计为 0，折旧摊销按 0 计")
 
     fixed_costs = _fixed_costs(cp, depreciation)
+    # P1-1：双渠道成本联动（未开启 channel_model 时 channel_ctx=None，旧路径 0 变化）
+    channel_ctx = _channel_cost_context(cp, monthly_revenue, average_order_value)
+    if channel_ctx is not None:
+        fixed_costs["monthly_packaging"] = float(fixed_costs["monthly_packaging"]) + channel_ctx[
+            "packaging_extra"
+        ]
     fixed_total = float(sum(fixed_costs.values()))
 
     ramp, ramp_warnings = _resolve_ramp(cp)
     warnings += ramp_warnings
 
+    commission_component = (
+        float(channel_ctx["effective_commission_rate"])
+        if channel_ctx is not None
+        else float(cp.platform_commission_rate)
+    )
     state = _State(
         daily_customers=daily_customers,
         average_order_value=average_order_value,
@@ -905,7 +1021,7 @@ def compute(
         rent=float(cp.monthly_rent),
         material_rate=float(cp.material_cost_ratio),
         other_variable_rate=float(cp.tax_rate)
-        + float(cp.platform_commission_rate)
+        + commission_component
         + float(cp.franchise_royalty_rate),
     )
     outcome = _evaluate(state, ramp)
@@ -1024,6 +1140,19 @@ def compute(
                 f"{len(ramp)} 个月营收系数 {[round(r, 4) for r in ramp]}，其后按稳态计"
             )
         )
+    if channel_ctx is not None:
+        sources.append(
+            SourceRef.assumption(
+                "双渠道成本口径：平台佣金 = 外卖营收 × 外卖佣金率（仅外卖渠道计提）；"
+                "包材耗材 = 固定包材 + 外卖单量 × 单均包材费",
+                note=(
+                    f"外卖营收占比 {channel_ctx['delivery_revenue_share']:.1%}、"
+                    f"外卖月单量 {channel_ctx['delivery_orders']:,.0f} 单、"
+                    f"外卖佣金率 {channel_ctx['delivery_commission_rate']:.1%}、"
+                    f"单均包材 {channel_ctx['packaging_cost_per_order']:.2f} 元/单"
+                ),
+            )
+        )
 
     snapshot_params = replace(
         cp, daily_customers=daily_customers, average_order_value=average_order_value
@@ -1045,7 +1174,14 @@ def compute(
         break_even_monthly_revenue=outcome.break_even_monthly_revenue,
         fixed_monthly_costs=fixed_total,
         initial_investment_items=_build_initial_items(cp, initial_amounts),
-        monthly_cost_items=_build_monthly_items(cp, state, depreciation, asset_base),
+        monthly_cost_items=_build_monthly_items(
+            cp,
+            state,
+            depreciation,
+            asset_base,
+            channel_ctx=channel_ctx,
+            fixed_costs=fixed_costs,
+        ),
         monthly_revenue_range=monthly_revenue_range,
         monthly_net_profit_range=monthly_net_profit_range,
         payback_months_range=payback_months_range,

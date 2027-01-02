@@ -8,6 +8,8 @@
 - ``param_warnings(params) -> list[str]``（不阻断的业务提示）
 - ``param_defaults(store_type=None) -> dict``（读 ``config/cost_defaults.yaml``）
 - ``make_legacy_params() -> CostParams``（旧 API 基线默认参数）
+- ``simulate_cashflow_timeline(...)``（P1-1 淡旺季 + 爬坡逐月现金流时间轴）
+- ``run_monte_carlo(...)``（P1-2 纯标准库确定性蒙特卡洛模拟）
 """
 from __future__ import annotations
 
@@ -18,7 +20,9 @@ from ria.calc.defaults import (
     make_legacy_params,
     param_defaults,
 )
+from ria.calc.cashflow import simulate_cashflow_timeline, validate_seasonality_curve
 from ria.calc.engine import PAYBACK_HORIZON_MONTHS, SCENARIO_LABELS, compute
+from ria.calc.montecarlo import run_monte_carlo, sample_quantile
 from ria.calc.validation import (
     LEVELS,
     coerce_params,
@@ -43,4 +47,8 @@ __all__ = [
     "PAYBACK_HORIZON_MONTHS",
     "SCENARIO_LABELS",
     "CONFIG_PATH",
+    "simulate_cashflow_timeline",
+    "validate_seasonality_curve",
+    "run_monte_carlo",
+    "sample_quantile",
 ]

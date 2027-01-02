@@ -7,9 +7,11 @@ import streamlit as st
 
 from ria.contracts import (
     SOURCE_KIND_LABELS,
+    CostParams,
     RiaValidationError,
     SiteSnapshot,
     SiteSpec,
+    UserProfile,
     snapshot_demographic,
 )
 from ria.ui import charts, display, flows, widgets
@@ -133,6 +135,8 @@ def _do_fetch(mode: str, month: str) -> bool:
     st.session_state["ria_snapshot"] = snapshot
     st.session_state["ria_snapshot_month"] = snapshot.month or str(month)
     st.session_state["ria_loc_error"] = ""
+    # 新查询的快照是新的点位/月份：清空上一轮实地踩点回填，避免把旧点位数据套到新快照上
+    _clear_field_audit_state()
     _invalidate_snapshot_dependents()
     widgets.push_flash(
         "success",
@@ -459,6 +463,252 @@ def _render_snapshot(snapshot: SiteSnapshot) -> None:
 
 
 # ---------------------------------------------------------------------------
+# P1-3 实地踩点回填（物业红线 / 微观曝光 / 实测客流）
+# ---------------------------------------------------------------------------
+
+_FA_STATUS_OPTIONS = ["unknown", "pass", "fail_blocking", "fail_remediable"]
+_FA_STATUS_LABELS = {
+    "unknown": "未核实",
+    "pass": "通过",
+    "fail_blocking": "不可整改硬伤",
+    "fail_remediable": "可整改",
+}
+_FA_MODE_OPTIONS = ["auto", "footfall_funnel", "competitor_ticket"]
+_FA_MODE_LABELS = {
+    "auto": "自动判断",
+    "footfall_funnel": "过路客流漏斗法",
+    "competitor_ticket": "竞品小票对标法",
+}
+_FA_REL_OPTIONS = ["low", "base", "high"]
+_FA_REL_LABELS = {"low": "0.70（保守）", "base": "0.85（默认）", "high": "1.00（不折算）"}
+
+
+def _field_audit_widget_keys() -> list[str]:
+    rules = flows.field_audit_rules()
+    keys: list[str] = []
+    for key in (rules.get("property_checks") or {}):
+        keys.append(f"loc_fa_prop_{key}")
+    micro = rules.get("micro_exposure") or {}
+    for key in (micro.get("weights") or {}):
+        keys.append(f"loc_fa_micro_{key}")
+    keys.extend(["loc_fa_mode", "loc_fa_footfall", "loc_fa_competitor", "loc_fa_rel_level"])
+    return keys
+
+
+def _clear_field_audit_state() -> None:
+    st.session_state["ria_field_audit"] = None
+    for key in _field_audit_widget_keys():
+        st.session_state.pop(key, None)
+
+
+def _cb_save_field_audit() -> None:
+    rules = flows.field_audit_rules()
+    prop_specs = rules.get("property_checks") or {}
+    micro_cfg = rules.get("micro_exposure") or {}
+    weights = micro_cfg.get("weights") or {}
+    props = {
+        key: str(st.session_state.get(f"loc_fa_prop_{key}", "unknown"))
+        for key in prop_specs
+    }
+    micro = {
+        key: float(st.session_state.get(f"loc_fa_micro_{key}", 0.0) or 0.0)
+        for key in weights
+    }
+    mode_raw = str(st.session_state.get("loc_fa_mode", "auto") or "auto")
+    raw = flows.build_field_audit_raw(
+        props,
+        micro,
+        mode=None if mode_raw == "auto" else mode_raw,
+        daily_effective_footfall=st.session_state.get("loc_fa_footfall", 0.0),
+        competitor_daily_orders=st.session_state.get("loc_fa_competitor", 0.0),
+        relative_factor_level=str(st.session_state.get("loc_fa_rel_level", "base") or "base"),
+    )
+    st.session_state["ria_field_audit"] = raw
+    snapshot = st.session_state.get("ria_snapshot")
+    if isinstance(snapshot, SiteSnapshot):
+        st.session_state["ria_snapshot"] = flows.apply_field_audit_to_snapshot(snapshot, raw)
+    params = st.session_state.get("ria_params")
+    if isinstance(params, CostParams):
+        st.session_state["ria_params"] = flows.apply_field_audit_to_params(params, raw)
+    _invalidate_snapshot_dependents()
+    if raw is None:
+        widgets.push_flash("info", "实地踩点回填为空（未填写物业/曝光/客流计数），已忽略。")
+        return
+    preview = flows.field_audit_preview(
+        raw,
+        st.session_state.get("ria_profile") or UserProfile(),
+        st.session_state.get("ria_snapshot"),
+        store_type=(snapshot.site.type if isinstance(snapshot, SiteSnapshot) else None),
+    )
+    blocked = bool(((preview or {}).get("property") or {}).get("blocked"))
+    if blocked:
+        widgets.push_flash(
+            "error",
+            "已保存实地踩点回填：存在不可整改物业硬伤（一票否决），重新测算后将触发 🔴 红线拦截 PROPERTY_COMPLIANCE_BLOCK。",
+        )
+    else:
+        widgets.push_flash(
+            "success",
+            "已保存实地踩点回填并写入当前快照，重新测算后生效（field_audit 校准优先级低于参考店、高于品类基准）。",
+        )
+
+
+def _cb_clear_field_audit() -> None:
+    raw = None
+    st.session_state["ria_field_audit"] = None
+    snapshot = st.session_state.get("ria_snapshot")
+    if isinstance(snapshot, SiteSnapshot):
+        st.session_state["ria_snapshot"] = flows.apply_field_audit_to_snapshot(snapshot, raw)
+    params = st.session_state.get("ria_params")
+    if isinstance(params, CostParams):
+        st.session_state["ria_params"] = flows.apply_field_audit_to_params(params, raw)
+    for key in _field_audit_widget_keys():
+        st.session_state.pop(key, None)
+    _invalidate_snapshot_dependents()
+    widgets.push_flash("info", "已清空实地踩点回填（快照与参数中的 field_audit 已移除）。")
+
+
+def _render_field_audit_form(snapshot: SiteSnapshot) -> None:
+    rules = flows.field_audit_rules()
+    prop_specs = rules.get("property_checks") or {}
+    micro_cfg = rules.get("micro_exposure") or {}
+    weights = micro_cfg.get("weights") or {}
+    micro_items = micro_cfg.get("items") or {}
+    existing = st.session_state.get("ria_field_audit") or {}
+    existing_props = existing.get("property_checks") if isinstance(existing.get("property_checks"), dict) else {}
+    existing_micro = existing.get("micro_exposure") if isinstance(existing.get("micro_exposure"), dict) else {}
+
+    with st.expander("实地踩点回填（可选：物业红线 / 微观曝光 / 实测客流）", expanded=False):
+        st.caption(
+            "P1-3 线下踩点闭环：物业硬伤一票否决（不可整改 → 🔴 红线拦截，不因租金低/营收高绕过）；"
+            "微观曝光 4 项 1~5 分（3 分 = 中性 1.00）；实测客流可用过路漏斗或竞品小票法；"
+            "转化率与权重来自 config/field_audit_rules.yaml（示例假设）。"
+        )
+        st.markdown("**1) 物业硬件核查（不可整改硬伤一票否决）**")
+        pcols = st.columns(2)
+        for idx, (key, spec) in enumerate(prop_specs.items()):
+            if not isinstance(spec, dict):
+                continue
+            label = str(spec.get("label") or key) + (
+                "（必检）" if spec.get("blocking") else "（关键风险项）"
+            )
+            default_status = str(existing_props.get(key, "unknown"))
+            if default_status not in _FA_STATUS_OPTIONS:
+                default_status = "unknown"
+            with pcols[idx % 2]:
+                widgets.selectbox(
+                    label,
+                    f"loc_fa_prop_{key}",
+                    _FA_STATUS_OPTIONS,
+                    default=default_status,
+                    format_func=lambda v: _FA_STATUS_LABELS.get(v, v),
+                )
+
+        st.markdown("**2) 微观曝光与动线评分（1~5 分，0 = 未评分）**")
+        mcols = st.columns(2)
+        for idx, key in enumerate(weights):
+            item_cfg = micro_items.get(key) if isinstance(micro_items.get(key), dict) else {}
+            label = str(item_cfg.get("label") or key) + f"（权重 {float(weights.get(key) or 0):.0%}）"
+            default_score = float(existing_micro.get(key, 0.0) or 0.0)
+            with mcols[idx % 2]:
+                widgets.number_input(
+                    label,
+                    f"loc_fa_micro_{key}",
+                    default_score,
+                    min_value=0.0,
+                    max_value=5.0,
+                    step=1.0,
+                    format="%.0f",
+                )
+        st.caption("提示：4 项都不填（0）时不启用曝光系数；只填部分维度会按已填维度重归一化权重。")
+
+        st.markdown("**3) 实测客流计数（可选，二选一；不填则仅做物业/曝光诊断）**")
+        rel_existing = existing.get("relative_factor")
+        widgets.selectbox(
+            "实地校准模式",
+            "loc_fa_mode",
+            _FA_MODE_OPTIONS,
+            default=str(existing.get("mode") or "auto"),
+            format_func=lambda v: _FA_MODE_LABELS.get(v, v),
+        )
+        widgets.number_input(
+            "日均有效过路客流（人/日，过路客流漏斗法）",
+            "loc_fa_footfall",
+            float(existing.get("daily_effective_footfall") or 0.0),
+            min_value=0.0,
+            step=100.0,
+            format="%.0f",
+        )
+        widgets.number_input(
+            "同商圈竞品门店日单量（单/日，竞品小票对标法）",
+            "loc_fa_competitor",
+            float(existing.get("competitor_daily_orders") or 0.0),
+            min_value=0.0,
+            step=10.0,
+            format="%.0f",
+        )
+        widgets.selectbox(
+            "竞品相对折算系数（避免新手照抄成熟老店峰值）",
+            "loc_fa_rel_level",
+            _FA_REL_OPTIONS,
+            default=rel_existing if rel_existing in _FA_REL_OPTIONS else "base",
+            format_func=lambda v: _FA_REL_LABELS.get(v, v),
+        )
+        st.caption(
+            "过路客流漏斗：日客流 = 日均有效过路客流 ×（昭示捕捉率 × 微观曝光系数）× 进店转化率；"
+            "竞品对标：日客流 = 竞品日单量 × 相对折算系数 × 微观曝光系数（区间 ±10%）。"
+        )
+        bcols = st.columns(2)
+        with bcols[0]:
+            st.button(
+                "保存实地踩点回填并应用到当前快照",
+                key="loc_fa_save_btn",
+                on_click=_cb_save_field_audit,
+            )
+        with bcols[1]:
+            st.button(
+                "清空实地踩点回填",
+                key="loc_fa_clear_btn",
+                on_click=_cb_clear_field_audit,
+            )
+
+        if existing:
+            profile = st.session_state.get("ria_profile") or UserProfile()
+            preview = flows.field_audit_preview(
+                existing, profile, snapshot, store_type=snapshot.site.type
+            )
+            if preview:
+                rows: list[list[str]] = []
+                prop = preview.get("property") or {}
+                if prop.get("provided"):
+                    if prop.get("blocked"):
+                        viol = "、".join(
+                            str(v.get("label") or v.get("key")) for v in prop.get("violations") or []
+                        )
+                        rows.append(["物业硬件核查", f"不可整改硬伤（一票否决）：{viol}", "PROPERTY_COMPLIANCE_BLOCK → 🔴 红线拦截"])
+                    else:
+                        rows.append(["物业硬件核查", "未发现不可整改硬伤", "必检项通过"])
+                micro = preview.get("micro_exposure") or {}
+                if micro.get("provided"):
+                    rows.append([
+                        "微观曝光评分",
+                        f"得分 {micro.get('score')}（1~5）→ 系数 {micro.get('factor')}",
+                        "3.0 分 = 中性 1.00；范围 [0.75, 1.15]",
+                    ])
+                dr = preview.get("daily_range")
+                dm = preview.get("daily_meta") or {}
+                if isinstance(dr, dict):
+                    rows.append([
+                        "实地客流校准（field_audit）",
+                        f"{dr.get('low')} / {dr.get('base')} / {dr.get('high')} 人/日（{dm.get('mode')}）",
+                        "保存后重新测算生效；优先级：参考店 > 实地踩点 > 品类基准 > peer > district > 未校准",
+                    ])
+                if rows:
+                    st.markdown(display.markdown_table(["项目", "预览结果", "说明"], rows))
+                for warning in preview.get("warnings") or []:
+                    st.warning(warning)
+
+# ---------------------------------------------------------------------------
 # 视图
 # ---------------------------------------------------------------------------
 
@@ -591,6 +841,7 @@ def render() -> None:
     snapshot = st.session_state.get("ria_snapshot")
     if isinstance(snapshot, SiteSnapshot):
         _render_snapshot(snapshot)
+        _render_field_audit_form(snapshot)
     else:
         st.info("尚未查询位置数据：请选择当前点位后点击「查询位置数据」。")
 

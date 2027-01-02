@@ -286,3 +286,58 @@ uv pip install --python /tmp/ria-t9-verify/bin/python -r requirements-dev.txt
 2. **行政区基准开关**：`RIA_LOCATION_DISTRICT_BASELINE` 默认关闭（不额外消耗 MCP 积分）；设 `1` 时 mock 附带示例基准 / 真实 MCP 调用 `amap_gapi_month_adcode_flow_insight`（缓存 + 额度保护）；多候选点对比默认走免费 `peer_relative`。
 3. **P1**：本轮仅落地 P0（Wave A→B→C）；P1 规划文档未创建，待 P0 复核后再决定。
 
+
+---
+
+## 10. P1 决策链路升级补充验收（2027-01-02，`docs/plans/P1_DECISION_UPGRADE_PLAN.md`）
+
+> 本改造在 P0 复核后基线（`main@f70cda6`，1005 passed / 覆盖率 88% / smoke 6/6）基础上实施；
+> 未修改 `ria/contracts.py`（新增信息全部落在既有 `extra` / `extras` / `meta`），
+> 未新增任何第三方依赖（蒙特卡洛与时间轴纯标准库实现）；口径详见 `docs/MODEL.md`（§4.3/§4.11/§4.12/§7.4–7.5/§8/§9）与 `docs/notes/P1.md`。
+
+### 10.1 指标验收（P1-AC-1 ~ P1-AC-13）
+
+| 编号 | 验收项 | 量化通过标准 | 结果 | 自动化证据 |
+|---|---|---|---|---|
+| P1-AC-1 | 双渠道成本精准联动 | 开启 `channel_model`（外卖占比 40%/佣金 20%/包材 1.5 元/单）：① 平台佣金 = 外卖营收 × 20%（不乘堂食营收）；② 包材 = `monthly_packaging + 外卖月单量 × 1.5`；③ 未开启时与 P0/旧基线偏差 = 0 | PASS | `tests/unit/test_calc_channel_ue.py`、`tests/unit/test_revenue_channels.py`、`tests/acceptance/test_acceptance_p1_decision.py::test_p1_ac1_...`；demo 第 6 步：佣金 3,964.13 元 = 外卖月营收 19,820.67 × 20% |
+| P1-AC-2 | 骑行可达圈驱动外卖与产能封顶 | ① 骑行 10 分钟面积越大 → 外卖可达修正单调不减（[0.85,1.15]）；② 30㎡ 奶茶店超高客流（> Q_max=120）触发 `CAPACITY_EXCEEDED`，`cap_at_capacity=True` 后三档日客流被截断至 Q_max 并写入 warnings/assumptions | PASS | `tests/unit/test_revenue_channels.py`、`test_calc_channel_ue.py`、`test_report_p1_risks.py`、`test_acceptance_p1_decision.py::test_p1_ac2_...` |
+| P1-AC-3 | 淡旺季系数均值守恒与开业月敏感性 | ① 7 个品类 12 月季节系数均值与 1.0 误差 < 1e-4；② 奶茶店 11 月开业叠加 3 个月爬坡的 `peak_operating_deficit` > 4 月开业；③ 缺口 > 流动资金 → `SEASONAL_CASH_CRUNCH` | PASS | `tests/unit/test_calc_cashflow.py`、`test_report_p1_risks.py`、`test_acceptance_p1_decision.py::test_p1_ac3_...`；demo 11 月开业缺口 28,859.45 元 > 流动资金 0 → 触发 |
+| P1-AC-4 | 蒙特卡洛确定性/性能/单调性/风险阈值 | ① 同输入同 seed 两次 2,000 次模拟逐位一致；② 单次 2,000 次耗时 < 150ms（实测约 20ms，目标 < 80ms）；③ `p10 ≤ p50 ≤ p90` 且 `0 ≤ prob ≤ 1`；④ 降租金/提客流后首年亏损概率单调不升；⑤ 首年亏损概率 25%/40% → `HIGH_LOSS_PROBABILITY` medium/high（≥30%/50% → `CASH_CRUNCH_PROB_HIGH` medium/high） | PASS | `tests/unit/test_calc_montecarlo.py`、`test_report_p1_risks.py`、`test_acceptance_p1_decision.py::test_p1_ac4_...` |
+| P1-AC-5 | 实地踩点一票否决红线 | 物业任一核心必检项（消防/重油烟排烟等）标记为不可整改 → `PROPERTY_COMPLIANCE_BLOCK(high)` → 三层门禁强制 `red_blocked`（🔴 红线拦截），不因租金低/营收高绕过 | PASS | `tests/unit/test_revenue_field_audit.py`、`test_report_p1_risks.py`、`test_acceptance_p1_decision.py::test_p1_ac5_...` |
+| P1-AC-6 | 实地客流漏斗与竞品小票校准 | ① 过路客流+曝光评分 → `calibration="field_audit"`、不再触发 `LOCATION_UNCALIBRATED`、日客流区间符合漏斗公式误差 < 0.5 人/日；② 优先级 `reference_store > field_audit > category_benchmark > peer_relative > district_relative > uncalibrated`；③ 实地数据来源 `kind="user"` | PASS | `tests/unit/test_revenue_field_audit.py`、`test_acceptance_p1_decision.py::test_p1_ac6_...`；demo 第 7 步：4,200 × 10% × 1.0637 × 18% = 80.42 人/日（误差 0） |
+| P1-AC-7 | 26 类风险码全覆盖映射 | `RISK_CODES` 26 类，`classify_risk_tiers` 100% 映射 `hard_kill / negotiable / verify_required`，`unmapped == 0`；5 个新码 high/medium 分流正确 | PASS | `tests/unit/test_report_p1_risks.py::test_p1_all_26_...`、`test_report_decision_gate.py`、`test_acceptance_p1_decision.py::test_p1_ac7_...` |
+| P1-AC-8 | UI 与 Demo 端到端闭环 | ① 位置视图实地踩点表单可录入并流转至测算与报告；② 测算页可切换双渠道/季节性并展示蒙特卡洛概率分布图与关键分位；③ demo 展示线上初筛 vs 实地踩点校准及概率压力指标 | PASS | `tests/ui/test_app_p1.py`（1 条 AppTest 全链路）、`test_acceptance_p1_decision.py::test_p1_ac8_...`、`scripts/demo.py` 第 6/7 步（exit 0） |
+| P1-AC-9 | 零新增第三方依赖 | `pyproject.toml` / `requirements.txt` 运行依赖清单不变（无 numpy/scipy）；纯标准库实现；`test_item26_*` PASS | PASS | `tests/acceptance/test_acceptance_docs.py::test_item26_...`（由 P1-AC-9 复验调用）、`test_acceptance_p1_decision.py::test_p1_ac9_...` |
+| P1-AC-10 | 禁用词零命中与概率口径透明 | 新增报告段落（双渠道/淡旺季/蒙特卡洛/实地踩点）禁用词 0 命中；保留「不构成投资建议」与「模拟概率基于所设输入分布假设…不是真实发生概率」；所有新增系数/阈值来自 YAML 并挂 `SourceRef` | PASS | `tests/unit/test_report_p1_risks.py`、`test_acceptance_p1_decision.py::test_p1_ac10_...`（含 `report.sources` note 扫描 0 命中） |
+| P1-AC-11 | 全量测试与旧基线回归 | `python3 main.py` 旧基线 0 偏差；原有 1005 条测试全部通过（0 xfailed）；新增 P1 测试 ≥75 条（总数 ≥1080） | PASS | `python3 main.py` 基线不变；`.venv/bin/python -m pytest -q` → **1112 passed**（新增 P1 107 条：unit 93 + UI 1 + acceptance 13；分层 unit 970 · ui 40 · integration 20 · e2e 1 · acceptance 81） |
+| P1-AC-12 | 代码覆盖率 | 新增核心模块 `channels.py` / `field_audit.py` / `cashflow.py` / `montecarlo.py` ≥ 90%；`ria/` 总覆盖率 ≥ 88% | PASS | `--cov=ria --cov-report=term-missing`：`channels.py` **99%**、`field_audit.py` **99%**、`cashflow.py` **92%**、`montecarlo.py` **97%**；**TOTAL 88%** |
+| P1-AC-13 | 一键离线冒烟与文档同步 | `bash scripts/smoke.sh` 6/6 PASS；离线 0 外网 / 0 MCP 积分；`docs/MODEL.md`、`docs/DEMO.md`、`docs/ARCHITECTURE.md` 与 `README.md` 同步 | PASS | `bash scripts/smoke.sh` 6/6；`test_acceptance_p1_decision.py::test_p1_ac13_...`（文档关键词与 §10 校验） |
+
+### 10.2 实测命令与结果（2027-01-02，离线）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 全量测试 | `.venv/bin/python -m pytest -q` | ✅ **1112 passed**（unit 970 · ui 40 · integration 20 · e2e 1 · acceptance 81；0 failed / 0 xfailed，约 22s） |
+| 覆盖率 | `.venv/bin/python -m pytest -q --cov=ria --cov-report=term-missing` | ✅ **TOTAL 88%**；`ria/revenue/channels.py` 99%、`ria/revenue/field_audit.py` 99%、`ria/calc/cashflow.py` 92%、`ria/calc/montecarlo.py` 97%、`ria/report/risks.py` 88%、`ria/report/builder.py` 87%、`ria/revenue/model.py` 90% |
+| 一键冒烟 | `bash scripts/smoke.sh` | ✅ **6/6 PASS**（环境 → pytest → main 基线 → demo → AppTest → 密钥扫描） |
+| 旧基线 | `python3 main.py` | ✅ 输出不变（305000 / 81000 / 63850 / 17150 / 17.78 月 / 保本 101.14→102 人·54615.38 元 / 超支 5000） |
+| 离线演示 | `.venv/bin/python scripts/demo.py --no-report` | ✅ 退出码 0；第 6 步双渠道（佣金=外卖营收×20%）、淡旺季（11 月开业缺口 28,859.45 元）、蒙特卡洛（首年亏损概率 27.8%、击穿概率 100%）；第 7 步线上未校准 vs `field_audit` 对比（80.42 人/日、不再触发 `LOCATION_UNCALIBRATED`） |
+| 2026-12-29 / 2027-01-02 既有验收 | `docs/ACCEPTANCE.md` §4（23 项）+ §9（P0 AC-1~AC-14） | ✅ 保持 PASS（确定性财务数值与 P0 基线数字不变；风险清单新增 P1 5 类码，`RISK_CODES` 21→26 已同步验收断言） |
+
+### 10.3 P1 设计选项落地（对应计划 §7 三个轻量选项）
+
+1. **蒙特卡洛默认触发方式**：报告生成与界面测算页默认开启（`monte_carlo.enabled_default=true`，2,000 次 / seed 20270102，
+   纯标准库约 20ms）；`params.extras["monte_carlo"]["enabled"]=False` 可关闭。低层 `evaluate_risks()` 默认不隐式跑模拟，
+   仅在显式传入 `monte_carlo=结果` 或 `params.extras["monte_carlo"]["enabled"]=True` 时计算概率风险——既满足报告/界面默认开启，
+   也保持既有 1005 条测试与演示案例的 P0 确定性口径/风险清单逐项不变。
+2. **产能上限默认行为**：默认开启「诊断 + `CAPACITY_EXCEEDED` 预警」，是否自动截断营收由 `channel_model.cap_at_capacity` 控制
+   （界面「启用产能上限封顶」勾选，默认 False）；勾选 True 时三档日客流截断至 `Q_max` 并写入 warnings/assumptions。
+3. **双渠道默认行为**：默认 `channel_model.enabled=False`（不改 P0 数字）；界面/演示一键开启（套用模板仅预填参考外卖占比与包材单价，
+   品类默认值来自 `config/category_profiles.yaml::channel_defaults`）；骑行可达圈 mock 夹具默认提供，真实 MCP 仍只在
+   `RIA_LOCATION_REACH_MODES` 包含 `bike` 时查询（不强制增加 MCP 调用/积分）。
+
+### 10.4 有意变更的既有验收断言（P1 口径升级）
+
+- `tests/unit/test_report_decision_gate.py` 与 `tests/acceptance/test_acceptance_p0_decision.py` 中 `RISK_CODES` 数量断言
+  21 → **26**（P1 新增 5 类风险码，P1-AC-7 要求 26 类全覆盖；映射/门禁断言原样保留）。
+- 其余 1005 条既有测试未改动即全部通过；旧 API（`main.py` / `test_calc_legacy.py`）数值 0 偏差。

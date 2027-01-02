@@ -50,6 +50,8 @@ from ria.contracts import (
     snapshot_traffic_index,
     snapshot_walk_area_km2,
 )
+from ria.revenue import channels as channels_mod
+from ria.revenue import field_audit as field_audit_mod
 from ria.revenue import fit as fit_mod
 from ria.revenue.benchmarks import (
     ANCHOR_OVERRIDE_KEYS,
@@ -63,6 +65,7 @@ from ria.revenue.benchmarks import (
 )
 
 _CALIBRATION_REFERENCE = "reference_store"
+_CALIBRATION_FIELD = "field_audit"
 _CALIBRATION_BENCHMARK = "category_benchmark"
 _CALIBRATION_PEER = "peer_relative"
 _CALIBRATION_DISTRICT = "district_relative"
@@ -1278,6 +1281,7 @@ def _resolve_calibration(
     simple_index: Optional[float],
     density_info: Mapping[str, Any],
     config: Mapping[str, Any],
+    field_info: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """校准优先级阶梯（P0-1）：
 
@@ -1380,6 +1384,62 @@ def _resolve_calibration(
                 "reference_ratio": round(ratio, 6),
                 "reference_uncorrected_daily_customers": round(raw_base, 2),
                 "reference_uncertainty_band": ref_band,
+            },
+        }
+
+    # ---- 1.5) 实地踩点计数校准（field_audit，P1-3 新增；优先级仅低于参考店）----
+    if isinstance(field_info, Mapping) and field_info.get("daily_range") is not None:
+        fr = field_info["daily_range"]
+        mode = str(field_info.get("mode") or "field_audit")
+        fr_source = fr.source or SourceRef.user("实地踩点实测数据")
+        relative_heat = _make_range(
+            1.0,
+            1.0,
+            1.0,
+            unit="系数",
+            source=fr_source,
+            note=(
+                "实地踩点计数校准（field_audit）：直接采用实地实测口径，相对热度按 1.0；"
+                "不再重复乘竞争/可达修正"
+            ),
+            digits=4,
+        )
+        calibration_note = (
+            f"实地踩点校准（field_audit，{mode}）：{fr.note}；"
+            "日客流区间直接采用实地口径（不再乘竞争/可达修正，不再触发未校准警告）。"
+        )
+        assumptions.append(
+            Assumption(
+                text=calibration_note,
+                source=fr_source,
+                field="daily_customers",
+                value=round(float(fr.base), 2),
+                unit="人/日",
+                note=(
+                    "实地踩点校准 field_audit（优先级：reference_store > field_audit > "
+                    "category_benchmark > peer_relative > district_relative > uncalibrated）"
+                ),
+            )
+        )
+        return {
+            "calibration": _CALIBRATION_FIELD,
+            "calibration_note": calibration_note,
+            "base_low": float(fr.low),
+            "base_ba": float(fr.base),
+            "base_high": float(fr.high),
+            "base_note": f"实地踩点校准（{mode}）：{fr.note}",
+            "relative_heat": relative_heat,
+            "capture_rate": None,
+            "capture_index": site_index,
+            "capture_note": "实地踩点校准下不计算隐含捕获率（直接采用实测日客流）",
+            "source": fr_source,
+            "assumptions": assumptions,
+            "warnings": warnings,
+            "extra": {
+                "field_audit_mode": mode,
+                "field_audit_daily_meta": field_info.get("daily_meta") or {},
+                "anchor_index": None,
+                "anchor_origin": None,
             },
         }
 
@@ -1770,11 +1830,20 @@ def _finalize_daily_customers(
     *,
     audience_fit: Optional[Mapping[str, Any]] = None,
     apply_audience: bool = False,
+    skip_adjustments: bool = False,
 ) -> tuple[RangeValue, Optional[RangeValue], float, bool]:
     """把基础日客流区间 × 竞争修正 × 可达修正（× 可选客群匹配系数）合成最终日客流区间，
-    并按最终日客流区间同步计算隐含捕获率 ``capture_rate``（确保与日客流口径一致）。"""
-    comp_lo, comp_ba, comp_hi = comp_rv.low, comp_rv.base, comp_rv.high
-    reach_lo, reach_ba, reach_hi = reach_rv.low, reach_rv.base, reach_rv.high
+    并按最终日客流区间同步计算隐含捕获率 ``capture_rate``（确保与日客流口径一致）。
+
+    ``skip_adjustments=True``（实地踩点校准 field_audit）：实测日客流已含现场竞争/可达影响，
+    不再重复乘竞争/可达修正（避免二次扣减），仅保留可选的客群匹配温和修正。
+    """
+    if skip_adjustments:
+        comp_lo = comp_ba = comp_hi = 1.0
+        reach_lo = reach_ba = reach_hi = 1.0
+    else:
+        comp_lo, comp_ba, comp_hi = comp_rv.low, comp_rv.base, comp_rv.high
+        reach_lo, reach_ba, reach_hi = reach_rv.low, reach_rv.base, reach_rv.high
     aud_factor = 1.0
     aud_applied = False
     if (
@@ -1788,10 +1857,13 @@ def _finalize_daily_customers(
     low = float(cal["base_low"]) * comp_lo * reach_lo * aud_factor
     base = float(cal["base_ba"]) * comp_ba * reach_ba * aud_factor
     high = float(cal["base_high"]) * comp_hi * reach_hi * aud_factor
-    note = (
-        f"{cal['base_note']} × 竞争修正 {comp_lo:.3f}/{comp_ba:.3f}/{comp_hi:.3f} × 可达修正 "
-        f"{reach_lo:.3f}/{reach_ba:.3f}/{reach_hi:.3f}"
-    )
+    if skip_adjustments:
+        note = f"{cal['base_note']} × 竞争/可达修正按 1.000 处理（实地踩点实测口径）"
+    else:
+        note = (
+            f"{cal['base_note']} × 竞争修正 {comp_lo:.3f}/{comp_ba:.3f}/{comp_hi:.3f} × 可达修正 "
+            f"{reach_lo:.3f}/{reach_ba:.3f}/{reach_hi:.3f}"
+        )
     if aud_applied:
         note += f" × 客群匹配修正 {aud_factor:.3f}"
     rv = _make_range(
@@ -1943,6 +2015,24 @@ def estimate(
         snap, ("可达", "步行"), "步行可达圈来源（快照 sources 未匹配到，按模型假设）"
     )
 
+    # ---- P1：提前解析品类键 / 渠道覆盖 / 实地踩点回填（field_audit 优先级仅低于参考店）----
+    category_key = _resolve_fit_category_key(bench, category_raw)
+    par_extras = par.extras if isinstance(par.extras, Mapping) else {}
+    channel_model_extras = par_extras.get("channel_model") if isinstance(par_extras.get("channel_model"), Mapping) else None
+    channel_cfg_norm = channels_mod.normalize_channel_model_overrides(
+        channel_model_extras, store_type=store_type, category_key=category_key
+    )
+    snap_fa = snap.extra.get("field_audit") if isinstance(snap.extra, Mapping) else None
+    par_fa = par_extras.get("field_audit")
+    field_raw = field_audit_mod.merge_field_audit_raw(snap_fa, par_fa)
+    field_info = field_audit_mod.evaluate_field_audit(
+        field_raw,
+        category_key=category_key,
+        delivery_share=float(channel_cfg_norm.get("delivery_share") or 0.0),
+    )
+    if field_info.get("provided"):
+        warnings.extend(field_info.get("warnings") or [])
+
     density_info = _compute_site_density(snap, site_index)
     cal_info = _resolve_calibration(
         snapshot=snap,
@@ -1954,6 +2044,7 @@ def estimate(
         simple_index=index_info["simple_index"],
         density_info=density_info,
         config=config,
+        field_info=field_info,
     )
     warnings.extend(cal_info["warnings"])
 
@@ -1971,7 +2062,6 @@ def estimate(
     warnings.extend(reach_info["warnings"])
 
     # ---- P0-2：客群-品类匹配 / 时段对齐 / 餐饮价格带诊断 ----
-    category_key = _resolve_fit_category_key(bench, category_raw)
     profile_cfg = fit_mod.resolve_category_profile(category_key)
     audience_fit = fit_mod.evaluate_audience_fit(
         snap,
@@ -2003,7 +2093,22 @@ def estimate(
         reach_rv,
         audience_fit=audience_fit,
         apply_audience=apply_audience,
+        skip_adjustments=(cal_info.get("calibration") == _CALIBRATION_FIELD),
     )
+    # P1-3：未提供实地客流计数但回填了微观曝光评分时，可按配置温和修正日客流（默认开启，[0.75, 1.15]）
+    if field_info.get("exposure_will_apply"):
+        exp_factor = float(field_info.get("exposure_factor") or 1.0)
+        daily_rv = _make_range(
+            daily_rv.low * exp_factor,
+            daily_rv.base * exp_factor,
+            daily_rv.high * exp_factor,
+            unit="人/日",
+            source=daily_rv.source,
+            note=f"{daily_rv.note or ''} × 微观曝光温和修正 {exp_factor:.3f}".strip(" ×"),
+            digits=2,
+        )
+        if capture_rate_rv is not None and field_info.get("daily_meta"):
+            pass
     audience_fit = {**audience_fit, "applied": bool(aud_applied), "applied_factor": aud_factor}
     daily_info = {
         "range": daily_rv,
@@ -2015,6 +2120,46 @@ def estimate(
         "warnings": [],
         "extra": cal_info["extra"],
     }
+
+    # ---- P1-1：门店产能上限诊断（默认只读诊断；cap_at_capacity=True 时才封顶日客流）----
+    capacity_overrides = par_extras.get("capacity") if isinstance(par_extras.get("capacity"), Mapping) else None
+    capacity_limit = channels_mod.compute_capacity_limit(
+        par.store_area,
+        par.employees,
+        category_key=category_key,
+        overrides=capacity_overrides,
+    )
+    capacity_info = channels_mod.evaluate_capacity(
+        daily_rv,
+        capacity_limit,
+        cap_at_capacity=bool(channel_cfg_norm.get("cap_at_capacity")),
+        source=daily_rv.source,
+    )
+    warnings.extend(capacity_info["warnings"])
+    if bool(channel_cfg_norm.get("cap_at_capacity")) and capacity_info.get("available"):
+        qmax = float(capacity_info["max_daily_orders"])
+        daily_rv = channels_mod.cap_daily_range(
+            daily_rv, qmax, source=daily_rv.source, note=daily_rv.note
+        )
+        daily_info["range"] = daily_rv
+        if capture_rate_rv is not None:
+            cap_index = _to_float(cal_info.get("capture_index"))
+            if cap_index is not None and cap_index > 0:
+                capture_rate_rv = _make_range(
+                    daily_rv.low / cap_index,
+                    daily_rv.base / cap_index,
+                    daily_rv.high / cap_index,
+                    unit="人/指数单位",
+                    source=cal_info.get("source"),
+                    note=str(cal_info.get("capture_note") or "隐含每单位指数对应进店客流 = 日客流区间 ÷ 候选点客流指数"),
+                    digits=4,
+                )
+                daily_info["capture_rate"] = capture_rate_rv
+        capacity_info["capped_daily_range"] = {
+            "low": daily_rv.low,
+            "base": daily_rv.base,
+            "high": daily_rv.high,
+        }
 
     aov_info = _compute_aov(
         snapshot=snap,
@@ -2063,22 +2208,56 @@ def estimate(
             )
         days = days_default if days_default > 0 else 30.0
     days = float(days)
-    monthly_rv = _make_range(
-        daily_rv.low * aov_rv.low * days,
-        daily_rv.base * aov_rv.base * days,
-        daily_rv.high * aov_rv.high * days,
-        unit="元/月",
-        source=SourceRef.assumption(
-            "月营收 = 日客流 × 客单价 × 营业天数",
-            is_mock=bool(snap.is_mock),
-            note=f"营业天数 {days:g} 天/月（取自 params.operating_days_per_month 或默认 30）",
-        ),
-        note=(
-            f"月营收区间 = 日客流区间 × 客单价区间 × {days:g} 天；"
-            "为估算区间，不是保证值"
-        ),
-        digits=2,
+    # ---- P1-1：双渠道（堂食 + 外卖）营收拆分（未开启 channel_model.enabled 时与 P0 完全一致）----
+    channel_info = channels_mod.evaluate_channels(
+        snapshot=snap,
+        category_key=category_key,
+        store_type=store_type,
+        days=days,
+        daily_range=daily_rv,
+        aov_range=aov_rv,
+        channel_model=channel_model_extras,
     )
+    if channel_info["enabled"]:
+        monthly_rv = _make_range(
+            channel_info["monthly_revenue_levels"]["low"],
+            channel_info["monthly_revenue_levels"]["base"],
+            channel_info["monthly_revenue_levels"]["high"],
+            unit="元/月",
+            source=SourceRef.assumption(
+                "双渠道月营收 = 堂食单量 × 客单价 × 营业天数 + 外卖单量 × 客单价 × 外卖客单价系数 × 营业天数",
+                is_mock=bool(snap.is_mock),
+                note=(
+                    f"营业天数 {days:g} 天/月；外卖订单占比 {channel_info['delivery_share']:.0%}、"
+                    f"外卖客单价系数 {channel_info['delivery_aov_multiplier']:.2f}、"
+                    f"骑行可达修正 {channel_info['bike_reach_factor']:.3f}"
+                ),
+            ),
+            note=(
+                f"双渠道月营收区间 = 堂食（{1 - channel_info['delivery_share']:.0%}）× 客单价 + 外卖"
+                f"（{channel_info['delivery_share']:.0%} × 骑行修正 {channel_info['bike_reach_factor']:.3f}）"
+                f"× 客单价 × {channel_info['delivery_aov_multiplier']:.2f}；为估算区间，不是保证值"
+            ),
+            digits=2,
+        )
+        warnings.extend(channel_info["warnings"])
+    else:
+        monthly_rv = _make_range(
+            daily_rv.low * aov_rv.low * days,
+            daily_rv.base * aov_rv.base * days,
+            daily_rv.high * aov_rv.high * days,
+            unit="元/月",
+            source=SourceRef.assumption(
+                "月营收 = 日客流 × 客单价 × 营业天数",
+                is_mock=bool(snap.is_mock),
+                note=f"营业天数 {days:g} 天/月（取自 params.operating_days_per_month 或默认 30）",
+            ),
+            note=(
+                f"月营收区间 = 日客流区间 × 客单价区间 × {days:g} 天；"
+                "为估算区间，不是保证值"
+            ),
+            digits=2,
+        )
 
     # ---- 假设清单（每条必须带 SourceRef）----
     assumptions: list[Assumption] = []
@@ -2208,6 +2387,8 @@ def estimate(
     )
 
     assumptions.extend(daily_info["assumptions"])
+    if field_info.get("provided"):
+        assumptions.extend(field_info.get("assumptions") or [])
     assumptions.extend(aov_info["assumptions"])
 
     if audience_fit.get("status") == "ok":
@@ -2305,12 +2486,57 @@ def estimate(
     )
     assumptions.append(
         Assumption(
+            text=str(capacity_info.get("note") or "门店产能上限未计算"),
+            source=SourceRef.assumption(
+                "门店产能上限模型假设（config/category_profiles.yaml::capacity）",
+                is_mock=bool(snap.is_mock),
+            ),
+            field="capacity",
+            value=capacity_info.get("max_daily_orders"),
+            unit="单/日",
+            note=(
+                f"exceeded={capacity_info.get('exceeded')}；"
+                f"cap_at_capacity={channel_cfg_norm.get('cap_at_capacity')}；"
+                f"利用率（中位）={capacity_info.get('utilization_ratio')}"
+            ),
+        )
+    )
+    if channel_info["enabled"]:
+        assumptions.append(
+            Assumption(
+                text=str(channel_info.get("note") or "双渠道拆分（堂食 + 外卖）"),
+                source=SourceRef.assumption(
+                    "双渠道渠道参数（config/category_profiles.yaml::channel_defaults；可由 params.extras['channel_model'] 覆盖）",
+                    is_mock=bool(snap.is_mock),
+                ),
+                field="channels",
+                value=channel_info.get("delivery_revenue_share"),
+                unit="元/月占比",
+                note=(
+                    f"外卖月营收 {channel_info.get('monthly_delivery_revenue')} 元/月；"
+                    f"外卖月单量 {channel_info.get('monthly_delivery_orders')} 单/月；"
+                    f"外卖佣金率 {channel_info.get('delivery_commission_rate')}；"
+                    f"单均包材 {channel_info.get('packaging_cost_per_order')} 元/单"
+                ),
+            )
+        )
+    assumptions.append(
+        Assumption(
             text=(
-                f"月营收 = 日客流 × 客单价 × 营业天数（{days:g} 天/月，"
-                "取自 params.operating_days_per_month 或默认 30 天）；输出低/中/高区间，不是保证值。"
+                (
+                    f"双渠道月营收 = 堂食单量 × 客单价 × 营业天数 + 外卖单量 × 客单价 × 外卖客单价系数 × 营业天数"
+                    f"（{days:g} 天/月）；输出低/中/高区间，不是保证值。"
+                    if channel_info["enabled"]
+                    else f"月营收 = 日客流 × 客单价 × 营业天数（{days:g} 天/月，"
+                    "取自 params.operating_days_per_month 或默认 30 天）；输出低/中/高区间，不是保证值。"
+                )
             ),
             source=SourceRef.assumption(
-                "月营收公式假设：月营收 = 日客流 × 客单价 × 营业天数",
+                (
+                    "双渠道月营收公式假设（堂食 + 外卖）"
+                    if channel_info["enabled"]
+                    else "月营收公式假设：月营收 = 日客流 × 客单价 × 营业天数"
+                ),
                 is_mock=bool(snap.is_mock),
             ),
             field="monthly_revenue",
@@ -2410,7 +2636,10 @@ def estimate(
             "district_relative: relative_heat = clamp(clamp(site / district_baseline, 0.25, 4.0) ^ 0.45, 0.55, 1.85); "
             "competition_adj uses demand_support = clamp(relative_heat ^ 0.60, 0.60, 2.50), "
             "effective_load = raw_load / demand_support; "
-            "monthly_revenue = daily_customers × average_order_value × operating_days"
+            "monthly_revenue = daily_customers × average_order_value × operating_days; "
+            "field_audit: daily = field_observed × (visibility_capture × micro_exposure_factor) × entry_conversion "
+            "(no competition/reach re-application); "
+            "channels: monthly_revenue = daily × days × ((1 - delivery_share) × AOV + delivery_share × bike_reach_factor × AOV × delivery_aov_multiplier)"
         ),
         "adjustments": {
             "competition_base": comp_rv.base,
@@ -2446,9 +2675,14 @@ def estimate(
             "density_per_km2": comp_info.get("density"),
         },
         "self_cannibalization": cannibal_info,
+        "capacity": capacity_info,
         "is_mock": bool(snap.is_mock) or bool(getattr(snap.site, "is_mock", False)),
     }
+    if channel_info["enabled"]:
+        extra["channels"] = channel_info
     extra.update(daily_info.get("extra") or {})
+    if field_info.get("provided"):
+        extra["field_audit"] = field_audit_mod.to_extra(field_info)
 
     site = snap.site
     site_id = str(site.id) if getattr(site, "id", None) else None

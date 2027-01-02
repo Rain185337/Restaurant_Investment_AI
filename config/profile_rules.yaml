@@ -123,6 +123,12 @@ risks:
     time_slot_mismatch: medium
     self_cannibalization: high
     claim_over_optimistic: medium
+    # ---- P1 新增 5 类风险默认严重级（P1-1 双渠道/产能/淡旺季 + P1-2 蒙特卡洛 + P1-3 物业红线）----
+    property_compliance_block: high
+    capacity_exceeded: high
+    seasonal_cash_crunch: high
+    high_loss_probability: medium
+    cash_crunch_prob_high: medium
   # P0-2 客群/时段/价格带风险阈值（与 ria/revenue/benchmarks.py 默认一致，可在此覆盖）
   audience:
     medium_below: 0.45   # 客群匹配得分 < 0.45 → medium；< high_below → high
@@ -135,6 +141,17 @@ risks:
     near_radius_m: 500
     outer_radius_m: 1000
     outer_min_count: 2   # 500m 内 0 家但 1000m 内 ≥ 2 家 → medium；500m 内 ≥1 家 → high
+  # P1-1 产能上限 / 季节现金流 / 蒙特卡洛风险阈值（严重级可由下方各自条件升级）
+  capacity:
+    base_exceeded_severity: high   # 中位日客流 > Q_max → high（红线）；仅高档超载 → medium
+    high_only_severity: medium
+  seasonality:
+    trough_deficit_ratio: 1.0      # peak_operating_deficit > 流动资金 × 该比例 → SEASONAL_CASH_CRUNCH
+  monte_carlo:
+    loss_prob_medium: 0.25         # 首年亏损概率 ≥ 25% → HIGH_LOSS_PROBABILITY(medium)
+    loss_prob_high: 0.40           # ≥ 40% → high（红线）
+    cash_crunch_prob_medium: 0.30  # 首年流动资金击穿概率 ≥ 30% → CASH_CRUNCH_PROB_HIGH(medium)
+    cash_crunch_prob_high: 0.50    # ≥ 50% → high（红线）
 
 # ---------------- P0-4 三层决策门禁（21 类风险码 100% 映射） ----------------
 # 分流规则：
@@ -148,11 +165,16 @@ risk_tiers:
       - PAYBACK_UNRECOVERABLE
       - NEGATIVE_MONTHLY_CASHFLOW
       - BREAK_EVEN_ABOVE_MEDIAN
+      - PROPERTY_COMPLIANCE_BLOCK
     severity_codes:
       RENT_RATIO_HIGH: high
       SELF_CANNIBALIZATION: high
       TIME_SLOT_MISMATCH: high
       AUDIENCE_MISMATCH: high
+      CAPACITY_EXCEEDED: high
+      SEASONAL_CASH_CRUNCH: high
+      HIGH_LOSS_PROBABILITY: high
+      CASH_CRUNCH_PROB_HIGH: high
   negotiable:
     label: "可谈判优化"
     codes:
@@ -169,6 +191,10 @@ risk_tiers:
       SELF_CANNIBALIZATION: medium
       TIME_SLOT_MISMATCH: medium
       AUDIENCE_MISMATCH: medium
+      CAPACITY_EXCEEDED: medium
+      SEASONAL_CASH_CRUNCH: medium
+      HIGH_LOSS_PROBABILITY: medium
+      CASH_CRUNCH_PROB_HIGH: medium
   verify_required:
     label: "前置核实"
     codes:
@@ -193,6 +219,33 @@ reverse_stress:
 franchise_claim:
   # 宣称回本 < 乐观情景回本 × 该比例 → 视为过度乐观（CLAIM_OVER_OPTIMISTIC）
   payback_ratio: 0.85
+
+# ---------------- P1-2 蒙特卡洛模拟配置（ria/calc/montecarlo.py） ----------------
+monte_carlo:
+  enabled_default: true       # 报告与测算页默认开启（纯标准库，固定种子可复现）
+  n_trials: 2000
+  seed: 20270102
+  n_trials_min: 500
+  n_trials_max: 10000
+  payback_horizon_months: 600
+  threshold_months_default: 36
+  variables:
+    daily_customers: {low_factor: 0.75, high_factor: 1.25}
+    average_order_value: {low_factor: 0.90, high_factor: 1.10}
+    material_cost_ratio:
+      low_delta: -0.03
+      high_delta: 0.04
+      clamp_low: 0.05
+      clamp_high: 0.90
+      low_traffic_material_delta: 0.02
+    initial_investment:
+      enabled: true
+      low_factor: 1.00
+      high_factor: 1.18
+      mode_factor: 1.05
+    delivery_share: {min_delta: 0.08, max_delta: 0.08}
+  histograms:
+    bins: 10
 
 # ---------------- 结论建议（条件式 / 概率式表述） ----------------
 advice:

@@ -41,7 +41,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from ria.agent.dialogue import handle_message, new_state  # noqa: E402
-from ria.calc import compute  # noqa: E402
+from ria.calc import compute, run_monte_carlo, simulate_cashflow_timeline  # noqa: E402
 from ria.contracts import (  # noqa: E402
     RiaValidationError,
     ReferenceStore,
@@ -55,7 +55,8 @@ from ria.report.reverse_stress import (  # noqa: E402
     franchise_claim_from_params,
 )
 from ria.report.risks import classify_risk_tiers  # noqa: E402
-from ria.revenue import estimate, estimate_batch  # noqa: E402
+from ria.revenue import channels as channels_mod  # noqa: E402
+from ria.revenue import estimate, estimate_batch, field_audit as field_audit_mod  # noqa: E402
 from ria.scenarios import build_plan_draft  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -205,10 +206,15 @@ def build_case(
     use_reference: bool,
     month: str,
     claim: Optional[dict[str, Any]] = None,
+    channel: Optional[dict[str, Any]] = None,
+    seasonality: Optional[dict[str, Any]] = None,
+    field_audit: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """把对话确认结果接到场景模板、位置快照、营收模型、画像规则、测算与风险。
 
     ``claim``（可选）：品牌方招商宣称口径（P0-4 招商话术核验），只进入风险与报告对照，不影响测算数字。
+    ``channel`` / ``seasonality`` / ``field_audit``（可选，P1）：双渠道、淡旺季季节系数与实地踩点回填；
+    未提供时与 P0 口径逐位一致。
     """
     label = {"mall": "商场店 · 春熙路（示例）", "community": "社区店 · 建设路（示例）"}[store_type]
     profile = dialogue["profile"]
@@ -227,6 +233,12 @@ def build_case(
     extras: dict[str, Any] = {**dict(params.extras or {}), "defaults_used": True}
     if claim:
         extras["franchise_claim"] = dict(claim)
+    if channel:
+        extras["channel_model"] = dict(channel)
+    if seasonality:
+        extras["seasonality"] = dict(seasonality)
+    if field_audit:
+        extras["field_audit"] = dict(field_audit)
     params = replace(params, extras=extras)
 
     provider, site = pick_site(store_type)
@@ -252,6 +264,15 @@ def build_case(
         )
 
     est = estimate(snapshot, profile, params=params)
+    # P1-1：双渠道开启时把 estimate 解析出的渠道参数（含骑行可达修正）同步给计算引擎
+    channel_info = est.extra.get("channels") if isinstance(est.extra, dict) else None
+    if isinstance(channel_info, dict) and channel_info.get("enabled"):
+        synced_extras = dict(params.extras or {})
+        cm = dict(synced_extras.get("channel_model") or {})
+        cm.update(channels_mod.channel_calc_payload(channel_info))
+        cm["enabled"] = True
+        synced_extras["channel_model"] = cm
+        params = replace(params, extras=synced_extras)
     outcome = apply_profile_rules(profile, params)
     # T1 D3（已修复）：模板 params 的 daily_customers / average_order_value 默认为 0（不冒充用户锚点），
     # 提供有效 revenue_inputs 时 compute 允许 params.average_order_value == 0，无需再回填 est 中值。
@@ -324,6 +345,30 @@ def print_estimate(case: dict[str, Any]) -> None:
         print(
             f"  竞争供需：demand_support={ca.get('demand_support')} ｜ 有效竞争负荷 {ca.get('effective_load')} ｜ "
             f"集聚阶段 {ca.get('agglomeration_stage')}（{ca.get('agglomeration_label')}）"
+        )
+    cap = extra.get("capacity") if isinstance(extra.get("capacity"), dict) else {}
+    if cap.get("available"):
+        print(
+            f"  —— P1 产能上限诊断：Q_max={cap.get('max_daily_orders')} 单/日"
+            f"（限制因素 {cap.get('limiting_factor')}）｜ 中位利用率 {float(cap.get('utilization_ratio') or 0):.0%}"
+            f" ｜ 超载状态 {cap.get('exceeded')} ｜ 封顶={'是' if cap.get('capped') else '否'} ——"
+        )
+    ch = extra.get("channels") if isinstance(extra.get("channels"), dict) else {}
+    if ch.get("enabled"):
+        print(
+            f"  —— P1 双渠道：外卖占比 {float(ch.get('delivery_share') or 0):.0%}"
+            f" ｜ 骑行可达面积 {ch.get('bike_area_km2')} km²（修正 ×{float(ch.get('bike_reach_factor') or 1):.3f}）"
+            f" ｜ 外卖客单价系数 ×{float(ch.get('delivery_aov_multiplier') or 1):.2f}"
+            f" ｜ 日单量 堂食 {ch.get('dine_in_daily_orders'):.1f} / 外卖 {ch.get('delivery_daily_orders'):.1f} ——"
+        )
+    fe = extra.get("field_audit") if isinstance(extra.get("field_audit"), dict) else {}
+    if fe.get("provided"):
+        prop = fe.get("property") if isinstance(fe.get("property"), dict) else {}
+        dr = fe.get("daily_range") if isinstance(fe.get("daily_range"), dict) else None
+        print(
+            f"  —— P1 实地踩点：模式 {fe.get('mode')} ｜ 物业红线={'触发' if prop.get('blocked') else '未触发'}"
+            f" ｜ 微观曝光系数 {fe.get('exposure_factor')}"
+            f" ｜ 实地日客流区间 {dr.get('low') if dr else None}/{dr.get('base') if dr else None}/{dr.get('high') if dr else None} 人/日 ——"
         )
     for warning in est.warnings[:2]:
         print(f"    ⚠ {warning}")
@@ -475,6 +520,124 @@ def print_rules_and_calc(case: dict[str, Any]) -> None:
         print(f"  核实建议：{top.suggestion[:90]}")
 
 
+def print_p1_features(case: dict[str, Any]) -> None:
+    """P1：双渠道成本联动 / 淡旺季现金流时间轴 / 蒙特卡洛概率压力测试。"""
+    est, calc = case["est"], case["calc"]
+    params = case["outcome"].params
+    profile = case["profile"]
+    extra = est.extra if isinstance(est.extra, dict) else {}
+    ch = extra.get("channels") if isinstance(extra.get("channels"), dict) else {}
+    print("  —— P1-1 双渠道成本联动（平台佣金仅外卖营收 / 包材按外卖单量）——")
+    if ch.get("enabled"):
+        comm_item = calc.monthly_item("platform_commission")
+        pkg_item = calc.monthly_item("monthly_packaging")
+        print(
+            f"    外卖月营收 {_money2(ch.get('monthly_delivery_revenue'))}（占 {float(ch.get('delivery_revenue_share') or 0):.0%}）"
+            f" ｜ 外卖月单量 {float(ch.get('monthly_delivery_orders') or 0):,.0f} 单"
+        )
+        print(
+            f"    平台佣金 {_money2(comm_item.amount if comm_item else 0)} 元 = 外卖月营收 × {float(ch.get('delivery_commission_rate') or 0):.0%}"
+            f"（不乘堂食营收）｜ 包材 {_money2(pkg_item.amount if pkg_item else 0)} 元 = 固定包材 + 外卖单量 × {float(ch.get('packaging_cost_per_order') or 0):.2f} 元/单"
+        )
+        print(f"    月营收（含双渠道）{_money2(calc.monthly_revenue)} ｜ 月净利 {_money2(calc.monthly_net_profit)}")
+    else:
+        print("    （本案例未开启 channel_model；默认关闭时与 P0 口径逐位一致）")
+    season = params.extras.get("seasonality") if isinstance(getattr(params, "extras", None), dict) else None
+    if isinstance(season, dict):
+        try:
+            tl = simulate_cashflow_timeline(
+                case["calc"],
+                params,
+                category_key=est.extra.get("category_key"),
+                working_capital=float(getattr(params, "working_capital", 0.0) or 0.0),
+            )
+            pb = tl.get("seasonal_payback_month")
+            print("  —— P1-1 淡旺季 + 爬坡期逐月现金流时间轴 ——")
+            print(
+                f"    开业月份 {tl['opening_month']} 月 ｜ 季节系数来源 {tl['seasonality_source']}"
+                f" ｜ 含淡旺季累计回本 {_num(pb, 2, ' 个月')} ｜ 谷底第 {tl.get('trough_month')} 个经营月（{tl.get('trough_calendar_month')} 月）"
+            )
+            print(
+                f"    最大累计经营现金缺口 {_money2(tl.get('peak_operating_deficit'))} 元 ｜ 流动资金 {_money2(tl.get('working_capital'))} 元"
+                f" ｜ 是否击穿={'是（SEASONAL_CASH_CRUNCH）' if tl.get('working_capital_breached') else '否'}"
+            )
+        except Exception as exc:  # 诊断输出失败不阻断演示
+            print(f"    （淡旺季现金流模拟失败，已跳过：{exc}）")
+    else:
+        print("  —— P1-1 淡旺季现金流：本案例未启用 seasonality ——")
+    try:
+        mc = run_monte_carlo(
+            case["calc"], est, params, profile, category_key=est.extra.get("category_key")
+        )
+        print(f"  —— P1-2 概率压力测试（蒙特卡洛 {mc['n_trials']:,} 次，seed={mc['seed']}，纯标准库确定性）——")
+        print(
+            f"    稳态月净利 P10/P50/P90 = {_money2(mc['profit_p10'])} / {_money2(mc['profit_p50'])} / {_money2(mc['profit_p90'])}"
+            f" ｜ 稳态月亏损概率 {float(mc['monthly_loss_prob']):.1%}"
+        )
+        print(
+            f"    首年累计经营利润 P10/P50/P90 = {_money2(mc['first_year_profit_p10'])} / {_money2(mc['first_year_profit_p50'])} / {_money2(mc['first_year_profit_p90'])}"
+            f" ｜ 首年亏损概率 {float(mc['first_year_loss_prob']):.1%}"
+        )
+        print(
+            f"    回本周期 P50/P90 = {mc['payback_p50']} / {mc['payback_p90']} 个月"
+            f" ｜ 不可回本概率 {float(mc['unrecoverable_prob']):.1%}"
+            f" ｜ {float(mc['threshold_months']):.0f} 个月内回本概率 {float(mc['payback_within_threshold_prob']):.1%}"
+            f" ｜ 首年流动资金击穿概率 {float(mc['cash_crunch_prob']):.1%}"
+        )
+        print("    · 口径：模拟概率基于所设输入分布假设，不是真实发生概率，不构成投资建议。")
+        mc_risks = evaluate_risks(
+            profile,
+            case["calc"],
+            revenue=est,
+            snapshot=case["snapshot"],
+            params=params,
+            monte_carlo=mc,
+        )
+        risk_codes = {r.code for r in mc_risks}
+        mono = [c for c in ("HIGH_LOSS_PROBABILITY", "CASH_CRUNCH_PROB_HIGH") if c in risk_codes]
+        print(f"    蒙特卡洛风险：{'、'.join(mono) if mono else '无（概率低于警戒线）'}")
+    except Exception as exc:
+        print(f"    （蒙特卡洛模拟失败，已跳过：{exc}）")
+
+
+def print_field_audit_compare(online: dict[str, Any], audited: dict[str, Any]) -> None:
+    """P1-3：线上初筛 vs 实地踩点校准（版本对比示例）。"""
+    print("  —— P1-3 实地踩点回填闭环：线上初筛 vs 实地踩点校准（field_audit）——")
+    for label, case in (("线上初筛（未校准）", online), ("实地踩点校准（field_audit）", audited)):
+        est = case["est"]
+        print(
+            f"    · {label}：校准={est.calibration} ｜ 日客流中位 {est.daily_customers.base:,.1f} 人/日"
+            f"（{est.daily_customers.low:,.1f}~{est.daily_customers.high:,.1f}）｜ 月营收中位 {_money(est.monthly_revenue.base)} 元/月"
+            f" ｜ 月净利 {_money2(case['calc'].monthly_net_profit)}"
+        )
+    fe = audited["est"].extra.get("field_audit") if isinstance(audited["est"].extra, dict) else {}
+    if isinstance(fe, dict) and fe.get("provided"):
+        dm = fe.get("daily_meta") if isinstance(fe.get("daily_meta"), dict) else {}
+        print(
+            f"    踩点参数：模式 {fe.get('mode')} ｜ 日均有效过路客流 {dm.get('effective_footfall')} 人/日"
+            f" ｜ 微观曝光系数 {fe.get('exposure_factor')} ｜ 物业红线={'触发（PROPERTY_COMPLIANCE_BLOCK）' if (fe.get('property') or {}).get('blocked') else '未触发'}"
+        )
+        print(
+            "    公式：Q_field = 日均有效过路客流 ×（昭示捕捉率 × 微观曝光系数）× 进店转化率；"
+            "实地校准不再乘竞争/可达修正，也不再触发 LOCATION_UNCALIBRATED。"
+        )
+    online_codes = {r.code for r in online["risks"]}
+    audited_codes = {r.code for r in audited["risks"]}
+    print(
+        "    风险码对比：线上初筛 LOCATION_UNCALIBRATED="
+        f"{'有' if 'LOCATION_UNCALIBRATED' in online_codes else '无'}"
+        f" → 实地校准 LOCATION_UNCALIBRATED={'有' if 'LOCATION_UNCALIBRATED' in audited_codes else '无'}"
+        f" ｜ 实地来源 kind=user={'是' if audited['est'].daily_customers.source and audited['est'].daily_customers.source.kind == 'user' else '否'}"
+    )
+    hard_block_sample = field_audit_mod.evaluate_property_checks(
+        {"fire_safety": False}, category_key="milk_tea"
+    )
+    print(
+        "    物业红线示例（消防不可整改）："
+        f"blocked={hard_block_sample.get('blocked')} → PROPERTY_COMPLIANCE_BLOCK(high) → 三层门禁 🔴 红线拦截"
+    )
+
+
 # ---------------------------------------------------------------------------
 # 4) 方案库：保存 / 对比 / 回退 / 确认后应用（T5）
 # ---------------------------------------------------------------------------
@@ -623,6 +786,20 @@ def run_report(
             f"偏离（中位/高档）{claim.get('ratio_vs_base')}/{claim.get('ratio_vs_high')} 倍 ｜ 招商核验段 "
             f"{'有' if '招商口径核验' in report.markdown else '无'}"
         )
+    mc = report.meta.get("monte_carlo") or {}
+    tl = report.meta.get("cashflow_timeline") or {}
+    ch = report.meta.get("channel_summary") or {}
+    fa_meta = report.meta.get("field_audit") or {}
+    print(
+        f"  P1 概率压力测试：{mc.get('n_trials')} 次模拟（seed={mc.get('seed')}）｜ 首年亏损概率 "
+        f"{float(mc.get('first_year_loss_prob') or 0):.1%} ｜ 首年现金击穿概率 {float(mc.get('cash_crunch_prob') or 0):.1%}"
+        f" ｜ 报告概率表 {'有' if '概率压力测试（蒙特卡洛' in report.markdown else '无'}"
+    )
+    print(
+        f"  P1 报告透出：双渠道 {'启用' if ch.get('enabled') else '未启用'} ｜ "
+        f"淡旺季 {'启用' if tl else '未启用'} ｜ 实地踩点 {'已回填' if fa_meta.get('provided') else '未回填'}"
+        f" ｜ 新风险码 {[c for c in report.meta.get('risk_codes', []) if c in ('CAPACITY_EXCEEDED', 'SEASONAL_CASH_CRUNCH', 'PROPERTY_COMPLIANCE_BLOCK', 'HIGH_LOSS_PROBABILITY', 'CASH_CRUNCH_PROB_HIGH')]}"
+    )
     print(f"  Markdown 长度：{len(report.markdown)} 字符")
     if report_path is not None:
         report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -665,20 +842,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print("说明：示例点位 / 指数 / 成本均为 mock 或模型假设，非真实 MCP 数据、非实时、指数不是人数。")
 
     # 案例 1：商场店（未校准，默认路径）
-    _step("1/8", "对话：槽位抽取 + 确认门禁（商场店 · 春熙路示例）")
+    _step("1/9", "对话：槽位抽取 + 确认门禁（商场店 · 春熙路示例）")
     mall_dialogue = run_dialogue([MALL_USER_LINE, BRAND_LINE], "商场店 · 春熙路（示例）")
-    _step("2/8", "位置快照（T2 mock）→ 营收区间（T3，未校准）→ 规则/测算/风险（T6/T1）")
+    _step("2/9", "位置快照（T2 mock）→ 营收区间（T3，未校准）→ 规则/测算/风险（T6/T1）")
     mall = build_case("mall", mall_dialogue, use_reference=False, month=month)
     print_snapshot(mall["snapshot"])
     print_estimate(mall)
     print_rules_and_calc(mall)
 
     # 案例 2：社区店（AI 推断店型待确认 → 用户确认）
-    _step("3/8", "对话：AI 推断店型待确认 → 用户确认（社区店 · 建设路示例）")
+    _step("3/9", "对话：AI 推断店型待确认 → 用户确认（社区店 · 建设路示例）")
     community_dialogue = run_dialogue(
         [COMMUNITY_USER_LINE, BRAND_LINE, CONFIRM_LINE], "社区店 · 建设路（示例）"
     )
-    _step("4/8", "位置快照（T2 mock）→ 营收区间（T3，未校准）→ 规则/测算/风险（T6/T1）")
+    _step("4/9", "位置快照（T2 mock）→ 营收区间（T3，未校准）→ 规则/测算/风险（T6/T1）")
     community = build_case("community", community_dialogue, use_reference=False, month=month)
     print_snapshot(community["snapshot"])
     print_estimate(community)
@@ -687,7 +864,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print_decision_support(community)
 
     # 案例 3：社区店 + 参考店校准（同尺度示例参考店）+ 招商宣称核验示例
-    _step("5/8", "参考店校准示例（示例参考店：日客流 150 人，参考店指数 = 该站点日均指数）")
+    _step("5/9", "参考店校准示例（示例参考店：日客流 150 人，参考店指数 = 该站点日均指数）")
     community_ref = build_case(
         "community",
         community_dialogue,
@@ -709,15 +886,62 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print_rules_and_calc(community_ref)
     print_decision_support(community_ref)
 
+    # P1-1/P1-2：双渠道 + 淡旺季 + 蒙特卡洛（社区店 · 参考店校准 + P1 示例）
+    _step("6/9", "P1 决策升级：双渠道成本联动 + 淡旺季现金流 + 蒙特卡洛概率压力测试（示例）")
+    community_p1 = build_case(
+        "community",
+        community_dialogue,
+        use_reference=True,
+        month=month,
+        channel={
+            "enabled": True,
+            "delivery_share": 0.40,
+            "delivery_aov_multiplier": 1.10,
+            "delivery_commission_rate": 0.20,
+            "packaging_cost_per_order": 1.5,
+        },
+        seasonality={"enabled": True, "opening_month": 11},
+    )
+    print("  案例：社区店 · 参考店校准 + 双渠道（外卖 40%/佣金 20%/包材 1.5 元/单）+ 淡旺季（11 月开业）")
+    print_p1_features(community_p1)
+
+    # P1-3：实地踩点回填闭环（线上初筛 vs 实地踩点校准）
+    _step("7/9", "P1-3 实地踩点回填闭环：线上初筛（未校准）vs 实地踩点校准（field_audit）")
+    community_field = build_case(
+        "community",
+        community_dialogue,
+        use_reference=False,
+        month=month,
+        field_audit={
+            "property_checks": {
+                "fire_safety": True,
+                "exhaust_and_env": True,
+                "power_capacity": True,
+                "water_drainage": True,
+                "rider_access": True,
+            },
+            "micro_exposure": {
+                "visibility_cone": 4,
+                "main_flow_side": 4,
+                "storefront_width_access": 4,
+                "sun_shade_side": 3,
+            },
+            "daily_effective_footfall": 4200.0,
+            "mode": "footfall_funnel",
+        },
+    )
+    print_estimate(community_field)
+    print_field_audit_compare(community, community_field)
+
     # 方案库 / 对比 / 回退 / 应用
-    _step("6/8", "方案保存 / 对比 / 回退 / 确认后应用（T5 SQLite 方案库，不污染真实库）")
+    _step("8/9", "方案保存 / 对比 / 回退 / 确认后应用（T5 SQLite 方案库，不污染真实库）")
     v_apply, cmp = run_plans(mall, community, community_ref, db_path=db_path)
 
     # 报告
-    _step("7/8", "生成中文报告（T6；Markdown 写到 data/，不写进 docs/）")
+    _step("9/9", "生成中文报告（T6；Markdown 写到 data/，不写进 docs/）")
     run_report(v_apply, community_ref, cmp, report_path)
 
-    _step("8/8", "演示完成")
+    _step("总结", "演示完成")
     print("  · mock 示例数据：位置快照来自 ria/location/fixtures/*.json，非真实 MCP 返回、非实时。")
     print("  · 指数不是人数：日型/小时客流指数仅用于相对热度与校准，日客流为估算区间。")
     print("  · 默认未校准：相对热度 = 1.0 并给出警告；参考店校准需与候选点同口径同尺度。")
@@ -725,6 +949,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print("  · P0-2 位置特征诊断：餐饮价格区间桶 / 客群-品类匹配 / 时段对齐（采样不足不误报）。")
     print("  · P0-3 供需分母竞争：高客流核心商圈的竞争惩罚更轻（有效竞争负荷），并检测同品牌蚕食。")
     print("  · P0-4 三层决策门禁 + 逆向底线（最高可承受月租金/目标客流/现金存活月数）+ 招商口径核验。")
+    print("  · P1-1 双渠道（堂食+外卖）：平台佣金仅对外卖营收计提、包材按外卖单量计；产能上限诊断（CAPACITY_EXCEEDED，默认不封顶）；淡旺季+爬坡现金流（SEASONAL_CASH_CRUNCH）。")
+    print("  · P1-2 蒙特卡洛概率压力测试（纯标准库、固定种子 2,000 次）：P10/P50/P90、首年亏损概率（HIGH_LOSS_PROBABILITY）与现金击穿概率（CASH_CRUNCH_PROB_HIGH）。")
+    print("  · P1-3 实地踩点回填：物业硬伤一票否决（PROPERTY_COMPLIANCE_BLOCK → 红线）、微观曝光评分、过路漏斗/竞品小票校准（field_audit 优先级仅低于参考店）。")
     print("  · 画像规则只调整建议参数（爬坡/管理成本/悲观情景），不改变确定性财务公式。")
     print("  · 成本参数初始为示例默认值（defaults_used=True → COST_DEFAULTS_USED 风险与参数来源声明）；")
     print("    在界面「测算与方案对比」勾选「成本参数来源核对」后转用户确认（defaults_used=False）。")

@@ -49,7 +49,8 @@ from ria.report.reverse_stress import (
 )
 from ria.report.risks import classify_risk_tiers, evaluate_risks
 from ria.report.rules import apply_profile_rules
-from ria.revenue import estimate, estimate_batch
+from ria.revenue import channels, estimate, estimate_batch, field_audit
+from ria.revenue.benchmarks import CATEGORY_ALIASES
 from ria.scenarios import build_plan_draft, get_template, list_templates
 
 #: 5 个主视图（侧边导航顺序即演示顺序）。
@@ -430,6 +431,278 @@ def apply_franchise_claim(
     return new_params
 
 
+# ---------------------------------------------------------------------------
+# P1 辅助：双渠道 / 季节性 / 实地踩点 / 蒙特卡洛 / 现金流时间轴
+# ---------------------------------------------------------------------------
+
+
+def _category_key(profile: Any) -> str:
+    raw = getattr(profile, "category", None) or ""
+    return channels.resolve_category_key(raw)
+
+
+def channel_defaults_for(profile: Any, store_type: Optional[str] = None) -> dict[str, Any]:
+    """品类渠道/产能默认参考（用于界面预填；不修改任何参数）。"""
+    key = _category_key(profile)
+    cfg = channels.resolve_category_p1_config(key)
+    st = store_type or getattr(profile, "store_type", None) or ""
+    share, share_source = channels.resolve_delivery_share(cfg["channel_defaults"], st)
+    channel = cfg["channel_defaults"]
+    cap = cfg["capacity"]
+    return {
+        "category_key": key,
+        "default_delivery_share": float(share),
+        "delivery_share_source": share_source,
+        "delivery_aov_multiplier": float(channel.get("delivery_aov_multiplier") or 1.0),
+        "delivery_commission_rate_default": float(
+            channel.get("delivery_commission_rate_default") or 0.0
+        ),
+        "packaging_cost_per_order": float(channel.get("packaging_cost_per_order") or 0.0),
+        "max_orders_per_sqm_day": float(cap.get("max_orders_per_sqm_day") or 0.0),
+        "max_orders_per_employee_day": float(cap.get("max_orders_per_employee_day") or 0.0),
+    }
+
+
+def channel_model_from_inputs(
+    profile: Any,
+    store_type: Optional[str],
+    *,
+    enabled: bool,
+    delivery_share_pct: Any,
+    delivery_aov_multiplier: Any,
+    delivery_commission_rate_pct: Any,
+    packaging_cost_per_order: Any,
+    cap_at_capacity: bool = False,
+) -> Optional[dict[str, Any]]:
+    """把界面输入组装为 ``params.extras["channel_model"]``；未开启且不封顶时返回 None。"""
+    if not enabled and not cap_at_capacity:
+        return None
+
+    def _num(value: Any, default: float) -> float:
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            return default
+        if num != num:  # NaN
+            return default
+        return num
+
+    model: dict[str, Any] = {"enabled": bool(enabled), "cap_at_capacity": bool(cap_at_capacity)}
+    defaults = channel_defaults_for(profile, store_type)
+    if enabled:
+        share_pct = max(0.0, min(100.0, _num(delivery_share_pct, defaults["default_delivery_share"] * 100)))
+        comm_pct = max(
+            0.0,
+            min(100.0, _num(delivery_commission_rate_pct, defaults["delivery_commission_rate_default"] * 100)),
+        )
+        model.update(
+            {
+                "delivery_share": round(share_pct / 100.0, 6),
+                "delivery_aov_multiplier": max(0.1, _num(delivery_aov_multiplier, defaults["delivery_aov_multiplier"])),
+                "delivery_commission_rate": round(comm_pct / 100.0, 6),
+                "packaging_cost_per_order": max(0.0, _num(packaging_cost_per_order, defaults["packaging_cost_per_order"])),
+            }
+        )
+    return model
+
+
+def apply_channel_model(params: CostParams, model: Optional[Mapping[str, Any]]) -> CostParams:
+    """返回带/不带 ``channel_model`` 的 CostParams 副本（不修改入参）。"""
+    new_params = copy.deepcopy(params)
+    extras = dict(new_params.extras or {})
+    if model:
+        extras["channel_model"] = dict(model)
+    else:
+        extras.pop("channel_model", None)
+    new_params.extras = extras
+    return new_params
+
+
+def sync_channel_model(params: CostParams, est: Optional[RevenueEstimate]) -> CostParams:
+    """把 estimate 解析出的双渠道参数（外卖占比/客单价系数/骑行修正/佣金/包材）同步到 params.extras。
+
+    计算引擎按同一口径联动平台佣金（仅外卖营收）与包材（外卖单量 × 单均包材）；未启用时原样返回副本。
+    """
+    new_params = copy.deepcopy(params)
+    extras = dict(new_params.extras or {})
+    info = None
+    if est is not None and isinstance(getattr(est, "extra", None), Mapping):
+        info = est.extra.get("channels")
+    if isinstance(info, Mapping) and info.get("enabled"):
+        existing = extras.get("channel_model") if isinstance(extras.get("channel_model"), Mapping) else {}
+        merged = dict(existing)
+        merged.update(channels.channel_calc_payload(info))
+        merged["enabled"] = True
+        extras["channel_model"] = merged
+    new_params.extras = extras
+    return new_params
+
+
+def seasonality_from_inputs(enabled: bool, opening_month: Any) -> Optional[dict[str, Any]]:
+    """把界面输入组装为 ``params.extras["seasonality"]``（未开启返回 None）。"""
+    if not enabled:
+        return None
+    try:
+        month = int(opening_month)
+    except (TypeError, ValueError):
+        month = 1
+    month = max(1, min(12, month))
+    return {"enabled": True, "opening_month": month}
+
+
+def apply_seasonality(params: CostParams, season_cfg: Optional[Mapping[str, Any]]) -> CostParams:
+    """返回带/不带 ``seasonality`` 的 CostParams 副本（不修改入参）。"""
+    new_params = copy.deepcopy(params)
+    extras = dict(new_params.extras or {})
+    if season_cfg:
+        extras["seasonality"] = dict(season_cfg)
+    else:
+        extras.pop("seasonality", None)
+    new_params.extras = extras
+    return new_params
+
+
+def field_audit_rules() -> dict[str, Any]:
+    """实地踩点规则配置（供界面渲染标签/权重/提示）。"""
+    return field_audit.load_field_audit_rules_config()
+
+
+def build_field_audit_raw(
+    property_checks: Optional[Mapping[str, Any]] = None,
+    micro_exposure: Optional[Mapping[str, Any]] = None,
+    *,
+    mode: Optional[str] = None,
+    daily_effective_footfall: Any = 0.0,
+    competitor_daily_orders: Any = 0.0,
+    relative_factor_level: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """把界面实地踩点表单组装为原始 ``field_audit`` 字典（全空返回 None）。"""
+    raw: dict[str, Any] = {}
+    if isinstance(property_checks, Mapping):
+        cleaned = {
+            str(k): str(v)
+            for k, v in property_checks.items()
+            if str(v) not in ("", "unknown", "未知", "未核实")
+        }
+        if cleaned:
+            raw["property_checks"] = cleaned
+    if isinstance(micro_exposure, Mapping):
+        scores: dict[str, float] = {}
+        for key, value in micro_exposure.items():
+            try:
+                num = float(value)
+            except (TypeError, ValueError):
+                continue
+            if num >= 1.0:
+                scores[str(key)] = num
+        if scores:
+            raw["micro_exposure"] = scores
+    if mode in ("footfall_funnel", "competitor_ticket"):
+        raw["mode"] = mode
+    try:
+        footfall = float(daily_effective_footfall or 0.0)
+    except (TypeError, ValueError):
+        footfall = 0.0
+    if footfall > 0:
+        raw["daily_effective_footfall"] = footfall
+    try:
+        peer_orders = float(competitor_daily_orders or 0.0)
+    except (TypeError, ValueError):
+        peer_orders = 0.0
+    if peer_orders > 0:
+        raw["competitor_daily_orders"] = peer_orders
+        if relative_factor_level in ("low", "base", "high"):
+            raw["relative_factor"] = relative_factor_level
+    return raw or None
+
+
+def apply_field_audit_to_snapshot(
+    snapshot: Optional[SiteSnapshot], raw: Optional[Mapping[str, Any]]
+) -> Optional[SiteSnapshot]:
+    """返回带/不带 ``snapshot.extra["field_audit"]`` 的快照副本（不修改入参）。"""
+    if snapshot is None:
+        return snapshot
+    new_snapshot = copy.deepcopy(snapshot)
+    extra = dict(getattr(new_snapshot, "extra", None) or {})
+    if raw:
+        extra["field_audit"] = copy.deepcopy(dict(raw))
+    else:
+        extra.pop("field_audit", None)
+    try:
+        new_snapshot.extra = extra
+    except Exception:
+        pass
+    return new_snapshot
+
+
+def apply_field_audit_to_params(params: CostParams, raw: Optional[Mapping[str, Any]]) -> CostParams:
+    """返回带/不带 ``params.extras["field_audit"]`` 的参数副本（不修改入参）。"""
+    new_params = copy.deepcopy(params)
+    extras = dict(new_params.extras or {})
+    if raw:
+        extras["field_audit"] = copy.deepcopy(dict(raw))
+    else:
+        extras.pop("field_audit", None)
+    new_params.extras = extras
+    return new_params
+
+
+def field_audit_preview(
+    raw: Optional[Mapping[str, Any]],
+    profile: Any,
+    snapshot: Optional[SiteSnapshot] = None,
+    *,
+    store_type: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """实地踩点回填的诊断预览（物业/曝光/区间，供界面展示；不改变测算状态）。"""
+    if not raw:
+        return None
+    key = _category_key(profile)
+    st = store_type or getattr(profile, "store_type", None) or ""
+    cfg = channels.normalize_channel_model_overrides(
+        (snapshot.extra or {}).get("channel_model") if snapshot is not None else None,
+        store_type=st,
+        category_key=key,
+    )
+    result = field_audit.evaluate_field_audit(
+        raw, category_key=key, delivery_share=float(cfg.get("delivery_share") or 0.0)
+    )
+    return field_audit.to_extra(result)
+
+
+def monte_carlo_for(
+    profile: Any,
+    params: CostParams,
+    calc: CalcResult,
+    est: Optional[RevenueEstimate] = None,
+    *,
+    n_trials: Optional[int] = None,
+) -> dict[str, Any]:
+    """测算页/报告共用的蒙特卡洛模拟（默认配置 2000 次、固定种子）。"""
+    from ria.calc.montecarlo import run_monte_carlo
+
+    category_key = None
+    if est is not None and isinstance(getattr(est, "extra", None), Mapping):
+        category_key = est.extra.get("category_key")
+    return run_monte_carlo(
+        calc, est, params, profile=profile, n_trials=n_trials, category_key=category_key
+    )
+
+
+def cashflow_timeline_for(
+    params: CostParams,
+    calc: CalcResult,
+    est: Optional[RevenueEstimate] = None,
+) -> dict[str, Any]:
+    """测算页/报告共用的淡旺季 + 爬坡现金流时间轴（需 params.extras["seasonality"] 已启用）。"""
+    from ria.calc.cashflow import simulate_cashflow_timeline
+
+    category_key = None
+    if est is not None and isinstance(getattr(est, "extra", None), Mapping):
+        category_key = est.extra.get("category_key")
+    return simulate_cashflow_timeline(calc, params, category_key=category_key)
+
+
 def decision_support_for(
     profile: UserProfile,
     calc: CalcResult,
@@ -438,8 +711,12 @@ def decision_support_for(
     params: CostParams,
     *,
     unconfirmed_fields: Optional[Sequence[str]] = None,
+    monte_carlo: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
-    """P0-4 界面辅助：风险 → 三层门禁 / 逆向底线 / 招商宣称核验（全部复用 report 层确定性函数）。"""
+    """P0-4/P1 界面辅助：风险 → 三层门禁 / 逆向底线 / 招商宣称核验（全部复用 report 层确定性函数）。
+
+    ``monte_carlo``：可选蒙特卡洛结果（界面默认传入，与报告口径一致）。
+    """
     risks = evaluate_risks(
         profile,
         calc,
@@ -447,6 +724,7 @@ def decision_support_for(
         snapshot=snapshot,
         params=params,
         unconfirmed_fields=list(unconfirmed_fields or []),
+        monte_carlo=monte_carlo,
     )
     claim_raw = franchise_claim_from_params(params)
     claim_info = (
@@ -738,6 +1016,19 @@ __all__ = [
     "peer_batch_estimates",
     "franchise_claim_from_inputs",
     "apply_franchise_claim",
+    "channel_defaults_for",
+    "channel_model_from_inputs",
+    "apply_channel_model",
+    "sync_channel_model",
+    "seasonality_from_inputs",
+    "apply_seasonality",
+    "field_audit_rules",
+    "build_field_audit_raw",
+    "apply_field_audit_to_snapshot",
+    "apply_field_audit_to_params",
+    "field_audit_preview",
+    "monte_carlo_for",
+    "cashflow_timeline_for",
     "decision_support_for",
     "apply_rules",
     "apply_rules_with_calc",

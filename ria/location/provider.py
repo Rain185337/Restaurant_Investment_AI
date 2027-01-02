@@ -341,8 +341,13 @@ class BaseLocationProvider:
         warnings.extend(res_comp.warnings)
 
         # 4) 可达圈（默认只查步行，可用 RIA_LOCATION_REACH_MODES=walk,bike,drive 扩展）
+        #   P1-1：mock 示例夹具自带 reach.bike，离线模式默认一并返回骑行可达圈（零网络/零积分）；
+        #   真实 MCP 仍仅在 RIA_LOCATION_REACH_MODES 包含 bike 时查询，不强制增加 MCP 调用。
         reach_block: dict[str, Any] = {}
-        for mode in _reach_modes_from_env():
+        reach_modes = list(_reach_modes_from_env())
+        if self.is_mock and "bike" not in reach_modes:
+            reach_modes.append("bike")
+        for mode in reach_modes:
             try:
                 res_reach = self.reach(site, minutes=DEFAULT_REACH_MINUTES, mode=mode)
             except RiaUnavailableError as exc:
