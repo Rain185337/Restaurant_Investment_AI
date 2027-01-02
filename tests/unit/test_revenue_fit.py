@@ -410,3 +410,10 @@ def test_price_bucket_parsing_edge_cases():
     assert fit_none["mismatch"] is True and fit_none["ratio_anchor_to_expected"] is None
     fit_zero = fit_mod.evaluate_price_tier_fit({"expected_dining_spend": 0.0, "p80_upper_bound": 100.0}, 50.0)
     assert fit_zero["mismatch"] is False
+    # 裸数字不是开放上限桶；带 +/以上/起 的才解析为开放上限桶
+    assert fit_mod.parse_price_buckets({"50": 1.0}) == []
+    assert fit_mod.is_price_bucket_mapping({"50": 1.0}) is False
+    for lbl, expected_mid in (("500+", 625.0), ("500以上", 625.0), ("500元起", 625.0), ("500及以上", 625.0)):
+        parsed = fit_mod.parse_price_buckets({lbl: 1.0})
+        assert len(parsed) == 1 and parsed[0]["open_upper"] is True
+        assert parsed[0]["mid"] == pytest.approx(expected_mid)

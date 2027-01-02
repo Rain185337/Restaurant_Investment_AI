@@ -423,3 +423,17 @@ def test_franchise_claim_edge_branches():
     # 空 config（缺 franchise_claim 键）→ 默认比例 0.85
     res_cfg = evaluate_franchise_claim({"payback_months": 5.0}, calc, est, LEGACY, config={})
     assert res_cfg["over_optimistic"] is True
+
+
+def test_franchise_claim_flags_payback_when_optimistic_scenario_unrecoverable():
+    """回归：连乐观情景都无法回本时，仅填宣称回本月数也必须判定为 over_optimistic。"""
+    p = copy.deepcopy(LEGACY)
+    p.daily_customers = 30.0  # 乐观情景也亏损、payback_months is None
+    from ria.calc.engine import compute as _compute
+
+    calc = _compute(p)
+    assert calc.get_scenario("optimistic").payback_months is None
+    res = evaluate_franchise_claim({"payback_months": 8.0}, calc, None, p)
+    assert res["provided"] is True
+    assert res["over_optimistic"] is True
+    assert any("乐观情景" in r and "无法回本" in r for r in res["reasons"])

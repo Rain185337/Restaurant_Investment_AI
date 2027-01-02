@@ -467,17 +467,22 @@ def evaluate_franchise_claim(
             if ratio_high is not None
             else f"宣称月营收 {claimed_monthly:,.0f} 元高于模型高档区间上限"
         )
-    if (
-        claimed_payback is not None
-        and claimed_payback > 0
-        and optimistic_payback is not None
-        and claimed_payback < float(optimistic_payback) * float(ratio_threshold)
-    ):
-        reasons.append(
-            f"宣称回本 {claimed_payback:,.1f} 个月快于模型乐观情景回本 "
-            f"{float(optimistic_payback):,.1f} 个月的 {float(ratio_threshold):.0%}（即低于 "
-            f"{float(optimistic_payback) * float(ratio_threshold):,.1f} 个月）"
-        )
+    if claimed_payback is not None and claimed_payback > 0:
+        if optimistic_payback is None and (
+            optimistic is not None or float(calc_obj.monthly_revenue or 0.0) > 0
+        ):
+            reasons.append(
+                f"宣称回本 {claimed_payback:,.1f} 个月，但模型在乐观情景下仍无法回本（稳态月净利不为正）"
+            )
+        elif (
+            optimistic_payback is not None
+            and claimed_payback < float(optimistic_payback) * float(ratio_threshold)
+        ):
+            reasons.append(
+                f"宣称回本 {claimed_payback:,.1f} 个月快于模型乐观情景回本 "
+                f"{float(optimistic_payback):,.1f} 个月的 {float(ratio_threshold):.0%}（即低于 "
+                f"{float(optimistic_payback) * float(ratio_threshold):,.1f} 个月）"
+            )
 
     return {
         "provided": True,

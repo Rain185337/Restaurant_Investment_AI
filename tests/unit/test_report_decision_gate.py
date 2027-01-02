@@ -403,3 +403,38 @@ def test_report_without_claim_has_no_claim_table(mock_data):
         t.get("title") for t in report.section("payback_breakeven").tables
     ]
     assert "决策门禁（三层）" in titles
+
+
+def test_report_softens_claim_source_note_and_renders_gate_total_and_summary(mock_data):
+    """回归：source_note 含禁用词必被软化；门禁状态行数量为总风险数；执行摘要含逆向底线三数。"""
+    snap = mock_data["snapshots"]["community"]
+    profile = _profile("community", category="奶茶", brand="示例奶茶")
+    params = build_plan_draft("community", profile).params
+    params.extras = {
+        **dict(params.extras or {}),
+        "franchise_claim": {
+            "monthly_revenue": 150000.0,
+            "payback_months": 8.0,
+            "source_note": "招商经理口头保证稳赚、一定赚钱",
+        },
+    }
+    profile, est, outcome, calc = _chain(snap, profile, params=params)
+    version = _version(snap, profile, outcome.params, est, calc)
+    report = build_report(version, calc, est)
+
+    # 1) 禁用词 0 命中（即使 source_note 含绝对化措辞）
+    hits = [w for w in FORBIDDEN_ABSOLUTE_WORDS if w in report.markdown]
+    assert hits == [], f"source_note 禁用词穿透到报告：{hits}"
+
+    # 2) 门禁状态行数量列为总风险数，而非 unmapped=0
+    gate_table = next(
+        t for t in report.section("risks_checklist").tables if t.get("title") == "决策门禁（三层）"
+    )
+    status_row = next(r for r in gate_table["rows"] if r[0] == "门禁状态")
+    assert status_row[2] == str(len(report.risks))
+    assert len(report.risks) > 0
+
+    # 3) 执行摘要嵌入逆向底线三数
+    assert "逆向底线" in report.summary
+    assert "客流安全边际" in report.summary
+    assert "营收压力下" in report.summary

@@ -351,14 +351,22 @@ def peer_batch_estimates(
     profile: UserProfile,
     params: CostParams,
     reference_store: Optional[ReferenceStore] = None,
+    *,
+    extra_snapshots: Optional[Sequence[SiteSnapshot]] = None,
 ) -> tuple[Optional[RevenueEstimate], list[tuple[SiteSnapshot, RevenueEstimate]]]:
-    """示例数据下的多点位横向对比：把当前快照与另一个 mock 示例候选点一起做 estimate_batch。
+    """多点位横向对比：把当前快照与其它对照快照（或示例数据下的 mock 候选点）一起做 estimate_batch。
 
-    - 仅在 mock 模式下尝试补充对照点（真实模式不额外耗积分，回退单点估算）；
+    - 优先复用调用方传入的 ``extra_snapshots``（不额外消耗 MCP 积分）；
+    - 当当前快照为示例数据（``is_mock=True``）或默认 mock 模式且对照不足时，自动补充 mock 示例候选点；
     - 返回 (当前点位估算, [(快照, 估算), ...])；失败由调用方兜底回退到单点 ``estimate_revenue``。
     """
     snapshots: list[SiteSnapshot] = [current_snapshot]
-    if default_provider_mode() == "mock":
+    seen_ids: set[str] = {current_snapshot.site.id}
+    for snap in extra_snapshots or []:
+        if isinstance(snap, SiteSnapshot) and snap.site.id not in seen_ids:
+            snapshots.append(snap)
+            seen_ids.add(snap.site.id)
+    if len(snapshots) < 2 and (bool(current_snapshot.is_mock) or default_provider_mode() == "mock"):
         provider = get_provider("mock")
         month = current_snapshot.month or current_snapshot.site.month or default_month()
         try:
@@ -366,14 +374,14 @@ def peer_batch_estimates(
         except Exception:
             candidates = []
         for site in candidates:
-            if site.id == current_snapshot.site.id:
+            if site.id in seen_ids:
                 continue
             try:
                 other = provider.fetch_snapshot(site, month)
             except Exception:
                 continue
             snapshots.append(other)
-            break
+            seen_ids.add(site.id)
     ests = estimate_batch(snapshots, profile, params, reference_store=reference_store)
     pairs = list(zip(snapshots, ests))
     current_est = next(

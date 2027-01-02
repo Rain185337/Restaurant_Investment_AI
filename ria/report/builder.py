@@ -212,12 +212,12 @@ class _SourceIndex:
     def table_rows(self) -> list[list[str]]:
         rows: list[list[str]] = []
         for i, src in enumerate(self.sources, start=1):
-            location = _safe_url(src.url) or src.tool or src.note or "—"
+            location = _safe_url(src.url) or src.tool or soften_absolute_wording(src.note or "") or "—"
             rows.append(
                 [
                     f"S{i}",
                     SOURCE_KIND_LABELS.get(src.kind, src.kind),
-                    src.label,
+                    soften_absolute_wording(src.label),
                     location,
                     src.month or "—",
                     "是（mock）" if src.is_mock else "否",
@@ -1386,11 +1386,25 @@ def _build_risks_section(
                     str(len(items)),
                 ]
             )
+        unmapped_cnt = int((decision_gate.get("counts") or {}).get("unmapped") or 0)
+        if unmapped_cnt > 0:
+            unmapped_items = decision_gate.get("unmapped") or []
+            gate_rows.append(
+                [
+                    "未分类风险",
+                    "、".join(
+                        f"{it.get('title') or it.get('code')}（{it.get('code')}·{it.get('severity')}）"
+                        for it in unmapped_items
+                    ) or "—",
+                    str(unmapped_cnt),
+                ]
+            )
         gate_rows.append(
             [
                 "门禁状态",
-                f"{decision_gate.get('gate_label')} — {decision_gate.get('gate_text')}",
-                str(min(int((decision_gate.get('counts') or {}).get("unmapped") or 0), 99)),
+                f"{decision_gate.get('gate_label')} — "
+                f"{soften_absolute_wording(decision_gate.get('gate_text') or '')}",
+                str(len(risks)),
             ]
         )
         tables.append(
@@ -1844,6 +1858,28 @@ def build_report(
             f"\n\n决策门禁（三层）：{decision_gate.get('gate_label')} — "
             f"{soften_absolute_wording(decision_gate.get('gate_text') or '')}"
         )
+    if isinstance(reverse_info, Mapping) and reverse_info:
+        target_m = float(reverse_info.get("target_payback_months") or 0)
+        rmax = reverse_info.get("max_affordable_rent")
+        rent_str = (
+            f"最高可承受月租金约 {fmoney(rmax)}/月"
+            if rmax is not None
+            else f"即使免租也无法在 {target_m:.0f} 个月内回本"
+        )
+        margin = reverse_info.get("safety_margin_pct")
+        margin_str = f"客流安全边际 {float(margin) * 100:+.1f}%" if margin is not None else "客流安全边际待补充"
+        wc_rw = reverse_info.get("working_capital_runway_months")
+        buf_rw = reverse_info.get("budget_buffer_runway_months")
+        stress_ratio = float((reverse_info.get("cash_runway") or {}).get("stress_revenue_ratio") or 0.6)
+        if wc_rw is not None:
+            runway_str = f"{stress_ratio:.0%} 营收压力下流动资金可撑约 {float(wc_rw):,.1f} 个月"
+            if buf_rw is not None:
+                runway_str += f"（含预算缓冲约 {float(buf_rw):,.1f} 个月）"
+        else:
+            runway_str = f"{stress_ratio:.0%} 营收压力下无月度现金净流出"
+        summary += (
+            f"\n\n逆向底线（按 {target_m:.0f} 个月回本目标）：{rent_str}；{margin_str}；{runway_str}。"
+        )
 
     key_metrics, key_metrics_section = _build_key_metrics(calc_obj, revenue_obj, profile, index)
 
@@ -1888,33 +1924,40 @@ def build_report(
     )
     # P0-4 新增假设：逆向底线与安全边际 / 招商宣称核验
     assumptions.append(
-        Assumption(
-            text=(
-                f"逆向保本（目标回本 {float(reverse_info.get('target_payback_months') or 0):.0f} 个月，含押金联动）："
-                + str((reverse_info.get("rent") or {}).get("note") or "")
-            ),
-            source=SourceRef.assumption(
-                "逆向保本求解口径（闭式解，与确定性测算同一成本结构）",
-                is_mock=is_mock,
-            ),
-            field="reverse_stress.rent",
-            value=reverse_info.get("max_affordable_rent"),
-            unit="元/月",
+        _softened_assumption(
+            Assumption(
+                text=(
+                    f"逆向保本（目标回本 {float(reverse_info.get('target_payback_months') or 0):.0f} 个月，含押金联动）："
+                    + str((reverse_info.get("rent") or {}).get("note") or "")
+                ),
+                source=SourceRef.assumption(
+                    "逆向保本求解口径（闭式解，与确定性测算同一成本结构）",
+                    is_mock=is_mock,
+                ),
+                field="reverse_stress.rent",
+                value=reverse_info.get("max_affordable_rent"),
+                unit="元/月",
+            )
         )
     )
     if claim_info.get("provided"):
         assumptions.append(
-            Assumption(
-                text=(
-                    "品牌方招商宣称口径（用户提供，仅作对照）："
-                    + "；".join(claim_info.get("reasons") or [])
-                    if claim_info.get("reasons")
-                    else "品牌方招商宣称口径（用户提供，仅作对照，未明显偏离模型区间）"
-                ),
-                source=SourceRef.user("品牌方招商宣称口径（用户提供/招商材料转录）"),
-                field="franchise_claim",
-                value=claim_info.get("claimed_monthly_revenue"),
-                unit="元/月",
+            _softened_assumption(
+                Assumption(
+                    text=(
+                        "品牌方招商宣称口径（用户提供，仅作对照）："
+                        + "；".join(claim_info.get("reasons") or [])
+                        if claim_info.get("reasons")
+                        else "品牌方招商宣称口径（用户提供，仅作对照，未明显偏离模型区间）"
+                    ),
+                    source=SourceRef.user(
+                        "品牌方招商宣称口径（用户提供/招商材料转录）",
+                        note=soften_absolute_wording(claim_info.get("source_note") or ""),
+                    ),
+                    field="franchise_claim",
+                    value=claim_info.get("claimed_monthly_revenue"),
+                    unit="元/月",
+                )
             )
         )
     defaults_declaration = ""

@@ -13,7 +13,7 @@ import copy
 
 import pytest
 
-from ria.contracts import ReferenceStore, SiteSnapshot, SiteSpec, SourceRef, UserProfile
+from ria.contracts import CostParams, ReferenceStore, SiteSnapshot, SiteSpec, SourceRef, UserProfile
 from ria.location import MockLocationProvider, get_provider
 from ria.revenue import estimate, estimate_batch
 from ria.revenue import model as rmodel
@@ -419,3 +419,76 @@ def test_caching_wrapper_exposes_district_baseline(monkeypatch, tmp_path):
     # 第二次命中缓存（mock 不记额度，仅验证包装可调用）
     again = provider.district_traffic_baseline("510104", MONTH)
     assert again["index"] == baseline["index"]
+
+
+def test_capture_rate_reflects_competition_and_reach_adjustments(t2_snapshots):
+    """回归：capture_rate 必须在乘完竞争/可达/客群修正后与最终日客流精确对齐。"""
+    snap = copy.deepcopy(t2_snapshots["mall"])
+    snap.daily_traffic = {"workday": 1000.0, "weekend": 1000.0, "holiday": 1000.0}
+    ref = ReferenceStore(daily_customers=150.0, traffic_index=1000.0, store_name="同尺度参考店")
+    est_ref = estimate(snap, _profile("mall"), reference_store=ref)
+    assert est_ref.calibration == "reference_store"
+    assert est_ref.capture_rate is not None
+    # 竞争 × 可达 < 1，最终 capture_rate 必须等于 daily_customers / 1000（相对误差 < 1%）
+    assert est_ref.capture_rate.base == pytest.approx(
+        est_ref.daily_customers.base / 1000.0, rel=1e-2
+    )
+    assert est_ref.capture_rate.base < 0.15
+
+    # 显式锚点路径同样一致
+    est_anchor = estimate(
+        snap,
+        _profile("mall"),
+        CostParams(extras={"revenue_model": {"anchor_traffic_index": 1000.0}}),
+    )
+    assert est_anchor.calibration == "category_benchmark"
+    assert est_anchor.capture_rate is not None
+    assert est_anchor.capture_rate.base == pytest.approx(
+        est_anchor.daily_customers.base / 1000.0, rel=1e-2
+    )
+
+
+def test_peer_relative_heat_note_reports_distinct_ratio_and_heat_bounds(t2_snapshots):
+    ests = estimate_batch([t2_snapshots["mall"], t2_snapshots["community"]], _profile("mall"))
+    note = ests[0].relative_heat.note
+    assert "0.25, 4.00" in note
+    assert "0.55, 1.85" in note
+
+
+def test_real_provider_skips_district_baseline_on_fence_site(monkeypatch, t2_snapshots):
+    """真实模式对围栏点位跳过行政区查询（避免无效消耗 1 次 MCP 积分）。"""
+    from ria.location.provider import BaseLocationProvider
+    from ria.location.results import CapabilityResult
+
+    class _FakeRealProvider(BaseLocationProvider):
+        name = "mcp"
+        is_mock = False
+
+        def __init__(self):
+            self.district_calls = 0
+
+        def demographics_profile(self, site, month, **kw):
+            return CapabilityResult(value={"uv_index": 1000.0}, sources=[], raw={}, warnings=[])
+
+        def traffic_daily(self, site, month, **kw):
+            return CapabilityResult(value={"uv_index": 1000.0}, sources=[], raw={}, warnings=[])
+
+        def traffic_hourly(self, site, month, **kw):
+            return CapabilityResult(value={"12": 100.0}, sources=[], raw={}, warnings=[])
+
+        def competition(self, site, month, **kw):
+            return CapabilityResult(value={"count": 5, "density_per_km2": 2.0}, sources=[], raw={}, warnings=[])
+
+        def reach(self, site, **kw):
+            return CapabilityResult(value={"minutes": 10, "area_km2": 1.0}, sources=[], raw={}, warnings=[])
+
+        def district_traffic_baseline(self, adcode, month):
+            self.district_calls += 1
+            return {"index": 50000.0, "month": month, "adcode": adcode}
+
+    monkeypatch.setenv("RIA_LOCATION_DISTRICT_BASELINE", "1")
+    fake = _FakeRealProvider()
+    snap = fake.fetch_snapshot(t2_snapshots["mall"].site, MONTH)
+    assert fake.district_calls == 0
+    assert "district_baseline" not in snap.extra
+    assert any("避免无效消耗积分" in w for w in snap.warnings)

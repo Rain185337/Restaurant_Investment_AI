@@ -62,7 +62,7 @@ _BUCKET_RANGE_RE = re.compile(
     r"^\s*(\d+(?:\.\d+)?)\s*(?:-|~|—|–|至|到)\s*(\d+(?:\.\d+)?)\s*元?\s*$"
 )
 _BUCKET_OPEN_UPPER_RE = re.compile(
-    r"^\s*(\d+(?:\.\d+)?)\s*(?:\+|元)?\s*(?:以上|起|及以上)?\s*$"
+    r"^\s*(\d+(?:\.\d+)?)\s*(?:\+|元?\s*(?:以上|起|及以上))\s*$"
 )
 _BUCKET_OPEN_UPPER_DASH_RE = re.compile(
     r"^\s*(\d+(?:\.\d+)?)\s*元?\s*[-~—–]\s*$"

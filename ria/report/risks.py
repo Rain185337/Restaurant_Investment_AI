@@ -739,7 +739,7 @@ def _risk_franchise_claim(
             value=result.get("ratio_vs_high") or result.get("claimed_monthly_revenue"),
             source=SourceRef.user(
                 "品牌方招商宣称口径（用户提供/招商材料转录）",
-                note=str(result.get("source_note") or ""),
+                note=soften_absolute_wording(result.get("source_note") or ""),
             ),
         )
     ]

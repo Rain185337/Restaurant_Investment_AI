@@ -642,6 +642,8 @@ def _peer_calibration(
         "density_basis": density_info.get("basis"),
         "raw_ratio": raw_ratio,
         "ratio_clamped": ratio_clamped,
+        "ratio_min": rmin,
+        "ratio_max": rmax,
         "beta": beta,
         "uncertainty": unc,
         "heat_lo": heat_lo,
@@ -1366,15 +1368,9 @@ def _resolve_calibration(
                 f"（相对 {ratio:.3f}）"
             ),
             "relative_heat": relative_heat,
-            "capture_rate": _make_range(
-                raw_base * (1.0 - ref_band) / ref_site_index,
-                raw_base / ref_site_index,
-                raw_base * (1.0 + ref_band) / ref_site_index,
-                unit="人/指数单位",
-                source=ref_source,
-                note="隐含每单位指数对应进店客流 = 日客流区间 ÷ 候选点日均指数",
-                digits=4,
-            ),
+            "capture_rate": None,
+            "capture_index": ref_site_index,
+            "capture_note": "隐含每单位指数对应进店客流 = 日客流区间 ÷ 候选点日均指数",
             "source": ref_source,
             "assumptions": assumptions,
             "warnings": warnings,
@@ -1469,15 +1465,9 @@ def _resolve_calibration(
                 f"{heat_lo:.3f}/{heat_base:.3f}/{heat_hi:.3f}"
             ),
             "relative_heat": relative_heat,
-            "capture_rate": _make_range(
-                bench_lo * heat_lo / site_index,
-                bench_ba * heat_base / site_index,
-                bench_hi * heat_hi / site_index,
-                unit="人/指数单位",
-                source=formula_source,
-                note="隐含每单位指数对应进店客流 = 日客流区间 ÷ 候选点综合指数（未校准到具体参考店）",
-                digits=4,
-            ),
+            "capture_rate": None,
+            "capture_index": site_index,
+            "capture_note": "隐含每单位指数对应进店客流 = 日客流区间 ÷ 候选点综合指数（未校准到具体参考店）",
             "source": formula_source,
             "assumptions": assumptions,
             "warnings": warnings,
@@ -1530,7 +1520,8 @@ def _resolve_calibration(
             note=(
                 f"候选点密度 {peer_info['site_density']:.2f} ÷ 对照集合几何均值 "
                 f"{peer_info['peer_geo_density']:.2f} = {peer_info['raw_ratio']:.3f}"
-                f"（夹紧 [{peer_info['min']:.2f}, {peer_info['max']:.2f}] 后取 ^{beta}，夹紧上限 [{pool:.2f}, {cap:.2f}]）"
+                f"（比例夹紧 [{peer_info['ratio_min']:.2f}, {peer_info['ratio_max']:.2f}] 后取 ^{beta}，"
+                f"热度夹紧 [{pool:.2f}, {cap:.2f}]）"
             ),
             digits=4,
         )
@@ -1779,8 +1770,9 @@ def _finalize_daily_customers(
     *,
     audience_fit: Optional[Mapping[str, Any]] = None,
     apply_audience: bool = False,
-) -> tuple[RangeValue, float, bool]:
-    """把基础日客流区间 × 竞争修正 × 可达修正（× 可选客群匹配系数）合成最终日客流区间。"""
+) -> tuple[RangeValue, Optional[RangeValue], float, bool]:
+    """把基础日客流区间 × 竞争修正 × 可达修正（× 可选客群匹配系数）合成最终日客流区间，
+    并按最终日客流区间同步计算隐含捕获率 ``capture_rate``（确保与日客流口径一致）。"""
     comp_lo, comp_ba, comp_hi = comp_rv.low, comp_rv.base, comp_rv.high
     reach_lo, reach_ba, reach_hi = reach_rv.low, reach_rv.base, reach_rv.high
     aud_factor = 1.0
@@ -1811,7 +1803,19 @@ def _finalize_daily_customers(
         note=note,
         digits=2,
     )
-    return rv, aud_factor, aud_applied
+    capture_rate: Optional[RangeValue] = cal.get("capture_rate")
+    cap_index = _to_float(cal.get("capture_index"))
+    if cap_index is not None and cap_index > 0:
+        capture_rate = _make_range(
+            low / cap_index,
+            base / cap_index,
+            high / cap_index,
+            unit="人/指数单位",
+            source=cal.get("source"),
+            note=str(cal.get("capture_note") or "隐含每单位指数对应进店客流 = 日客流区间 ÷ 候选点客流指数"),
+            digits=4,
+        )
+    return rv, capture_rate, aud_factor, aud_applied
 
 
 # ===========================================================================
@@ -1993,7 +1997,7 @@ def estimate(
         high_below=_cfg_num(config, "time_slot_mismatch_high_below", 0.55),
     )
     apply_audience = _to_bool(config.get("enable_audience_adjustment"))
-    daily_rv, aud_factor, aud_applied = _finalize_daily_customers(
+    daily_rv, capture_rate_rv, aud_factor, aud_applied = _finalize_daily_customers(
         cal_info,
         comp_rv,
         reach_rv,
@@ -2004,7 +2008,7 @@ def estimate(
     daily_info = {
         "range": daily_rv,
         "relative_heat": cal_info["relative_heat"],
-        "capture_rate": cal_info["capture_rate"],
+        "capture_rate": capture_rate_rv,
         "calibration": cal_info["calibration"],
         "calibration_note": cal_info["calibration_note"],
         "assumptions": cal_info["assumptions"],

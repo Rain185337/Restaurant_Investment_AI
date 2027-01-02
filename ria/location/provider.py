@@ -367,15 +367,24 @@ class BaseLocationProvider:
             "index_note": "指数为相对指数，不是人数；月均数据非实时",
         }
         # P0-1 可选增强：仅在显式开启且点位有 adcode 时附带同行政区月级客流基准（默认关闭，不额外耗积分）
+        # 真实模式下行政区接口仅返回整区原始 UV（无面积密度口径），对围栏点位（per_km2）必然触发
+        # scope_mismatch 被跳过，因此前置跳过以避免无效消耗 MCP 积分。
         if _district_baseline_enabled() and site.adcode:
-            try:
-                baseline = self.district_traffic_baseline(str(site.adcode), month)
-                if isinstance(baseline, Mapping) and baseline.get("index"):
-                    snapshot_extra["district_baseline"] = dict(baseline)
-                else:
-                    warnings.append("行政区基准未返回有效指数，district_relative 校准不可用")
-            except Exception as exc:  # noqa: BLE001 —— 可选增强失败不影响快照主流程
-                warnings.append(f"行政区基准获取失败（可选增强，已跳过）：{exc}")
+            geom_kind = site_geometry(site).get("kind")
+            if not self.is_mock and geom_kind in ("circle", "wkt"):
+                warnings.append(
+                    "真实 MCP 行政区客流基准缺少面积密度口径，已跳过对围栏点位的行政区查询"
+                    "（避免无效消耗积分）；多点位横向对比请使用 estimate_batch（peer_relative）或提供参考店"
+                )
+            else:
+                try:
+                    baseline = self.district_traffic_baseline(str(site.adcode), month)
+                    if isinstance(baseline, Mapping) and baseline.get("index"):
+                        snapshot_extra["district_baseline"] = dict(baseline)
+                    else:
+                        warnings.append("行政区基准未返回有效指数，district_relative 校准不可用")
+                except Exception as exc:  # noqa: BLE001 —— 可选增强失败不影响快照主流程
+                    warnings.append(f"行政区基准获取失败（可选增强，已跳过）：{exc}")
 
         return SiteSnapshot(
             site=site,

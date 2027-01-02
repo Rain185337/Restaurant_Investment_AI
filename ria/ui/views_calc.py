@@ -859,7 +859,8 @@ def render() -> None:
                 calc,
                 est,
                 snapshot if isinstance(snapshot, SiteSnapshot) else None,
-                params,
+                effective_params,
+                unconfirmed_fields=st.session_state.get("ria_pending_fields") or [],
             )
             gate = support["decision_gate"]
             st.markdown(
@@ -889,6 +890,7 @@ def render() -> None:
             rent = rs.get("rent") or {}
             cust = rs.get("customers") or {}
             runway = rs.get("cash_runway") or {}
+            stress_ratio = float(runway.get("stress_revenue_ratio") or 0.60)
             rs_rows = [
                 ["目标回本（按风险偏好）", f"{float(rs.get('target_payback_months') or 0):.0f} 个月", "config/profile_rules.yaml::risks.payback_threshold_months"],
                 [
@@ -925,9 +927,9 @@ def render() -> None:
                     "（预估中位日客流 - 保本日客流）÷ 预估中位日客流",
                 ],
                 [
-                    "营收压力情景（60%）月净现金流",
+                    f"营收压力情景（{stress_ratio:.0%}）月净现金流",
                     f"{display.fmt_money(rs.get('stress_monthly_net_cashflow'))} 元/月",
-                    "reverse_stress.stress_revenue_ratio（默认 0.60）",
+                    f"reverse_stress.stress_revenue_ratio（当前 {stress_ratio:.2f}）",
                 ],
                 [
                     "低谷期现金存活月数（流动资金 / 含预算缓冲）",
