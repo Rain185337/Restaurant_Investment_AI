@@ -66,6 +66,8 @@ def _invalidate_snapshot_dependents() -> None:
         "ria_profile_rules",
         "ria_report",
         "ria_compare_result",
+        "ria_monte_carlo",
+        "ria_cashflow_timeline",
     ):
         st.session_state[key] = None
 
@@ -180,6 +182,7 @@ def _cb_select_candidate() -> None:
     _remember_candidate(site)
     if not isinstance(previous, SiteSpec) or previous.id != site.id:
         st.session_state["ria_snapshot"] = None
+        _clear_field_audit_state()
         _invalidate_snapshot_dependents()
     st.session_state["ria_loc_error"] = ""
     widgets.push_flash("success", f"已选择当前点位：{site.name}（{display.mock_badge(site.is_mock)}）。")
@@ -497,6 +500,9 @@ def _field_audit_widget_keys() -> list[str]:
 
 def _clear_field_audit_state() -> None:
     st.session_state["ria_field_audit"] = None
+    params = st.session_state.get("ria_params")
+    if isinstance(params, CostParams):
+        st.session_state["ria_params"] = flows.apply_field_audit_to_params(params, None)
     for key in _field_audit_widget_keys():
         st.session_state.pop(key, None)
 
@@ -539,6 +545,7 @@ def _cb_save_field_audit() -> None:
         st.session_state.get("ria_profile") or UserProfile(),
         st.session_state.get("ria_snapshot"),
         store_type=(snapshot.site.type if isinstance(snapshot, SiteSnapshot) else None),
+        params=st.session_state.get("ria_params"),
     )
     blocked = bool(((preview or {}).get("property") or {}).get("blocked"))
     if blocked:
@@ -675,7 +682,11 @@ def _render_field_audit_form(snapshot: SiteSnapshot) -> None:
         if existing:
             profile = st.session_state.get("ria_profile") or UserProfile()
             preview = flows.field_audit_preview(
-                existing, profile, snapshot, store_type=snapshot.site.type
+                existing,
+                profile,
+                snapshot,
+                store_type=snapshot.site.type,
+                params=st.session_state.get("ria_params"),
             )
             if preview:
                 rows: list[list[str]] = []

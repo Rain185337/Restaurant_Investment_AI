@@ -277,12 +277,20 @@ def _render_report(report: ReportData) -> None:
     mc = meta.get("monte_carlo")
     if isinstance(mc, dict) and mc.get("n_trials"):
         st.subheader("概率压力测试（蒙特卡洛）")
+        rec_prob = mc.get("recoverable_prob")
+        if rec_prob is None:
+            rec_prob = max(0.0, 1.0 - float(mc.get("unrecoverable_prob") or 0.0))
+        ov_p50 = mc.get("payback_overall_p50")
+        ov_p90 = mc.get("payback_overall_p90")
         st.markdown(
             f"{mc.get('n_trials')} 次模拟（seed={mc.get('seed')}）：首年累计经营亏损概率 "
             f"**{float(mc.get('first_year_loss_prob') or 0):.1%}**；首年流动资金击穿概率 "
-            f"**{float(mc.get('cash_crunch_prob') or 0):.1%}**；回本周期 P50/P90 = "
+            f"**{float(mc.get('cash_crunch_prob') or 0):.1%}**；全样本回本周期 P50/P90 = "
+            f"{ov_p50 if ov_p50 is not None else '不可回本'} / "
+            f"{ov_p90 if ov_p90 is not None else '不可回本'}"
+            f"（仅可回本样本占比 {float(rec_prob):.1%}："
             f"{mc.get('payback_p50') if mc.get('payback_p50') is not None else '—'} / "
-            f"{mc.get('payback_p90') if mc.get('payback_p90') is not None else '—'} 个月。"
+            f"{mc.get('payback_p90') if mc.get('payback_p90') is not None else '—'} 个月）。"
         )
         mc_rows = [
             [
@@ -295,6 +303,16 @@ def _render_report(report: ReportData) -> None:
                 f"{display.fmt_money(mc.get('first_year_profit_p10'))} / {display.fmt_money(mc.get('first_year_profit_p50'))} / {display.fmt_money(mc.get('first_year_profit_p90'))}",
             ],
             ["首年累计经营亏损概率", f"{float(mc.get('first_year_loss_prob') or 0):.1%}"],
+            [
+                "回本周期 P50 / P90（全样本，月）",
+                f"{ov_p50 if ov_p50 is not None else '不可回本'} / "
+                f"{ov_p90 if ov_p90 is not None else '不可回本'}",
+            ],
+            [
+                f"回本周期 P50 / P90（仅可回本样本，占比 {float(rec_prob):.1%}，月）",
+                f"{mc.get('payback_p50') if mc.get('payback_p50') is not None else '—'} / "
+                f"{mc.get('payback_p90') if mc.get('payback_p90') is not None else '—'}",
+            ],
             [
                 "不可回本概率 / 阈值内回本概率",
                 f"{float(mc.get('unrecoverable_prob') or 0):.1%} / {float(mc.get('payback_within_threshold_prob') or 0):.1%}"

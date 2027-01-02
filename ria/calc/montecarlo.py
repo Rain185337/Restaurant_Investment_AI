@@ -141,7 +141,13 @@ def _percentile(sorted_values: Sequence[float], q: float) -> Optional[float]:
     lower = int(math.floor(pos))
     upper = min(n - 1, lower + 1)
     frac = pos - lower
-    return float(sorted_values[lower]) * (1.0 - frac) + float(sorted_values[upper]) * frac
+    lo_val = float(sorted_values[lower])
+    hi_val = float(sorted_values[upper])
+    if frac == 0.0 or lower == upper:
+        return lo_val
+    if not math.isfinite(lo_val) or not math.isfinite(hi_val):
+        return float("inf")
+    return lo_val * (1.0 - frac) + hi_val * frac
 
 
 def sample_quantile(values: Sequence[float], q: float) -> Optional[float]:
@@ -236,22 +242,25 @@ def _seasonality_for_mc(
 ) -> tuple[Optional[list[float]], int]:
     extras = params.extras if isinstance(params.extras, Mapping) else {}
     season_cfg = extras.get("seasonality") if isinstance(extras.get("seasonality"), Mapping) else {}
-    enabled = bool(season_cfg) and (
-        _as_bool(season_cfg.get("enabled"))
-        or "opening_month" in season_cfg
-        or "curve" in season_cfg
-        or seasonality_curve is not None
-        or opening_month is not None
-    )
+    raw_enabled = season_cfg.get("enabled") if season_cfg else None
+    if seasonality_curve is not None or opening_month is not None:
+        enabled = True
+    elif raw_enabled is not None:
+        enabled = _as_bool(raw_enabled)
+    else:
+        enabled = bool(season_cfg) and ("opening_month" in season_cfg or "curve" in season_cfg)
     if seasonality_curve is not None:
         curve = [float(x) for x in seasonality_curve]
         if len(curve) == 12 and all(x > 0 for x in curve):
             enabled = True
         else:
             curve = None
+            enabled = False
+    elif not enabled:
+        curve = None
     elif isinstance(season_cfg.get("curve"), (list, tuple)) and len(season_cfg["curve"]) == 12:
         curve = [float(x) for x in season_cfg["curve"]]
-    elif enabled:
+    else:
         curve = None
         try:
             from ria.revenue.channels import resolve_category_p1_config, resolve_category_key
@@ -260,8 +269,6 @@ def _seasonality_for_mc(
             curve = list(resolve_category_p1_config(key)["seasonality_curve"])
         except Exception:
             curve = None
-    else:
-        curve = None
     open_raw = opening_month if opening_month is not None else season_cfg.get("opening_month", 1)
     try:
         open_num = int(open_raw)
@@ -270,6 +277,76 @@ def _seasonality_for_mc(
     except (TypeError, ValueError):
         open_num = 1
     return (curve if enabled else None), open_num
+
+
+def _seasonal_payback_trial(
+    initial_s: float,
+    contribution: float,
+    fixed: float,
+    profit: float,
+    ramp: Sequence[float],
+    curve: Sequence[float],
+    opening: int,
+    horizon: int,
+) -> Optional[float]:
+    """含爬坡 + 12 个月季节系数的精确线性插值回本月（O(1) 跨年跳步 + 末年逐月）。"""
+    if initial_s <= 0:
+        return 0.0
+    cum_cf = -initial_s
+    ramp_len = len(ramp)
+    # 1) 逐月跑完爬坡期
+    for month in range(1, min(ramp_len, horizon) + 1):
+        cal_month = ((opening - 1 + month - 1) % 12) + 1
+        cash = contribution * ramp[month - 1] * float(curve[cal_month - 1]) - fixed
+        prev = cum_cf
+        cum_cf += cash
+        if cum_cf >= 0 and cash > 0:
+            return (month - 1) + (-prev) / cash
+    if ramp_len >= horizon:
+        return None
+    # 2) 爬坡结束后以 12 个月为周期：先算下一周期 12 个月净现金流与周期内最大峰值
+    start_month = ramp_len + 1
+    cycle_cfs: list[float] = []
+    acc = 0.0
+    max_gain = 0.0
+    for offset in range(12):
+        cal_month = ((opening - 1 + (start_month - 1 + offset)) % 12) + 1
+        cf = contribution * float(curve[cal_month - 1]) - fixed
+        cycle_cfs.append(cf)
+        acc += cf
+        if acc > max_gain:
+            max_gain = acc
+    annual_cf = acc
+    if annual_cf <= 0:
+        # 周期净现金流非正：仅检查第一个稳态周期内旺季是否足以触及回本线
+        for offset, cash in enumerate(cycle_cfs):
+            month = start_month + offset
+            if month > horizon:
+                return None
+            prev = cum_cf
+            cum_cf += cash
+            if cum_cf >= 0 and cash > 0:
+                return (month - 1) + (-prev) / cash
+        return None
+    # 3) O(1) 跳过必定未触及回本线的完整年度
+    gap = -cum_cf - max_gain
+    skip_years = int(gap // annual_cf) if gap > 0 else 0
+    if skip_years > 0:
+        cum_cf += skip_years * annual_cf
+        start_month += skip_years * 12
+    if start_month > horizon:
+        return None
+    # 4) 在最多 2 个完整周期（24 个月）内逐月精确求解
+    for step in range(24):
+        month = start_month + step
+        if month > horizon:
+            return None
+        cash = cycle_cfs[step % 12]
+        prev = cum_cf
+        cum_cf += cash
+        if cum_cf >= 0 and cash > 0:
+            return (month - 1) + (-prev) / cash
+    return None
 
 
 def run_monte_carlo(
@@ -298,16 +375,34 @@ def run_monte_carlo(
         except Exception:
             config = {}
     cfg = _resolve_config(config)
-    n_min = int(_as_float(cfg.get("n_trials_min")) or 500)
-    n_max = int(_as_float(cfg.get("n_trials_max")) or 10000)
-    trials = int(n_trials if n_trials is not None else (_as_float(cfg.get("n_trials")) or 2000))
-    if trials < n_min or trials > n_max:
-        raise RiaValidationError(f"模拟次数 n_trials 需在 {n_min}~{n_max} 之间（当前 {trials}）")
-    seed_value = int(seed if seed is not None else (_as_float(cfg.get("seed")) or 20270102))
-
     param_obj = _resolve_params(params, calc)
     extras = param_obj.extras if isinstance(param_obj.extras, Mapping) else {}
     mc_extras = extras.get("monte_carlo") if isinstance(extras.get("monte_carlo"), Mapping) else {}
+
+    n_min = int(_as_float(cfg.get("n_trials_min")) or 500)
+    n_max = int(_as_float(cfg.get("n_trials_max")) or 10000)
+    trials_raw = (
+        n_trials
+        if n_trials is not None
+        else (
+            _as_float(mc_extras.get("n_trials"))
+            if _as_float(mc_extras.get("n_trials")) is not None
+            else (_as_float(cfg.get("n_trials")) or 2000)
+        )
+    )
+    trials = int(trials_raw)
+    if trials < n_min or trials > n_max:
+        raise RiaValidationError(f"模拟次数 n_trials 需在 {n_min}~{n_max} 之间（当前 {trials}）")
+    seed_raw = (
+        seed
+        if seed is not None
+        else (
+            _as_float(mc_extras.get("seed"))
+            if _as_float(mc_extras.get("seed")) is not None
+            else (_as_float(cfg.get("seed")) or 20270102)
+        )
+    )
+    seed_value = int(seed_raw)
 
     days = float(param_obj.operating_days_per_month or 0.0)
     if days <= 0:
@@ -353,8 +448,8 @@ def run_monte_carlo(
     mat_cfg = vars_cfg.get("material_cost_ratio") or {}
     clamp_low = _as_float(mat_cfg.get("clamp_low")) or 0.05
     clamp_high = _as_float(mat_cfg.get("clamp_high")) or 0.90
-    material_base = float(param_obj.material_cost_ratio or 0.0)
-    material_base = max(clamp_low, min(clamp_high, material_base))
+    raw_material_base = float(param_obj.material_cost_ratio or 0.0)
+    material_base = max(clamp_low, min(clamp_high, raw_material_base))
     mat_low = max(clamp_low, min(clamp_high, material_base + _cfg_num(mat_cfg.get("low_delta"), -0.03)))
     mat_high = max(clamp_low, min(clamp_high, material_base + _cfg_num(mat_cfg.get("high_delta"), 0.04)))
     mat_low, material_base, mat_high = sorted([mat_low, material_base, mat_high])
@@ -367,6 +462,7 @@ def run_monte_carlo(
     mult = 1.0
     bike = 1.0
     comm_rate = 0.0
+    pkg_per_order = 0.0
     r_base = 1.0
     if channel_enabled:
         assert isinstance(channel_cfg, Mapping)
@@ -382,6 +478,7 @@ def run_monte_carlo(
                 else float(param_obj.platform_commission_rate or 0.0),
             ),
         )
+        pkg_per_order = max(0.0, _as_float(channel_cfg.get("packaging_cost_per_order")) or 0.0)
         s_cfg = vars_cfg.get("delivery_share") or {}
         s_lo = _cfg_num(s_cfg.get("min_delta"), 0.08)
         s_hi = _cfg_num(s_cfg.get("max_delta"), 0.08)
@@ -395,14 +492,25 @@ def run_monte_carlo(
 
     if monthly_revenue > 0:
         var_base = max(0.0, min(1.0, (monthly_total_cost - fixed) / monthly_revenue))
+        if channel_enabled:
+            denom0 = (1.0 - share_base) + share_base * bike * mult
+            comm_eff0 = (share_base * bike * mult / denom0 if denom0 > 0 else 0.0) * comm_rate
+            pkg_eff0 = (
+                (share_base * bike * pkg_per_order) / (p_mode * denom0)
+                if p_mode > 0 and denom0 > 0
+                else 0.0
+            )
+        else:
+            comm_eff0 = 0.0
+            pkg_eff0 = 0.0
+        other_rate = max(0.0, var_base - raw_material_base - comm_eff0 - pkg_eff0)
     else:
-        var_base = max(0.0, min(1.0, float(param_obj.material_cost_ratio or 0.0)))
-    if channel_enabled:
-        denom0 = (1.0 - share_base) + share_base * bike * mult
-        comm_eff0 = (share_base * bike * mult / denom0 if denom0 > 0 else 0.0) * comm_rate
-    else:
-        comm_eff0 = 0.0
-    other_rate = var_base - material_base - comm_eff0
+        other_rate = max(
+            0.0,
+            float(param_obj.tax_rate or 0.0)
+            + float(param_obj.franchise_royalty_rate or 0.0)
+            + (0.0 if channel_enabled else float(param_obj.platform_commission_rate or 0.0)),
+        )
 
     # ---- 初始投入超支 ----
     ov_cfg = vars_cfg.get("initial_investment") or {}
@@ -471,7 +579,12 @@ def run_monte_carlo(
             denom = (1.0 - share) + share * bike * mult
             r_factor = denom if denom > 0 else 1.0
             comm_eff = (share * bike * mult / denom if denom > 0 else 0.0) * comm_rate
-            variable_rate = max(0.0, min(1.0, mat + other_rate + comm_eff))
+            pkg_eff = (
+                (share * bike * pkg_per_order) / (p * denom)
+                if p > 0 and denom > 0
+                else 0.0
+            )
+            variable_rate = max(0.0, min(1.0, mat + other_rate + comm_eff + pkg_eff))
         else:
             r_factor = 1.0
             variable_rate = max(0.0, min(1.0, mat + other_rate))
@@ -498,9 +611,13 @@ def run_monte_carlo(
         if peak_deficit > working_capital + 1e-9:
             cash_crunch += 1
 
-        # 回本周期（爬坡期逐月，其后按稳态线性外推；未计季节但首年现金流已计）
+        # 回本周期（启用淡旺季时与 simulate_cashflow_timeline 保持同一季节+爬坡口径）
         if initial_s <= 0:
             payback: Optional[float] = 0.0
+        elif curve is not None:
+            payback = _seasonal_payback_trial(
+                initial_s, contribution, fixed, profit, ramp, curve, opening, horizon
+            )
         elif profit <= 0:
             payback = None
         elif ramp:
@@ -534,11 +651,15 @@ def run_monte_carlo(
     sorted_steady = sorted(steady_profits)
     sorted_fy = sorted(first_year_profits)
     sorted_pb = sorted(valid_paybacks)
+    # 总体无条件回本分位（把不可回本样本记作 +∞，避免高不可回本率下的幸存者偏差）
+    overall_pb_sorted = sorted_pb + [float("inf")] * unrecoverable
     bins = int(_as_float((cfg.get("histograms") or {}).get("bins")) or 10)
 
     def _pct(values: Sequence[float], qv: float) -> Optional[float]:
         val = _percentile(values, qv)
-        return round(val, 2) if val is not None else None
+        if val is None or not math.isfinite(val):
+            return None
+        return round(val, 2)
 
     hist_steady = _histogram(steady_profits, bins)
     hist_fy = _histogram(first_year_profits, bins)
@@ -587,10 +708,14 @@ def run_monte_carlo(
         "first_year_profit_p50": _pct(sorted_fy, 0.50),
         "first_year_profit_p90": _pct(sorted_fy, 0.90),
         "first_year_loss_prob": round(first_year_losses / trials, 4),
-        # 回本周期
+        # 回本周期（payback_p* 为可回本子样本条件分位；payback_overall_p* 为全样本无条件分位，避免幸存者偏差）
         "payback_p10": _pct(sorted_pb, 0.10),
         "payback_p50": _pct(sorted_pb, 0.50),
         "payback_p90": _pct(sorted_pb, 0.90),
+        "payback_overall_p50": _pct(overall_pb_sorted, 0.50),
+        "payback_overall_p90": _pct(overall_pb_sorted, 0.90),
+        "recoverable_count": len(valid_paybacks),
+        "recoverable_prob": round(len(valid_paybacks) / trials, 4),
         "unrecoverable_prob": round(unrecoverable / trials, 4),
         "payback_within_threshold_prob": round(within_threshold / trials, 4),
         # 现金安全垫
@@ -606,6 +731,12 @@ def run_monte_carlo(
         "note": (
             "模拟概率基于所设输入分布假设，不是真实发生概率，也不构成投资建议；"
             f"首年亏损概率 {first_year_losses / trials:.1%}、流动资金击穿概率 "
-            f"{cash_crunch / trials:.1%}、回本中位 {(_pct(sorted_pb, 0.50) if sorted_pb else None)} 个月。"
+            f"{cash_crunch / trials:.1%}、全样本回本中位 "
+            + (
+                f"{_pct(overall_pb_sorted, 0.50)} 个月"
+                if _pct(overall_pb_sorted, 0.50) is not None
+                else f"不可回本（不可回本概率 {unrecoverable / trials:.1%}）"
+            )
+            + "。"
         ),
     }

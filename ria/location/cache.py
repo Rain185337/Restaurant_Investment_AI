@@ -416,6 +416,11 @@ class CachingLocationProvider:
 
     def fetch_snapshot(self, site: SiteSpec, month: str) -> SiteSnapshot:
         params = site_cache_params(site)
+        modes_fn = getattr(self.inner, "snapshot_reach_modes", None)
+        if callable(modes_fn):
+            modes = tuple(modes_fn())
+            if modes and modes != ("walk",):
+                params["reach_modes"] = list(modes)
         return self._invoke("fetch_snapshot", params, month, lambda: self.inner.fetch_snapshot(site, month))
 
     # ---- 3 组能力（可选直接调用，同样走缓存）----

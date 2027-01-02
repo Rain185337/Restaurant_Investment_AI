@@ -260,11 +260,16 @@ class _State:
     fixed_total: float
     rent: float
     material_rate: float
-    other_variable_rate: float  # 税费 + 平台佣金 + 品牌权益金
+    other_variable_rate: float  # 税费 + 平台佣金 + 品牌权益金（双渠道下含单均外卖包材率）
+    effective_aov: Optional[float] = None  # 双渠道有营收区间时 = 堂食客单价 × 渠道加权系数
 
     @property
     def variable_rate(self) -> float:
         return self.material_rate + self.other_variable_rate
+
+    @property
+    def break_even_aov(self) -> float:
+        return self.effective_aov if self.effective_aov is not None else self.average_order_value
 
 
 @dataclass
@@ -428,7 +433,7 @@ def _evaluate(state: _State, ramp: Sequence[float]) -> _Outcome:
     net_profit = state.monthly_revenue - total_cost
     margin = net_profit / state.monthly_revenue if state.monthly_revenue > 0 else 0.0
     break_even_daily, break_even_rounded, break_even_monthly = _break_even(
-        state.fixed_total, variable_rate, state.average_order_value, state.days
+        state.fixed_total, variable_rate, state.break_even_aov, state.days
     )
     return _Outcome(
         daily_customers=state.daily_customers,
@@ -556,11 +561,25 @@ def _channel_cost_context(
     delivery_orders = total_orders * share * bike
     commission = delivery_revenue * commission_rate
     packaging_extra = delivery_orders * packaging_per_order
-    effective_commission_rate = commission / revenue if revenue > 0 else commission_rate
+    effective_commission_rate = (
+        commission / revenue
+        if revenue > 0
+        else delivery_revenue_share * commission_rate
+    )
+    effective_packaging_rate = (
+        packaging_extra / revenue
+        if revenue > 0
+        else (
+            (share * bike * packaging_per_order) / (float(average_order_value) * denom)
+            if average_order_value > 0 and denom > 0
+            else 0.0
+        )
+    )
     return {
         "delivery_share": share,
         "delivery_aov_multiplier": mult,
         "bike_reach_factor": bike,
+        "revenue_per_demand": denom,
         "delivery_commission_rate": commission_rate,
         "packaging_cost_per_order": packaging_per_order,
         "delivery_revenue": delivery_revenue,
@@ -569,6 +588,7 @@ def _channel_cost_context(
         "commission": commission,
         "packaging_extra": packaging_extra,
         "effective_commission_rate": effective_commission_rate,
+        "effective_packaging_rate": effective_packaging_rate,
     }
 
 
@@ -630,14 +650,11 @@ def _build_monthly_items(
             note = ""
             source = _item_source(cp, label=label)
             if key == "monthly_packaging" and channel_ctx is not None:
-                if fixed_costs is not None and "monthly_packaging" in fixed_costs:
-                    amount = float(fixed_costs["monthly_packaging"])
-                else:
-                    amount = amount + channel_ctx["packaging_extra"]
+                amount = float(cp.monthly_packaging) + channel_ctx["packaging_extra"]
                 note = (
                     f"固定包材 {float(cp.monthly_packaging):,.2f} 元 + 外卖 "
                     f"{channel_ctx['delivery_orders']:,.0f} 单/月 × "
-                    f"{channel_ctx['packaging_cost_per_order']:.2f} 元/单"
+                    f"{channel_ctx['packaging_cost_per_order']:.2f} 元/单（外卖包材随单量变动）"
                 )
                 source = _item_source(
                     cp, label=label, formula="口径：包材耗材 = 固定包材 + 外卖单量 × 单均包材"
@@ -757,9 +774,13 @@ def _variant_state(state: _State, key: str, value: float) -> _State:
         multiplier = (
             value / state.average_order_value if state.average_order_value > 0 else 0.0
         )
+        new_eff_aov = (
+            state.effective_aov * multiplier if state.effective_aov is not None else None
+        )
         return replace(
             state,
             average_order_value=value,
+            effective_aov=new_eff_aov,
             monthly_revenue=state.monthly_revenue * multiplier,
         )
     if key == "monthly_rent":
@@ -966,6 +987,7 @@ def compute(
         ranges = validate_revenue_inputs(revenue_inputs)
 
     days = float(cp.operating_days_per_month)
+    effective_aov: Optional[float] = None
     if ranges is not None:
         average_order_value = ranges["average_order_value"][level]
         if "monthly_revenue" in ranges:
@@ -996,11 +1018,18 @@ def compute(
 
     fixed_costs = _fixed_costs(cp, depreciation)
     # P1-1：双渠道成本联动（未开启 channel_model 时 channel_ctx=None，旧路径 0 变化）
+    # 外卖单均包材费属于随单量线性变动的成本，计入变动成本率而非固定月成本，
+    # 保证三情景、保本点、淡旺季现金流、蒙特卡洛与逆向保本口径完全自洽。
     channel_ctx = _channel_cost_context(cp, monthly_revenue, average_order_value)
-    if channel_ctx is not None:
-        fixed_costs["monthly_packaging"] = float(fixed_costs["monthly_packaging"]) + channel_ctx[
-            "packaging_extra"
-        ]
+    if channel_ctx is not None and ranges is not None and "monthly_revenue" in ranges:
+        # 双渠道下 monthly_revenue = daily_customers × aov × days × revenue_per_demand，
+        # 保留与 RevenueEstimate.daily_customers 同一口径的日客流，并以等效客单价算保本点。
+        daily_customers = ranges["daily_customers"][level]
+        effective_aov = (
+            monthly_revenue / (daily_customers * days)
+            if daily_customers > 0 and days > 0
+            else average_order_value * channel_ctx["revenue_per_demand"]
+        )
     fixed_total = float(sum(fixed_costs.values()))
 
     ramp, ramp_warnings = _resolve_ramp(cp)
@@ -1011,9 +1040,13 @@ def compute(
         if channel_ctx is not None
         else float(cp.platform_commission_rate)
     )
+    packaging_component = (
+        float(channel_ctx["effective_packaging_rate"]) if channel_ctx is not None else 0.0
+    )
     state = _State(
         daily_customers=daily_customers,
         average_order_value=average_order_value,
+        effective_aov=effective_aov,
         days=days,
         monthly_revenue=monthly_revenue,
         initial_total=initial_total,
@@ -1022,6 +1055,7 @@ def compute(
         material_rate=float(cp.material_cost_ratio),
         other_variable_rate=float(cp.tax_rate)
         + commission_component
+        + packaging_component
         + float(cp.franchise_royalty_rate),
     )
     outcome = _evaluate(state, ramp)

@@ -2107,8 +2107,21 @@ def estimate(
             note=f"{daily_rv.note or ''} × 微观曝光温和修正 {exp_factor:.3f}".strip(" ×"),
             digits=2,
         )
-        if capture_rate_rv is not None and field_info.get("daily_meta"):
-            pass
+        if capture_rate_rv is not None:
+            cap_index = _to_float(cal_info.get("capture_index"))
+            if cap_index is not None and cap_index > 0:
+                capture_rate_rv = _make_range(
+                    daily_rv.low / cap_index,
+                    daily_rv.base / cap_index,
+                    daily_rv.high / cap_index,
+                    unit="人/指数单位",
+                    source=cal_info.get("source"),
+                    note=str(
+                        cal_info.get("capture_note")
+                        or "隐含每单位指数对应进店客流 = 日客流区间 ÷ 候选点客流指数"
+                    ),
+                    digits=4,
+                )
     audience_fit = {**audience_fit, "applied": bool(aud_applied), "applied_factor": aud_factor}
     daily_info = {
         "range": daily_rv,
@@ -2122,6 +2135,32 @@ def estimate(
     }
 
     # ---- P1-1：门店产能上限诊断（默认只读诊断；cap_at_capacity=True 时才封顶日客流）----
+    # 双渠道开启时，实际日总单量 = daily_rv × ((1 - share) + share × bike_reach_factor)；
+    # 按实际日总单量检查并封顶，确保 cap_at_capacity=True 下 total_daily_orders 严格 ≤ Q_max。
+    orders_multiplier = 1.0
+    if channel_cfg_norm.get("enabled"):
+        bike_for_cap = channels_mod.compute_bike_reach_factor(
+            snap,
+            reference_km2=channel_cfg_norm["bike_area_reference_km2"],
+            minutes=channel_cfg_norm["bike_minutes"],
+        )
+        share_cap = float(channel_cfg_norm.get("delivery_share") or 0.0)
+        orders_multiplier = (1.0 - share_cap) + share_cap * float(bike_for_cap["factor"])
+        if orders_multiplier <= 0:
+            orders_multiplier = 1.0
+    if abs(orders_multiplier - 1.0) > 1e-9:
+        effective_orders_rv = _make_range(
+            daily_rv.low * orders_multiplier,
+            daily_rv.base * orders_multiplier,
+            daily_rv.high * orders_multiplier,
+            unit="单/日",
+            source=daily_rv.source,
+            note=daily_rv.note or "",
+            digits=2,
+        )
+    else:
+        effective_orders_rv = daily_rv
+
     capacity_overrides = par_extras.get("capacity") if isinstance(par_extras.get("capacity"), Mapping) else None
     capacity_limit = channels_mod.compute_capacity_limit(
         par.store_area,
@@ -2130,7 +2169,7 @@ def estimate(
         overrides=capacity_overrides,
     )
     capacity_info = channels_mod.evaluate_capacity(
-        daily_rv,
+        effective_orders_rv,
         capacity_limit,
         cap_at_capacity=bool(channel_cfg_norm.get("cap_at_capacity")),
         source=daily_rv.source,
@@ -2138,9 +2177,47 @@ def estimate(
     warnings.extend(capacity_info["warnings"])
     if bool(channel_cfg_norm.get("cap_at_capacity")) and capacity_info.get("available"):
         qmax = float(capacity_info["max_daily_orders"])
-        daily_rv = channels_mod.cap_daily_range(
-            daily_rv, qmax, source=daily_rv.source, note=daily_rv.note
-        )
+        if abs(orders_multiplier - 1.0) > 1e-9:
+            # 截断后确保 evaluate_channels 输出的 total_daily_orders = daily_rv × orders_multiplier ≤ Q_max
+            demand_cap = qmax / orders_multiplier
+            raw_low = min(float(daily_rv.low), demand_cap)
+            raw_base = min(float(daily_rv.base), demand_cap)
+            raw_high = min(float(daily_rv.high), demand_cap)
+            # 向下按两位小数取整，避免浮点四舍五入后乘 orders_multiplier 略超 Q_max
+            cap_low = math.floor(raw_low * 100.0 + 1e-9) / 100.0
+            cap_base = math.floor(raw_base * 100.0 + 1e-9) / 100.0
+            cap_high = math.floor(raw_high * 100.0 + 1e-9) / 100.0
+            capped_flag = any(
+                float(v) > demand_cap + 1e-9
+                for v in (daily_rv.low, daily_rv.base, daily_rv.high)
+            )
+            suffix = (
+                f"；受门店面积/人力产能上限封顶（总单量 Q_max={qmax:,.2f} 单/日）"
+                if capped_flag
+                else ""
+            )
+            daily_rv = RangeValue(
+                cap_low,
+                cap_base,
+                cap_high,
+                unit=daily_rv.unit or "人/日",
+                source=daily_rv.source,
+                note=(daily_rv.note or "") + suffix,
+            )
+            capacity_info["capped_daily_range"] = {
+                "low": round(cap_low * orders_multiplier, 2),
+                "base": round(cap_base * orders_multiplier, 2),
+                "high": round(cap_high * orders_multiplier, 2),
+            }
+        else:
+            daily_rv = channels_mod.cap_daily_range(
+                daily_rv, qmax, source=daily_rv.source, note=daily_rv.note
+            )
+            capacity_info["capped_daily_range"] = {
+                "low": daily_rv.low,
+                "base": daily_rv.base,
+                "high": daily_rv.high,
+            }
         daily_info["range"] = daily_rv
         if capture_rate_rv is not None:
             cap_index = _to_float(cal_info.get("capture_index"))
@@ -2155,11 +2232,6 @@ def estimate(
                     digits=4,
                 )
                 daily_info["capture_rate"] = capture_rate_rv
-        capacity_info["capped_daily_range"] = {
-            "low": daily_rv.low,
-            "base": daily_rv.base,
-            "high": daily_rv.high,
-        }
 
     aov_info = _compute_aov(
         snapshot=snap,

@@ -1185,6 +1185,11 @@ def render() -> None:
                 f"（警戒线 25% / 40%）；首年流动资金击穿概率 **{float(mc.get('cash_crunch_prob') or 0):.1%}**"
                 f"（警戒线 30% / 50%）。"
             )
+            rec_prob = mc.get("recoverable_prob")
+            if rec_prob is None:
+                rec_prob = max(0.0, 1.0 - float(mc.get("unrecoverable_prob") or 0.0))
+            ov_p50 = mc.get("payback_overall_p50")
+            ov_p90 = mc.get("payback_overall_p90")
             mc_rows = [
                 [
                     "稳态月净利 P10 / P50 / P90",
@@ -1197,7 +1202,12 @@ def render() -> None:
                 ],
                 ["首年累计经营亏损概率", f"{float(mc.get('first_year_loss_prob') or 0):.1%}"],
                 [
-                    "回本周期 P50 / P90（月）",
+                    "回本周期 P50 / P90（全样本，月）",
+                    f"{ov_p50 if ov_p50 is not None else '不可回本'} / "
+                    f"{ov_p90 if ov_p90 is not None else '不可回本'}",
+                ],
+                [
+                    f"回本周期 P50 / P90（仅可回本样本，占比 {float(rec_prob):.1%}，月）",
                     f"{mc.get('payback_p50') if mc.get('payback_p50') is not None else '—'} / "
                     f"{mc.get('payback_p90') if mc.get('payback_p90') is not None else '—'}",
                 ],
@@ -1233,7 +1243,9 @@ def render() -> None:
 
         if season_cfg:
             try:
-                timeline = flows.cashflow_timeline_for(effective_params, calc, est)
+                timeline = flows.cashflow_timeline_for(
+                    effective_params, calc, est, profile=profile
+                )
             except Exception as exc:
                 timeline = None
                 st.warning(f"淡旺季现金流模拟失败（不影响上方确定性测算）：{exc}")

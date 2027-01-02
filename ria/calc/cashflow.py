@@ -196,7 +196,13 @@ def simulate_cashflow_timeline(
                     "net_cashflow": round(net_cashflow, 2),
                     "cumulative_operating": round(cumulative_operating, 2),
                     "cumulative_cashflow": round(cumulative_total, 2),
-                    "payback_hit": bool(payback_month is not None and month <= payback_month < month + 1),
+                    "payback_hit": bool(
+                        payback_month is not None
+                        and (
+                            (payback_month == 0.0 and month == 1)
+                            or (month - 1 < payback_month <= month)
+                        )
+                    ),
                 }
             )
         if month > horizon and payback_month is not None:

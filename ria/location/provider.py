@@ -285,6 +285,13 @@ class BaseLocationProvider:
         """
         raise NotImplementedError
 
+    def snapshot_reach_modes(self) -> tuple[str, ...]:
+        """当前 fetch_snapshot 实际请求的可达圈模式（供缓存键区分 walk vs walk+bike 等）。"""
+        modes = list(_reach_modes_from_env())
+        if self.is_mock and "bike" not in modes:
+            modes.append("bike")
+        return tuple(dict.fromkeys(modes))
+
     # ---- 编排：一次取齐快照 ----
     def fetch_snapshot(self, site: SiteSpec, month: str) -> SiteSnapshot:
         """取点位月级快照：常驻客群 + 三档日型客流 + 小时客流 + 竞争 + 可达圈。"""
@@ -344,9 +351,7 @@ class BaseLocationProvider:
         #   P1-1：mock 示例夹具自带 reach.bike，离线模式默认一并返回骑行可达圈（零网络/零积分）；
         #   真实 MCP 仍仅在 RIA_LOCATION_REACH_MODES 包含 bike 时查询，不强制增加 MCP 调用。
         reach_block: dict[str, Any] = {}
-        reach_modes = list(_reach_modes_from_env())
-        if self.is_mock and "bike" not in reach_modes:
-            reach_modes.append("bike")
+        reach_modes = list(self.snapshot_reach_modes())
         for mode in reach_modes:
             try:
                 res_reach = self.reach(site, minutes=DEFAULT_REACH_MINUTES, mode=mode)

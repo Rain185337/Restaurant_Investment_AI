@@ -1256,6 +1256,15 @@ def _build_scenarios_section(
             val = monte_carlo.get(key)
             return f"{float(val) * 100:.1f}%" if isinstance(val, (int, float)) and not isinstance(val, bool) else "—"
 
+        overall_p50 = monte_carlo.get("payback_overall_p50")
+        overall_p90 = monte_carlo.get("payback_overall_p90")
+        rec_prob = monte_carlo.get("recoverable_prob")
+        if rec_prob is None:
+            rec_prob = max(0.0, 1.0 - float(monte_carlo.get("unrecoverable_prob") or 0.0))
+        overall_pb_text = (
+            f"{_mc_num('payback_overall_p50') if overall_p50 is not None else '不可回本'} / "
+            f"{_mc_num('payback_overall_p90') if overall_p90 is not None else '不可回本'}"
+        )
         mc_rows = [
             ["模拟次数 / 随机种子", f"{monte_carlo.get('n_trials')} 次 / seed={monte_carlo.get('seed')}", mc_tag],
             [
@@ -1271,7 +1280,12 @@ def _build_scenarios_section(
             ],
             ["首年累计经营亏损概率", _mc_pct("first_year_loss_prob"), mc_tag],
             [
-                "回本周期 P50 / P90（月）",
+                "回本周期 P50 / P90（全样本，月）",
+                overall_pb_text,
+                mc_tag,
+            ],
+            [
+                f"回本周期 P50 / P90（仅可回本样本，占比 {float(rec_prob) * 100:.1f}%，月）",
                 f"{_mc_num('payback_p50')} / {_mc_num('payback_p90')}",
                 mc_tag,
             ],
@@ -1283,9 +1297,10 @@ def _build_scenarios_section(
             ],
             ["首年流动资金击穿概率", _mc_pct("cash_crunch_prob"), mc_tag],
         ]
+        n_trials_int = int(monte_carlo.get("n_trials") or 0)
         tables.append(
             _table(
-                "概率压力测试（蒙特卡洛 2,000 次模拟）",
+                f"概率压力测试（蒙特卡洛 {n_trials_int:,} 次模拟）",
                 ["指标", "结果", "来源"],
                 mc_rows,
                 note="模拟概率基于所设分布假设（日客流/客单价/食材成本率/初始投入超支/外卖占比联合抽样），不是真实发生概率，也不构成投资建议。",
@@ -2040,6 +2055,10 @@ def build_report(
             channel_summary = revenue_obj.extra["channels"]
         if isinstance(revenue_obj.extra.get("field_audit"), Mapping):
             field_audit_info = revenue_obj.extra["field_audit"]
+    if not category_key and getattr(profile, "category", None):
+        from ria.revenue import channels as channels_mod
+
+        category_key = channels_mod.resolve_category_key(getattr(profile, "category", None))
     mc_cfg = config.get("monte_carlo") if isinstance(config, Mapping) else {}
     mc_enabled = bool((mc_cfg or {}).get("enabled_default", True))
     params_mc = params.extras.get("monte_carlo") if isinstance(params.extras, Mapping) else None
@@ -2060,9 +2079,21 @@ def build_report(
             monte_carlo = None
     cashflow_timeline: Optional[Mapping[str, Any]] = None
     season_cfg = params.extras.get("seasonality") if isinstance(params.extras, Mapping) else None
-    if isinstance(season_cfg, Mapping) and (
-        season_cfg.get("enabled") or "opening_month" in season_cfg or "curve" in season_cfg
-    ):
+    season_raw_enabled = season_cfg.get("enabled") if isinstance(season_cfg, Mapping) else None
+    season_active = isinstance(season_cfg, Mapping) and bool(season_cfg) and (
+        (
+            season_raw_enabled
+            if isinstance(season_raw_enabled, bool)
+            else (
+                str(season_raw_enabled).strip().lower() in ("1", "true", "yes", "on", "y", "是", "开启")
+                if isinstance(season_raw_enabled, str)
+                else bool(season_raw_enabled)
+            )
+        )
+        if season_raw_enabled is not None
+        else ("opening_month" in season_cfg or "curve" in season_cfg)
+    )
+    if season_active:
         try:
             cashflow_timeline = simulate_cashflow_timeline(
                 calc_obj, params, category_key=category_key

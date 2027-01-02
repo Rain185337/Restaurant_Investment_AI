@@ -884,6 +884,22 @@ def _risk_capacity(
     ]
 
 
+def _is_seasonality_enabled(season_cfg: Any) -> bool:
+    """判断 seasonality 配置是否启用：显式 ``enabled`` 优先，未填时有 opening_month/curve 视为启用。"""
+    if not isinstance(season_cfg, Mapping) or not season_cfg:
+        return False
+    raw_enabled = season_cfg.get("enabled")
+    if raw_enabled is not None:
+        if isinstance(raw_enabled, bool):
+            return raw_enabled
+        if isinstance(raw_enabled, (int, float)):
+            return float(raw_enabled) != 0.0
+        if isinstance(raw_enabled, str):
+            return raw_enabled.strip().lower() in ("1", "true", "yes", "on", "y", "是", "开启")
+        return bool(raw_enabled)
+    return "opening_month" in season_cfg or "curve" in season_cfg
+
+
 def _risk_seasonal_cashflow(
     calc: CalcResult,
     revenue: Optional[RevenueEstimate],
@@ -894,9 +910,7 @@ def _risk_seasonal_cashflow(
     """P1-1/AC-3：淡旺季 + 爬坡期最大累计经营现金缺口超过流动资金 → SEASONAL_CASH_CRUNCH。"""
     extras = params.extras if isinstance(params.extras, Mapping) else {}
     season_cfg = extras.get("seasonality")
-    if not isinstance(season_cfg, Mapping):
-        return []
-    if not (season_cfg.get("enabled") or "opening_month" in season_cfg or "curve" in season_cfg):
+    if not _is_seasonality_enabled(season_cfg):
         return []
     try:
         from ria.calc.cashflow import simulate_cashflow_timeline
@@ -987,10 +1001,13 @@ def _risk_monte_carlo(
             return []
         try:
             from ria.calc.montecarlo import run_monte_carlo
+            from ria.revenue import channels as channels_mod
 
             category_key = None
             if revenue is not None and isinstance(revenue.extra, Mapping):
                 category_key = revenue.extra.get("category_key")
+            if not category_key and getattr(profile, "category", None):
+                category_key = channels_mod.resolve_category_key(getattr(profile, "category", None))
             result = run_monte_carlo(
                 calc,
                 revenue,

@@ -653,14 +653,20 @@ def field_audit_preview(
     snapshot: Optional[SiteSnapshot] = None,
     *,
     store_type: Optional[str] = None,
+    params: Optional[CostParams] = None,
 ) -> Optional[dict[str, Any]]:
     """实地踩点回填的诊断预览（物业/曝光/区间，供界面展示；不改变测算状态）。"""
     if not raw:
         return None
     key = _category_key(profile)
     st = store_type or getattr(profile, "store_type", None) or ""
+    channel_override = None
+    if isinstance(params, CostParams) and isinstance(params.extras, Mapping):
+        channel_override = params.extras.get("channel_model")
+    if channel_override is None and snapshot is not None and isinstance(snapshot.extra, Mapping):
+        channel_override = snapshot.extra.get("channel_model")
     cfg = channels.normalize_channel_model_overrides(
-        (snapshot.extra or {}).get("channel_model") if snapshot is not None else None,
+        channel_override,
         store_type=st,
         category_key=key,
     )
@@ -684,6 +690,8 @@ def monte_carlo_for(
     category_key = None
     if est is not None and isinstance(getattr(est, "extra", None), Mapping):
         category_key = est.extra.get("category_key")
+    if not category_key and getattr(profile, "category", None):
+        category_key = _category_key(profile)
     return run_monte_carlo(
         calc, est, params, profile=profile, n_trials=n_trials, category_key=category_key
     )
@@ -693,6 +701,8 @@ def cashflow_timeline_for(
     params: CostParams,
     calc: CalcResult,
     est: Optional[RevenueEstimate] = None,
+    *,
+    profile: Any = None,
 ) -> dict[str, Any]:
     """测算页/报告共用的淡旺季 + 爬坡现金流时间轴（需 params.extras["seasonality"] 已启用）。"""
     from ria.calc.cashflow import simulate_cashflow_timeline
@@ -700,6 +710,8 @@ def cashflow_timeline_for(
     category_key = None
     if est is not None and isinstance(getattr(est, "extra", None), Mapping):
         category_key = est.extra.get("category_key")
+    if not category_key and getattr(profile, "category", None):
+        category_key = _category_key(profile)
     return simulate_cashflow_timeline(calc, params, category_key=category_key)
 
 

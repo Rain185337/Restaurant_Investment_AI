@@ -157,3 +157,41 @@ def test_p1_field_audit_channels_seasonality_mc_ui_and_report():
         "淡旺季与爬坡期现金流（P1-1）",
     ):
         assert keyword in report_page, f"报告页缺少：{keyword}"
+
+
+def test_p1_switching_site_clears_field_audit_from_params():
+    """回归（P1 复核 Bug 3）：A 点保存的实地踩点一票否决不得通过 ria_params 污染 B 点。"""
+    at = new_app().run()
+    assert_clean(at, "启动")
+    run_dialogue_to_plan(at)
+    run_location_mock_mall(at)
+
+    # 在点位 A（商场店）录入不可整改消防硬伤 + 过路客流 5000
+    at.selectbox(key="loc_fa_prop_fire_safety").set_value("fail_blocking").run()
+    at.number_input(key="loc_fa_footfall").set_value(5000.0).run()
+    at.button(key="loc_fa_save_btn").click().run()
+    assert_clean(at, "保存 A 点实地踩点")
+    assert at.session_state["ria_params"].extras.get("field_audit") is not None
+
+    # 切换到点位 B（社区店）并重新查询快照
+    cands = at.session_state["ria_candidates"]
+    site_b = [s for s in cands if s.id != at.session_state["ria_site"].id][0]
+    at.selectbox(key="loc_candidate_select").set_value(site_b.id).run()
+    at.button(key="loc_select_btn").click().run()
+    assert_clean(at, "切换到 B 点")
+    # 切换候选点即应清除 ria_field_audit 与 ria_params.extras["field_audit"]
+    assert at.session_state.get("ria_field_audit") is None
+    assert "field_audit" not in (at.session_state["ria_params"].extras or {})
+
+    at.button(key="loc_fetch_btn").click().run()
+    assert_clean(at, "查询 B 点快照")
+    assert "field_audit" not in (at.session_state["ria_snapshot"].extra or {})
+    assert "field_audit" not in (at.session_state["ria_params"].extras or {})
+
+    # 进入测算页验证 B 点未被 A 点污染
+    goto_view(at, "测算与方案对比")
+    assert_clean(at, "进入 B 点测算页")
+    est_b = at.session_state["ria_revenue"]
+    assert est_b is not None
+    assert est_b.calibration != "field_audit"
+    assert "PROPERTY_COMPLIANCE_BLOCK" not in texts(at)

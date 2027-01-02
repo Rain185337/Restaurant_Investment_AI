@@ -249,7 +249,19 @@ def required_daily_customers_for_target(
     if q_current is None and rates["revenue"] > 0 and aov and aov > 0 and rates["days"] > 0:
         q_current = rates["revenue"] / (aov * rates["days"])
 
-    denom = rates["days"] * (aov or 0.0) * rates["contribution_rate"]
+    # 双渠道（堂食 + 外卖）开启时，单位日客流对应的有效营收 = 堂食客单价 × 渠道加权系数
+    # （即 monthly_revenue ÷ (daily_customers × days)），确保目标回本客流与安全边际同口径。
+    effective_aov = aov
+    if q_current is not None and q_current > 0 and rates["revenue"] > 0 and rates["days"] > 0:
+        effective_aov = rates["revenue"] / (q_current * rates["days"])
+    elif aov is not None and aov > 0 and rev_obj is not None:
+        rev_channels = (rev_obj.extra or {}).get("channels") if isinstance(rev_obj.extra, Mapping) else None
+        if isinstance(rev_channels, Mapping) and rev_channels.get("enabled"):
+            rpd = _fnum(rev_channels.get("revenue_per_demand"))
+            if rpd is not None and rpd > 0:
+                effective_aov = aov * rpd
+
+    denom = rates["days"] * (effective_aov or 0.0) * rates["contribution_rate"]
     q_target: Optional[float] = None
     if denom > 0 and target > 0:
         q_target = (rates["fixed_total"] + rates["initial_total"] / target) / denom
@@ -417,14 +429,23 @@ def evaluate_franchise_claim(
     claimed_payback = _fnum(claim.get("payback_months"))
     source_note = str(claim.get("source_note") or "").strip()
     if claimed_monthly is None and claimed_daily is not None:
-        aov = None
-        if rev_obj is not None:
-            aov = float(rev_obj.average_order_value.base)
-        if aov is None or aov <= 0:
-            aov = float(params_obj.average_order_value or 0.0) or None
-        rates = _effective_rates(calc_obj, params_obj)
-        if aov is not None and aov > 0:
-            claimed_monthly = claimed_daily * aov * rates["days"]
+        if (
+            rev_obj is not None
+            and float(rev_obj.daily_customers.base or 0.0) > 0
+            and float(rev_obj.monthly_revenue.base or 0.0) > 0
+        ):
+            claimed_monthly = claimed_daily * (
+                float(rev_obj.monthly_revenue.base) / float(rev_obj.daily_customers.base)
+            )
+        else:
+            aov = None
+            if rev_obj is not None:
+                aov = float(rev_obj.average_order_value.base)
+            if aov is None or aov <= 0:
+                aov = float(params_obj.average_order_value or 0.0) or None
+            rates = _effective_rates(calc_obj, params_obj)
+            if aov is not None and aov > 0:
+                claimed_monthly = claimed_daily * aov * rates["days"]
     if claimed_monthly is None and claimed_payback is None and claimed_daily is None:
         return {"provided": False}
 
