@@ -62,6 +62,7 @@ from ria.report.reverse_stress import (
 )
 from ria.report.risks import classify_risk_tiers, defaults_used_flag, evaluate_risks
 from ria.calc.cashflow import simulate_cashflow_timeline
+from ria.calc.lifecycle import simulate_lifecycle_cashflow
 from ria.calc.montecarlo import run_monte_carlo
 from ria.report.rules import apply_profile_rules
 
@@ -1321,6 +1322,91 @@ def _build_scenarios_section(
     )
 
 
+def _build_lifecycle_section(
+    lifecycle: Optional[Mapping[str, Any]],
+    index: _SourceIndex,
+) -> Optional[ReportSection]:
+    """P2-2 租约与加盟合同生命周期章节（仅在启用合同时输出）。"""
+    if not isinstance(lifecycle, Mapping) or not lifecycle.get("enabled"):
+        return None
+    src = lifecycle.get("source")
+    if src is None:
+        src = SourceRef.assumption("租约与加盟合同生命周期现金流（config/contract_rules.yaml）")
+    tag = index.add(src)
+    term = int(lifecycle.get("lease_term_months") or 0)
+    payback = lifecycle.get("lifecycle_payback_month")
+    ratio = lifecycle.get("lease_coverage_ratio")
+    post = lifecycle.get("post_payback_profit_months")
+    irr = lifecycle.get("irr_annual")
+    rows = [
+        ["租期 / 装修期 / 免租期（月）", f"{term} / {float(lifecycle.get('pre_open_decoration_months') or 0):g} / {float(lifecycle.get('rent_free_months') or 0):g}", tag],
+        ["年租金递增率 / 营业额抽成率", f"{float(lifecycle.get('annual_escalation_rate') or 0):.1%} / {float(lifecycle.get('percentage_rent_rate') or 0):.1%}", tag],
+        ["开业前空烧（装修期超免租期租金 + 物业费）", f"{fmoney(lifecycle.get('pre_open_cash_burn'))}（其中租金 {fmoney(lifecycle.get('pre_open_rent_burn'))}）", tag],
+        [
+            "生命周期真实回本 / 租期覆盖比",
+            (
+                (f"{float(payback):.2f} 个月" if payback is not None else f"{int(lifecycle.get('lease_term_months') or 0)} 个月内不可回本")
+                + f" / {float(ratio):.2f}" if ratio is not None else " / —"
+            ),
+            tag,
+        ],
+        [
+            "回本后剩余盈利窗口",
+            f"{float(post or 0):.2f} 个月" + ("" if lifecycle.get("payback_within_lease") else "（租期内尚未回本）"),
+            tag,
+        ],
+        ["租期累计净收益（不含 / 含期末退押金）", f"{fmoney(lifecycle.get('lease_term_net_profit'))} / {fmoney(lifecycle.get('lease_term_net_profit_with_deposit'))}", tag],
+        ["期末累计现金流（不含 / 含退押金）", f"{fmoney(lifecycle.get('ending_cashflow'))} / {fmoney(lifecycle.get('ending_cashflow_with_deposit'))}", tag],
+        ["NPV / 年化 IRR", f"{fmoney(lifecycle.get('npv'))} / " + (f"{float(irr):.1%}" if irr is not None else "—"), tag],
+        ["峰值总资金需求（含开业前空烧与经营谷底）", f"{fmoney(lifecycle.get('peak_total_cash_need'))}（经营谷底缺口 {fmoney(lifecycle.get('peak_operating_deficit'))}）", tag],
+    ]
+    tables = [
+        _table(
+            "租约与加盟合同生命周期现金流（P2-2）",
+            ["指标", "结果", "来源"],
+            rows,
+            note=str(lifecycle.get("payback_note") or "") + "；租金递增/免租/抽成/续约/翻新/淡旺季逐月推算，不构成承诺，需按真实合同条款核实。",
+        )
+    ]
+    annual = lifecycle.get("annual_summaries")
+    if isinstance(annual, list) and annual:
+        annual_rows = []
+        for row in annual[:12]:
+            if not isinstance(row, Mapping):
+                continue
+            annual_rows.append([
+                f"第 {int(row.get('year_number') or 0)} 年",
+                f"{int(row.get('months') or 0)} 个月",
+                fmoney(row.get("revenue")),
+                fmoney(row.get("rent_paid")),
+                fmoney(row.get("net_cashflow")),
+                (f"{float(row.get('profit_margin')) * 100:.1f}%" if row.get("profit_margin") is not None else "—"),
+            ])
+        if annual_rows:
+            tables.append(
+                _table(
+                    "租约生命周期年度汇总",
+                    ["年度", "月数", "营收", "租金及物业", "经营净现金流", "净利率"],
+                    annual_rows,
+                    note="年度净现金流为经营现金流口径（未扣初始投入，未含期末退押金）；超过 12 年时仅展示前 12 年。",
+                )
+            )
+    body = (
+        f"已启用租约/加盟合同生命周期（租期 {term} 个月）："
+        f"{soften_absolute_wording(str(lifecycle.get('payback_note') or ''))}；"
+        f"NPV {fmoney(lifecycle.get('npv'))} 元，年化 IRR "
+        + (f"{float(irr):.1%}" if irr is not None else "—（现金流全负或不存在有效实根）")
+        + "。合同条款（免租期、递增率、抽成取高、续约费、翻新与押金退还）均会改变回本与安全垫，请以真实合同文本核实后再决策。"
+    )
+    return ReportSection(
+        key="lifecycle_cashflow",
+        title="租约与加盟合同生命周期（P2-2）",
+        body=body,
+        level=2,
+        tables=tables,
+    )
+
+
 def _build_sensitivity_section(
     calc: CalcResult, index: _SourceIndex, config: Mapping[str, Any]
 ) -> ReportSection:
@@ -1559,6 +1645,307 @@ def _build_comparison_section(
         body="\n\n".join(body_parts),
         level=2,
         tables=[_table("方案对比", headers, rows)],
+    )
+
+
+def _ranking_from_comparison(
+    comparisons: ComparisonResult,
+    profile: Optional[UserProfile],
+) -> Optional[Mapping[str, Any]]:
+    """从多版本对比（>=2 列）构造简化的候选排序（仅用于报告摘要展示）。
+
+    完整的多点位评估应通过 ``ria.ui.flows.screen_sites`` 生成 site_ranking 传入；
+    这里仅提取对比表中的初始投入/月净利/回本三列做轻量排序，门禁统一标记为
+    ``blue_verify_first``（对比表快照不含完整风险门禁信息，提示先核实）。
+    """
+    if comparisons is None or len(comparisons.columns or []) < 2:
+        return None
+    site_named = sum(
+        1
+        for col in (comparisons.columns or [])
+        if isinstance(getattr(col, "meta", None), Mapping) and str(col.meta.get("site_name") or "").strip()
+    )
+    if site_named < 2:
+        return None
+    try:
+        from ria.report.ranking import rank_candidates
+
+        def _row_value(key: str) -> list[Any]:
+            row = comparisons.get_row(key)
+            return list(row.values) if row is not None else []
+
+        inv = _row_value("initial_investment")
+        profit = _row_value("monthly_net_profit_range")
+        payback = _row_value("payback_months")
+        candidates: list[dict[str, Any]] = []
+        for idx, col in enumerate(comparisons.columns):
+            def _num(seq: list[Any], i: int) -> Optional[float]:
+                if i >= len(seq):
+                    return None
+                val = seq[i]
+                if isinstance(val, RangeValue):
+                    val = val.base
+                if isinstance(val, bool):
+                    return None
+                try:
+                    return float(val)
+                except (TypeError, ValueError):
+                    return None
+
+            init_val = _num(inv, idx) or 0.0
+            profit_val = _num(profit, idx)
+            payback_val = _num(payback, idx)
+            calc = CalcResult(
+                total_initial_investment=float(init_val),
+                monthly_net_profit=float(profit_val or 0.0),
+                monthly_revenue=0.0,
+                monthly_total_cost=0.0,
+                payback_months=payback_val,
+            )
+            candidates.append(
+                {
+                    "candidate_id": col.id or f"col-{idx + 1}",
+                    "label": col.label or col.plan_name or col.id or f"候选 {idx + 1}",
+                    "profile": profile or UserProfile(),
+                    "calc": calc,
+                    "gate": {"gate_status": "blue_verify_first"},
+                }
+            )
+        ranked = rank_candidates(candidates, profile, config={"site_ranking": {}})
+        ranked = dict(ranked)
+        ranked["derived_from_comparison"] = True
+        ranked["disclaimer"] = (
+            "本排序由方案对比快照简化提取（仅初始投入/月净利/回本三项），未纳入完整门禁与蒙特卡洛详情，"
+            "仅作条件式优先级提示；请使用「多候选点位一键批量筛选」生成完整排序后再决策。"
+        )
+        return ranked
+    except Exception:
+        return None
+
+
+def _build_ranking_section(
+    site_ranking: Optional[Mapping[str, Any]],
+    index: _SourceIndex,
+) -> Optional[ReportSection]:
+    """P2-1 多候选点位综合筛选与帕累托前沿章节。"""
+    if not isinstance(site_ranking, Mapping):
+        return None
+    rows_raw = site_ranking.get("ranking")
+    if not isinstance(rows_raw, list) or not rows_raw:
+        rows_raw = site_ranking.get("candidates") if isinstance(site_ranking.get("candidates"), list) else []
+    if not rows_raw:
+        return None
+    src = SourceRef.assumption(
+        "多候选点位加权排序与帕累托前沿（config/profile_rules.yaml::site_ranking）",
+        note=(
+            f"风险偏好={site_ranking.get('risk_preference') or 'balanced'}；"
+            "门禁优先字典序 + 四维加权分 + 三维帕累托前沿"
+        ),
+    )
+    tag = index.add(src)
+    table_rows: list[list[str]] = []
+    for cand in rows_raw:
+        if not isinstance(cand, Mapping):
+            continue
+        dims = cand.get("dimensions") if isinstance(cand.get("dimensions"), Mapping) else {}
+        table_rows.append(
+            [
+                str(cand.get("rank") or "—"),
+                soften_absolute_wording(str(cand.get("label") or cand.get("candidate_id") or "—")),
+                soften_absolute_wording(str(cand.get("gate_label") or cand.get("gate_status") or "—")),
+                f"{float(cand.get('score') or 0):.1f}",
+                f"{float(dims.get('payback_speed') or 0):.0f} / {float(dims.get('downside_safety') or 0):.0f} / "
+                f"{float(dims.get('location_fit') or 0):.0f} / {float(dims.get('capital_efficiency') or 0):.0f}",
+                fmoney(cand.get("initial_investment")),
+                fmoney(cand.get("monthly_net_profit")),
+                (f"{float(cand.get('first_year_loss_prob')) * 100:.1f}%" if cand.get("first_year_loss_prob") is not None else "—"),
+                "★ 帕累托前沿" if cand.get("is_pareto_optimal") or cand.get("pareto_optimal") else (
+                    ("被 " + "、".join(str(x) for x in (cand.get("dominated_by") or [])) + " 支配")
+                    if cand.get("dominated_by")
+                    else "—"
+                ),
+                tag,
+            ]
+        )
+    tables = [
+        _table(
+            "多候选点位综合筛选与帕累托前沿（P2-1）",
+            ["排名", "候选点位", "门禁", "综合分", "回本效率/下行/位置/资金", "初始投入", "月净利", "首年亏损概率", "帕累托", "来源"],
+            table_rows,
+            note=(
+                "排序：门禁优先字典序（红线拦截点位永远排在无红线点位之后）→ 同门禁层按风险偏好加权分降序 → "
+                "同分按首年亏损概率/回本周期/candidate_id 稳定决胜；帕累托前沿按初始投入越小、首年亏损概率越低、"
+                "月净利越高三维判定。排序仅为条件式优先级参考，不构成投资建议。"
+            ),
+        )
+    ]
+    frontier_ids = list(site_ranking.get("pareto_frontier") or [])
+    tables.append(
+        _table(
+            "帕累托有效前沿（P2-1）",
+            ["候选点 ID", "说明"],
+            [
+                [
+                    str(cid),
+                    "无其他无红线点位在初始投入/首年亏损概率/月净利三维上同时更优（不被严格支配）",
+                ]
+                for cid in frontier_ids
+            ]
+            or [["—", "当前无红线外可比候选点进入帕累托前沿（全部触发红线拦截或缺少可比数据）"]],
+            note="红线拦截点位不进入帕累托前沿。",
+        )
+    )
+    priority = site_ranking.get("field_audit_priority")
+    priority_rows = [
+        [
+            str(row.get("priority") or idx + 1),
+            soften_absolute_wording(str(row.get("label") or row.get("candidate_id") or "—")),
+            str(row.get("rank") or "—"),
+            str(row.get("calibration") or "—"),
+            "是" if row.get("needs_field_audit") else "否（可复核已有实绩）",
+            soften_absolute_wording(str(row.get("reason") or "")),
+        ]
+        for idx, row in enumerate(priority or [])
+        if isinstance(row, Mapping)
+    ]
+    tables.append(
+        _table(
+            "实地踩点优先级与核实清单（P2-1）",
+            ["优先级", "候选点位", "综合排名", "校准方式", "是否需实地踩点", "说明"],
+            priority_rows
+            or [["—", "当前所有候选点均触发红线拦截，不进入实地踩点优先级", "—", "—", "—", "先消除红线项或更换点位后再筛选"]],
+            note="红线拦截点位不进入实地踩点优先级；建议优先核实排名靠前但尚未有参考店/实地计数的候选点。",
+        )
+    )
+    negotiation = site_ranking.get("negotiation_points")
+    if isinstance(negotiation, list) and negotiation:
+        talk_rows = []
+        for entry in negotiation:
+            if not isinstance(entry, Mapping):
+                continue
+            points = entry.get("talking_points") or []
+            if not isinstance(points, list) or not points:
+                continue
+            for point in points:
+                talk_rows.append(
+                    [
+                        soften_absolute_wording(str(entry.get("label") or entry.get("candidate_id") or "—")),
+                        soften_absolute_wording(str(point)),
+                    ]
+                )
+        if talk_rows:
+            tables.append(
+                _table(
+                    "候选点位核心谈判筹码（P2-1）",
+                    ["候选点位", "谈判/核实要点"],
+                    talk_rows,
+                    note="谈判筹码由逆向保本、安全边际与概率模拟推导，仅为条件式建议，不构成投资建议。",
+                )
+            )
+    body = (
+        "多候选点位综合排序（门禁优先字典序 + 风险偏好四维加权分）与帕累托有效前沿见下表。"
+        + ("（本表由方案对比快照简化提取，完整评估请使用多点位批量筛选。）" if site_ranking.get("derived_from_comparison") else "")
+        + " "
+        + soften_absolute_wording(str(site_ranking.get("disclaimer") or ""))
+    )
+    return ReportSection(
+        key="site_ranking",
+        title="多候选点位综合筛选与帕累托前沿（P2-1）",
+        body=body,
+        level=2,
+        tables=tables,
+    )
+
+
+def _build_actuals_review_section(
+    actuals_review: Optional[Mapping[str, Any]],
+    index: _SourceIndex,
+) -> Optional[ReportSection]:
+    """P2-3 投后实绩复盘与四维偏差归因章节。"""
+    if not isinstance(actuals_review, Mapping):
+        return None
+    latest = actuals_review.get("latest") if isinstance(actuals_review.get("latest"), Mapping) else actuals_review
+    if not isinstance(latest, Mapping) or "delta_total" not in latest:
+        return None
+    src = SourceRef.user(
+        "投后实绩复盘（用户回填月度实绩）",
+        note="实绩由用户录入/确认；预测值与归因由确定性四维分解生成",
+    )
+    tag = index.add(src)
+    predicted = latest.get("predicted") if isinstance(latest.get("predicted"), Mapping) else {}
+    actual = latest.get("actual") if isinstance(latest.get("actual"), Mapping) else {}
+    rows = [
+        ["月营收（预测 / 实绩）", f"{fmoney(predicted.get('monthly_revenue'))} / {fmoney(actual.get('monthly_revenue'))}", tag],
+        ["日客流（预测 / 实绩）", f"{float(predicted.get('daily_customers') or 0):,.1f} / {float(actual.get('daily_customers') or 0):,.1f} 人/日", tag],
+        ["客单价（预测 / 实绩）", f"{fmoney(predicted.get('average_order_value'))} / {fmoney(actual.get('average_order_value'))}", tag],
+        ["月净利（预测 / 实绩）", f"{fmoney(predicted.get('monthly_net_profit'))} / {fmoney(actual.get('monthly_net_profit'))}", tag],
+        ["利润偏差（实绩 − 预测）", f"{fmoney(latest.get('profit_error'))} 元", tag],
+        ["偏差方向", str(latest.get("bias_direction") or "—"), tag],
+        ["营收是否落在预测区间内", "是" if latest.get("within_predicted_interval") else "否", tag],
+        ["恒等式闭合残差", f"{float(latest.get('identity_residual') or 0):.6f} 元", tag],
+    ]
+    tables = [
+        _table("投后实绩复盘摘要（P2-3）", ["指标", "预测 / 实绩", "来源"], rows, note=str(latest.get("diagnosis") or "")),
+    ]
+    comp_rows = [
+        ["客流与营业天数", fmoney(latest.get("delta_customers")), tag],
+        ["客单价", fmoney(latest.get("delta_aov")), tag],
+        ["变动成本率", fmoney(latest.get("delta_variable_cost_rate")), tag],
+        ["固定成本", fmoney(latest.get("delta_fixed_cost")), tag],
+        ["营收结构（双渠道/满减口径差）", fmoney(latest.get("delta_revenue_structure")), tag],
+        ["口径闭合调整项", fmoney(latest.get("delta_consistency")), tag],
+        ["合计（= 实绩 − 预测净利）", fmoney(latest.get("delta_total")), tag],
+    ]
+    tables.append(
+        _table(
+            "四维利润偏差归因（P2-3）",
+            ["因子", "利润影响（元）", "来源"],
+            comp_rows,
+            note="Δ客流 + Δ客单价 + Δ变动成本率 + Δ固定成本 + Δ结构 + Δ闭合项 = 实绩月净利 − 预测月净利；残差应 < 0.01 元。",
+        )
+    )
+    emp = actuals_review.get("empirical") if isinstance(actuals_review.get("empirical"), Mapping) else None
+    if emp:
+        tables.append(
+            _table(
+                "经验贝叶斯自校准建议（P2-3，默认不自动生效）",
+                ["指标", "结果", "来源"],
+                [
+                    ["同品类实绩样本数", str(emp.get("n") or 0), tag],
+                    ["实绩/预测比值中位数", f"{float(emp.get('median_ratio') or 0):.4f}" if emp.get("median_ratio") is not None else "—", tag],
+                    ["建议校准系数（收缩后）", f"{float(emp.get('suggested_factor') or 1):.4f}", tag],
+                    ["当前是否生效", "已按用户显式确认生效" if emp.get("applied") else "未生效（effective_factor=1.0，需用户确认）", tag],
+                    ["说明", soften_absolute_wording(str(emp.get("note") or "")), tag],
+                ],
+                note="经验贝叶斯系数仅作为建议，不静默改写全局配置；样本数达到门槛并经用户显式确认后才用于后续校准。",
+            )
+        )
+    ref = actuals_review.get("reference_store") if isinstance(actuals_review.get("reference_store"), Mapping) else None
+    if ref:
+        tables.append(
+            _table(
+                "已开业门店转参考店候选（P2-3）",
+                ["指标", "结果", "来源"],
+                [
+                    ["参考店名称", soften_absolute_wording(str(ref.get("store_name") or "—")), tag],
+                    ["日客流 / 客单价", f"{float(ref.get('daily_customers') or 0):,.1f} 人/日 / {fmoney(ref.get('average_order_value'))}", tag],
+                    ["月营收 / 客流指数", f"{fmoney(ref.get('monthly_revenue'))} / {float(ref.get('traffic_index') or 0):,.2f}", tag],
+                    ["说明", soften_absolute_wording(str(ref.get("note") or "")), tag],
+                ],
+                note="需用户确认后才用于下一家新候选点的 reference_store 校准（最高优先级）。",
+            )
+        )
+    body = (
+        "投后实绩与预测的四维利润偏差归因与经验贝叶斯建议见下表："
+        + soften_absolute_wording(str(latest.get("diagnosis") or ""))
+        + " 经验贝叶斯建议默认不自动生效，需用户显式确认；实绩数据需按 POS/小票/账单核实。"
+    )
+    return ReportSection(
+        key="actuals_review",
+        title="投后实绩复盘与四维偏差归因（P2-3）",
+        body=body,
+        level=2,
+        tables=tables,
     )
 
 
@@ -2028,6 +2415,17 @@ def build_report(
     comparisons_obj = _as_comparisons(comparisons)
     snapshot_obj = _as_snapshot(None, version_obj)
     config = load_profile_rules_config()
+    version_extra = version_obj.extra if version_obj is not None and isinstance(version_obj.extra, Mapping) else {}
+    site_ranking: Optional[Mapping[str, Any]] = (
+        version_extra.get("site_ranking")
+        if isinstance(version_extra.get("site_ranking"), Mapping)
+        else None
+    )
+    actuals_review: Optional[Mapping[str, Any]] = (
+        version_extra.get("actuals_review")
+        if isinstance(version_extra.get("actuals_review"), Mapping)
+        else None
+    )
 
     profile = version_obj.profile if version_obj is not None else UserProfile()
     if version_obj is not None and version_obj.params is not None:
@@ -2100,6 +2498,17 @@ def build_report(
             )
         except Exception:
             cashflow_timeline = None
+    # ---- P2-2 租约与加盟合同生命周期（仅合同扩展显式启用时计算）----
+    lifecycle_cashflow: Optional[Mapping[str, Any]] = None
+    params_extras_lc = params.extras if isinstance(params.extras, Mapping) else {}
+    if params_extras_lc.get("lease_contract") or params_extras_lc.get("franchise_contract"):
+        try:
+            lifecycle_candidate = simulate_lifecycle_cashflow(
+                calc_obj, params, category_key=category_key
+            )
+            lifecycle_cashflow = lifecycle_candidate if lifecycle_candidate.get("enabled") else None
+        except Exception:
+            lifecycle_cashflow = None
 
     # 风险规则库
     unconfirmed = _collect_unconfirmed_fields(version_obj)
@@ -2111,6 +2520,7 @@ def build_report(
         params=params,
         unconfirmed_fields=unconfirmed,
         monte_carlo=monte_carlo,
+        lifecycle=lifecycle_cashflow,
     )
     verification_checklist = top_verifications(
         profile, calc_obj, revenue=revenue_obj, snapshot=snapshot_obj, risks=risks, config=config
@@ -2204,6 +2614,24 @@ def build_report(
             f"\n\n淡旺季现金流：开业后最大累计经营现金缺口约 {fmoney(deficit)}"
             + ("（超过流动资金，存在季节性现金击穿风险）。" if cashflow_timeline.get("working_capital_breached") else "（在流动资金可覆盖范围内）。")
         )
+    if isinstance(lifecycle_cashflow, Mapping) and lifecycle_cashflow.get("enabled"):
+        _lp = lifecycle_cashflow.get("lifecycle_payback_month")
+        _ratio = lifecycle_cashflow.get("lease_coverage_ratio")
+        summary += (
+            "\n\n租约与加盟合同生命周期（P2-2）："
+            + (
+                f"生命周期回本约 {float(_lp):.2f} 个月（租期覆盖比 {float(_ratio):.2f}）"
+                if _lp is not None and _ratio is not None
+                else "租期内不可回本或回本极慢"
+            )
+            + f"；NPV {fmoney(lifecycle_cashflow.get('npv'))} 元，年化 IRR "
+            + (
+                f"{float(lifecycle_cashflow.get('irr_annual')):.1%}"
+                if lifecycle_cashflow.get("irr_annual") is not None
+                else "—"
+            )
+            + "（合同条款为示例/回填假设，需按真实文本核实）。"
+        )
 
     key_metrics, key_metrics_section = _build_key_metrics(calc_obj, revenue_obj, profile, index)
 
@@ -2235,9 +2663,21 @@ def build_report(
         _build_sensitivity_section(calc_obj, index, config),
         _build_profile_section(profile, applied_rules, rule_warnings, index),
     ]
+    lifecycle_section = _build_lifecycle_section(lifecycle_cashflow, index)
+    if lifecycle_section is not None:
+        sections.append(lifecycle_section)
     comparison_section = _build_comparison_section(comparisons_obj)
     if comparison_section is not None:
         sections.append(comparison_section)
+    ranking_to_show = site_ranking
+    if not isinstance(ranking_to_show, Mapping) and comparisons_obj is not None:
+        ranking_to_show = _ranking_from_comparison(comparisons_obj, profile)
+    ranking_section = _build_ranking_section(ranking_to_show, index)
+    if ranking_section is not None:
+        sections.append(ranking_section)
+    actuals_section = _build_actuals_review_section(actuals_review, index)
+    if actuals_section is not None:
+        sections.append(actuals_section)
     sections.append(
         _build_risks_section(
             risks,
@@ -2307,6 +2747,61 @@ def build_report(
                 )
             )
         )
+    if isinstance(lifecycle_cashflow, Mapping) and lifecycle_cashflow.get("enabled"):
+        lc_source = lifecycle_cashflow.get("source") or SourceRef.assumption(
+            "租约与加盟合同生命周期现金流（config/contract_rules.yaml）"
+        )
+        assumptions.append(
+            _softened_assumption(
+                Assumption(
+                    text=str(lifecycle_cashflow.get("note") or ""),
+                    source=lc_source,
+                    field="lifecycle_cashflow",
+                    value=lifecycle_cashflow.get("npv"),
+                    unit="元",
+                    note=(
+                        f"nuance=合同条款为回填/示例假设；rent_free={lifecycle_cashflow.get('rent_free_months')}, "
+                        f"escalation={lifecycle_cashflow.get('annual_escalation_rate')}"
+                    ),
+                )
+            )
+        )
+    if isinstance(site_ranking, Mapping):
+        assumptions.append(
+            _softened_assumption(
+                Assumption(
+                    text=(
+                        "多候选点位排序口径：门禁优先字典序（绿<蓝<黄<红）+ 四维加权分 + 三维帕累托前沿；"
+                        f"风险偏好 {site_ranking.get('risk_preference') or profile.risk_preference or 'balanced'}，"
+                        "权重来自 config/profile_rules.yaml::site_ranking（示例假设、可配置），排序仅供参考。"
+                    ),
+                    source=SourceRef.assumption(
+                        "多候选点位综合评分与帕累托前沿（config/profile_rules.yaml::site_ranking）",
+                        is_mock=is_mock,
+                    ),
+                    field="site_ranking",
+                    value=len(site_ranking.get("ranking") or []) if isinstance(site_ranking.get("ranking"), list) else None,
+                    unit="个候选点",
+                )
+            )
+        )
+    if isinstance(actuals_review, Mapping) and actuals_review:
+        assumptions.append(
+            _softened_assumption(
+                Assumption(
+                    text=(
+                        "投后实绩复盘口径：四维利润偏差 = 客流与营业天数 + 客单价 + 变动成本率 + 固定成本 + 结构/闭合项；"
+                        "实绩由用户回填，需按 POS/小票/账单核实；经验贝叶斯建议默认不自动生效。"
+                    ),
+                    source=SourceRef.user("投后实绩复盘（用户回填月度实绩）"),
+                    field="actuals_review",
+                    value=(actuals_review.get("latest") or actuals_review).get("delta_total")
+                    if isinstance(actuals_review.get("latest") or actuals_review, Mapping)
+                    else None,
+                    unit="元",
+                )
+            )
+        )
     defaults_declaration = ""
     if defaults_used:
         defaults_declaration = (
@@ -2357,6 +2852,9 @@ def build_report(
         "cashflow_timeline": cashflow_timeline,
         "channel_summary": channel_summary,
         "field_audit": field_audit_info,
+        "lifecycle_cashflow": lifecycle_cashflow,
+        "site_ranking": ranking_to_show if isinstance(ranking_to_show, Mapping) else None,
+        "actuals_review": actuals_review if isinstance(actuals_review, Mapping) else None,
     }
 
     report = ReportData(

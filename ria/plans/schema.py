@@ -24,6 +24,7 @@ DEFAULT_DB_PATH = "data/ria.db"
 #: versions：版本快照；画像/点位/参数/假设/营收/测算结果各存一列 JSON，
 #:           读回时由 ``from_dict()`` 还原为契约对象。
 #: confirmations：确认审计（只追加），字段含动作、时间戳、版本、前后值、备注。
+#: store_actuals：投后实绩（P2-3），按 (version_id, month) 唯一，随方案/版本级联删除。
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS plans (
     plan_id     TEXT PRIMARY KEY,
@@ -71,8 +72,30 @@ CREATE TABLE IF NOT EXISTS confirmations (
     note            TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS store_actuals (
+    actual_id                 TEXT PRIMARY KEY,
+    plan_id                   TEXT NOT NULL REFERENCES plans(plan_id) ON DELETE CASCADE,
+    version_id                TEXT NOT NULL REFERENCES versions(version_id) ON DELETE CASCADE,
+    month                     TEXT NOT NULL,
+    operating_days            REAL NOT NULL DEFAULT 30.0,
+    actual_daily_customers    REAL NOT NULL,
+    actual_aov                REAL NOT NULL,
+    actual_monthly_revenue    REAL NOT NULL,
+    actual_delivery_share     REAL,
+    actual_material_cost      REAL,
+    actual_fixed_cost         REAL,
+    actual_monthly_total_cost REAL NOT NULL,
+    actual_monthly_net_profit REAL NOT NULL,
+    notes                     TEXT NOT NULL DEFAULT '',
+    created_at                TEXT NOT NULL,
+    extra_json                TEXT NOT NULL DEFAULT '{}',
+    UNIQUE (version_id, month)
+);
+
 CREATE INDEX IF NOT EXISTS idx_versions_plan ON versions(plan_id, version_no);
 CREATE INDEX IF NOT EXISTS idx_confirmations_version ON confirmations(version_id, id);
+CREATE INDEX IF NOT EXISTS idx_store_actuals_plan ON store_actuals(plan_id);
+CREATE INDEX IF NOT EXISTS idx_store_actuals_version ON store_actuals(version_id, month);
 """
 
 

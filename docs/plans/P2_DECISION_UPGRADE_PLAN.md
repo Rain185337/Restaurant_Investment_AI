@@ -1,6 +1,6 @@
 # P2 决策链路改造计划与验收指标
 
-> 状态：**计划定稿（待评审确认后实施）**  
+> 状态：**已实施并通过验收（2027-01-02，见 docs/ACCEPTANCE.md §11 与 docs/notes/P2.md）**
 > 日期：2027-01-02  
 > 前置基线：P0 + P1 及复核整改已完成（`main@4544ba1` + P1 复核补丁；全量测试 1,123 passed、覆盖率 88%、`scripts/smoke.sh` 6/6 PASS）  
 > 适用范围：`ria/calc/`、`ria/revenue/`、`ria/plans/`、`ria/report/`、`ria/ui/`、`config/`、`scripts/demo.py` 及对应测试与文档  

@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import math
 from typing import Any, Iterable, Mapping, Optional
 
 from ria.contracts import (
@@ -30,8 +31,9 @@ __all__ = ["evaluate_risks", "classify_risk_tiers", "defaults_used_flag", "RISK_
 
 _SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 
-#: 全部 26 类风险码（P1 后：P0 的 21 类 + CAPACITY_EXCEEDED / SEASONAL_CASH_CRUNCH /
-#: PROPERTY_COMPLIANCE_BLOCK / HIGH_LOSS_PROBABILITY / CASH_CRUNCH_PROB_HIGH）。
+#: 全部 30 类风险码（P2 后：P0 的 21 类 + P1 新增 5 类 +
+#: LEASE_SHORTER_THAN_PAYBACK / RENT_ESCALATION_SQUEEZE /
+#: PRE_OPEN_CASH_BURN_HIGH / FRANCHISE_CONTRACT_TRAP）。
 RISK_CODES: tuple[str, ...] = (
     "PESSIMISTIC_NEGATIVE_PROFIT",
     "BUDGET_OVER",
@@ -60,6 +62,11 @@ RISK_CODES: tuple[str, ...] = (
     "PROPERTY_COMPLIANCE_BLOCK",
     "HIGH_LOSS_PROBABILITY",
     "CASH_CRUNCH_PROB_HIGH",
+    # ---- P2 新增 4 类合同生命周期风险 ----
+    "LEASE_SHORTER_THAN_PAYBACK",
+    "RENT_ESCALATION_SQUEEZE",
+    "PRE_OPEN_CASH_BURN_HIGH",
+    "FRANCHISE_CONTRACT_TRAP",
 )
 
 _GATE_ORDER: tuple[str, ...] = ("hard_kill", "negotiable", "verify_required")
@@ -1101,6 +1108,309 @@ def _risk_monte_carlo(
     return risks
 
 
+def _resolve_lifecycle_info(
+    calc: CalcResult,
+    revenue: Optional[RevenueEstimate],
+    params: CostParams,
+    profile: UserProfile,
+    lifecycle: Optional[Mapping[str, Any]],
+) -> Optional[Mapping[str, Any]]:
+    """解析 P2-2 生命周期结果：显式传入优先；否则仅在 params.extras 提供合同时计算。"""
+    if isinstance(lifecycle, Mapping):
+        return lifecycle if lifecycle.get("enabled") else None
+    extras = params.extras if isinstance(params.extras, Mapping) else {}
+    lease_raw = extras.get("lease_contract")
+    franchise_raw = extras.get("franchise_contract")
+    if not isinstance(lease_raw, Mapping) and not isinstance(franchise_raw, Mapping):
+        return None
+    if not (lease_raw or franchise_raw):
+        return None
+    try:
+        from ria.calc.lifecycle import simulate_lifecycle_cashflow
+        from ria.revenue import channels as channels_mod
+
+        category_key = None
+        if revenue is not None and isinstance(revenue.extra, Mapping):
+            category_key = revenue.extra.get("category_key")
+        if not category_key:
+            category_key = channels_mod.resolve_category_key(getattr(profile, "category", None))
+        result = simulate_lifecycle_cashflow(calc, params, category_key=category_key)
+        return result if result.get("enabled") else None
+    except Exception:
+        return None
+
+
+def _risk_contract_lifecycle(
+    calc: CalcResult,
+    revenue: Optional[RevenueEstimate],
+    params: CostParams,
+    profile: UserProfile,
+    config: Mapping[str, Any],
+    lifecycle: Optional[Mapping[str, Any]] = None,
+) -> list[RiskItem]:
+    """P2-2：租约与加盟合同 4 类风险码（租期/租金挤压/开业前空烧/加盟合同陷阱）。"""
+    info = _resolve_lifecycle_info(calc, revenue, params, profile, lifecycle)
+    if not info or not info.get("enabled"):
+        return []
+    try:
+        from ria.calc.lifecycle import load_contract_rules_config
+
+        rules = load_contract_rules_config()
+    except Exception:
+        rules = {}
+    lease_rules = rules.get("lease_risks") if isinstance(rules.get("lease_risks"), Mapping) else {}
+    franchise_rules = (
+        rules.get("franchise_risks") if isinstance(rules.get("franchise_risks"), Mapping) else {}
+    )
+
+    def _rule_num(section: Mapping[str, Any], key: str, default: float) -> float:
+        try:
+            num = section.get(key)
+            return float(num) if num is not None else default
+        except (TypeError, ValueError):
+            return default
+
+    lease_active = bool(info.get("lease_active"))
+    franchise_active = bool(info.get("franchise_active"))
+    risks: list[RiskItem] = []
+    contract_source = SourceRef.assumption(
+        "租约与加盟合同条款核验（config/contract_rules.yaml，示例假设）",
+        note="合同风险基于用户回填条款与模型逐月现金流推算，需按真实合同文本与账单核实",
+    )
+
+    # 1) LEASE_SHORTER_THAN_PAYBACK
+    if lease_active:
+        term = int(info.get("lease_term_months") or 0)
+        payback = info.get("lifecycle_payback_month")
+        ratio = info.get("lease_coverage_ratio")
+        within = bool(info.get("payback_within_lease"))
+        post = float(info.get("post_payback_profit_months") or 0.0)
+        min_post = _rule_num(lease_rules, "min_post_payback_profit_months", 6.0)
+        payback_text = f"{float(payback):.2f} 个月" if payback is not None else "上限期内不可回本"
+        ratio_text = f"{float(ratio):.2f}" if ratio is not None else "—"
+        if payback is None or not within or (ratio is not None and float(ratio) < 1.0 - 1e-9):
+            severity = _severity(config, "lease_shorter_than_payback")
+            if severity != "high":
+                severity = "high"
+            risks.append(
+                RiskItem(
+                    code="LEASE_SHORTER_THAN_PAYBACK",
+                    title="租期短于生命周期真实回本期",
+                    severity=severity,
+                    evidence=(
+                        f"租约 {term} 个月 vs 生命周期真实回本 {payback_text}；"
+                        f"租期覆盖比 lease_coverage_ratio={ratio_text}（<1.0 表示租期内无法回本）；"
+                        f"回本后剩余租期 {post:.2f} 个月（门槛 {min_post:.0f} 个月）"
+                    ),
+                    message=(
+                        "按租约递增、免租期、抽成取高、续约费/翻新与淡旺季逐月模拟，"
+                        "累计现金流转正在租期结束后才出现（或上限期内不可回本），"
+                        "租期内可能无法收回初始投入，续约不确定性高。"
+                    ),
+                    suggestion=(
+                        "争取更长租期或续租优先权/租金上限条款，并谈免租期、递增率、押金与装修投入，"
+                        "或降低初始投入/更换点位后重新测算；租期覆盖比至少达到 1.0 且留出盈利窗口。"
+                    ),
+                    value=ratio if ratio is not None else payback,
+                    source=contract_source,
+                )
+            )
+        elif post < min_post - 1e-9:
+            risks.append(
+                RiskItem(
+                    code="LEASE_SHORTER_THAN_PAYBACK",
+                    title="回本后租期内剩余盈利窗口不足",
+                    severity="medium",
+                    evidence=(
+                        f"租约 {term} 个月，生命周期真实回本 {payback_text}，"
+                        f"回本后剩余租期仅 {post:.2f} 个月（< {min_post:.0f} 个月门槛）；"
+                        f"租期覆盖比 {ratio_text}"
+                    ),
+                    message=(
+                        "虽然在租期内名义回本，但回本后到租期结束之间可落袋盈利的窗口偏短，"
+                        "一旦装修超支、爬坡变慢或租金上调，可能侵蚀回本成果。"
+                    ),
+                    suggestion=(
+                        "争取延长租期或降租/免租，把回本后的剩余盈利窗口拉长到 6 个月以上；"
+                        "同时核实续租条件、提成比例与装修折旧。"
+                    ),
+                    value=round(post, 2),
+                    source=contract_source,
+                )
+            )
+
+    # 2) RENT_ESCALATION_SQUEEZE
+    if lease_active:
+        rent_inc = float(info.get("rent_escalation_total_pct") or 0.0)
+        margin_drop = float(info.get("profit_margin_drop") or 0.0)
+        final_margin = info.get("final_year_profit_margin")
+        final_monthly = float(info.get("final_year_monthly_net_profit") or 0.0)
+        pct_months = int(info.get("percentage_rent_months") or 0)
+        pct_topup = float(info.get("total_percentage_rent_topup") or 0.0)
+        esc_thresh = _rule_num(lease_rules, "escalation_rent_increase_medium", 0.15)
+        drop_thresh = _rule_num(lease_rules, "margin_drop_medium_pp", 0.05)
+        negative = final_monthly < -1e-9 or (
+            isinstance(final_margin, (int, float)) and float(final_margin) < 0
+        )
+        squeezed = (
+            rent_inc >= esc_thresh - 1e-12
+            or margin_drop >= drop_thresh - 1e-12
+            or pct_months > 0
+        )
+        if negative or squeezed:
+            severity = "high" if negative else "medium"
+            risks.append(
+                RiskItem(
+                    code="RENT_ESCALATION_SQUEEZE",
+                    title="租金递增/抽成取高挤压后期净利",
+                    severity=severity,
+                    evidence=(
+                        f"末年固定租金较首年上涨 {rent_inc:.1%}（警戒线 {esc_thresh:.0%}）；"
+                        f"末年净利率较首年下降 {margin_drop * 100:.2f} 个百分点"
+                        f"（警戒线 {drop_thresh * 100:.0f}pp）；末年稳态月净利 "
+                        f"{final_monthly:,.2f} 元/月"
+                        + (
+                            f"；商场保底与抽成取高触发 {pct_months} 个月（抽成补差合计 {pct_topup:,.2f} 元）"
+                            if pct_months > 0
+                            else ""
+                        )
+                    ),
+                    message=(
+                        "租金按年递增或商场保底与营业额抽成取高，使租约后半段净利率被明显压缩"
+                        + ("并转为亏损" if negative else "")
+                        + "，实际落袋利润可能低于稳态测算。"
+                    ),
+                    suggestion=(
+                        "把年递增率谈到更低或设租金上限，核对抽成基数（是否含外卖/折扣/税费）与保底条款，"
+                        "争取免租期或阶梯租金；按末年口径重新评估回本与安全垫。"
+                    ),
+                    value=round(rent_inc if squeezed else final_monthly, 4),
+                    source=contract_source,
+                )
+            )
+
+    # 3) PRE_OPEN_CASH_BURN_HIGH
+    if lease_active:
+        burn = float(info.get("pre_open_cash_burn") or 0.0)
+        if burn > 0:
+            wc = float(info.get("working_capital") or 0.0)
+            peak_def = float(info.get("peak_operating_deficit") or 0.0)
+            gap = burn + peak_def
+            breach = gap > wc + 1e-9
+            ratio = (burn / wc) if wc > 0 else float("inf")
+            ratio_thresh = _rule_num(lease_rules, "pre_open_burn_wc_ratio_medium", 0.30)
+            trigger_high = bool(lease_rules.get("pre_open_total_gap_breach_high", True))
+            if breach or ratio >= ratio_thresh - 1e-12:
+                severity = "high" if (breach and trigger_high) else "medium"
+                ratio_text = f"{ratio:.0%}" if math.isfinite(ratio) else "∞（无流动资金）"
+                evidence = (
+                    f"开业前空烧（装修期超免租期租金 + 独立物业费）{burn:,.2f} 元，"
+                    f"占流动资金 {wc:,.2f} 元的 {ratio_text}（警戒线 {ratio_thresh:.0%}）；"
+                    f"叠加经营期谷底缺口 {peak_def:,.2f} 元后总缺口 {gap:,.2f} 元，"
+                    + ("已击穿流动资金" if breach else "未击穿流动资金")
+                )
+                risks.append(
+                    RiskItem(
+                        code="PRE_OPEN_CASH_BURN_HIGH",
+                        title="开业前免租差额空烧现金偏高",
+                        severity=severity,
+                        evidence=evidence,
+                        message=(
+                            "装修筹备期超过免租期，开业前即需净支出租金与物业费；"
+                            + (
+                                "叠加经营期谷底缺口后将击穿现有流动资金，开业初期可能面临资金链压力。"
+                                if breach
+                                else "空烧金额占流动资金比例偏高，会压缩开业后的现金缓冲。"
+                            )
+                        ),
+                        suggestion=(
+                            "把装修期与免租期对齐（争取装修期免租或延长免租期）、谈租金递延/押金分期，"
+                            "并预留覆盖空烧 + 经营谷底缺口的流动资金后再签约。"
+                        ),
+                        value=round(gap if breach else burn, 2),
+                        source=contract_source,
+                    )
+                )
+
+    # 4) FRANCHISE_CONTRACT_TRAP
+    if franchise_active:
+        fr = info.get("franchise_contract") if isinstance(info.get("franchise_contract"), Mapping) else {}
+        term = int(info.get("lease_term_months") or 0)
+        payback = info.get("lifecycle_payback_month")
+        auth = int(fr.get("authorization_months") or 0)
+        radius = float(fr.get("protection_radius_m") or 0.0)
+        min_radius = _rule_num(franchise_rules, "min_protection_radius_m", 500.0)
+        markup = float(fr.get("supply_chain_markup_pp") or 0.0)
+        markup_warn = _rule_num(franchise_rules, "supply_chain_markup_warn_pp", 0.04)
+        renov_cost = float(fr.get("renovation_cost") or 0.0)
+        renov_months = _rule_num(franchise_rules, "renovation_cost_profit_months_warn", 4.0)
+        deposit_non_refund = bool(fr.get("deposit_non_refundable"))
+        deposit = float(fr.get("franchise_deposit") or 0.0)
+        deposit_months_warn = _rule_num(
+            franchise_rules, "non_refundable_deposit_months_warn", 2.0
+        )
+        monthly_net = float(calc.monthly_net_profit or 0.0)
+        monthly_rent = float(info.get("monthly_rent") or 0.0)
+        issues: list[str] = []
+        hard_reasons: list[str] = []
+        if payback is None or float(payback) > auth + 1e-9:
+            payback_text = f"{float(payback):.2f} 个月" if payback is not None else "上限期内不可回本"
+            issues.append(f"加盟授权期 {auth} 个月短于生命周期回本 {payback_text}")
+            hard_reasons.append("authorization_shorter_than_payback")
+        if radius < min_radius - 1e-9:
+            if radius <= 0:
+                issues.append(f"未约定区域保护（要求 >= {min_radius:.0f}m）")
+            else:
+                issues.append(f"区域保护半径 {radius:.0f}m < {min_radius:.0f}m")
+        if markup >= markup_warn - 1e-12:
+            issues.append(f"强制供应链加价 {markup * 100:.1f} 个百分点（警戒 {markup_warn * 100:.0f}pp）")
+        if renov_cost > 0:
+            if monthly_net > 0:
+                if renov_cost > renov_months * monthly_net + 1e-9:
+                    issues.append(
+                        f"强制翻新成本 {renov_cost:,.0f} 元 > {renov_months:.0f} 个月稳态净利 "
+                        f"{renov_months * monthly_net:,.0f} 元"
+                    )
+            else:
+                issues.append(f"强制翻新成本 {renov_cost:,.0f} 元（当前稳态净利不为正）")
+        if deposit_non_refund:
+            if deposit > 0 and (
+                (monthly_rent > 0 and deposit >= deposit_months_warn * monthly_rent - 1e-9)
+                or (monthly_rent <= 0)
+            ):
+                issues.append(
+                    f"不可退还品牌押金 {deposit:,.0f} 元 >= {deposit_months_warn:.0f} 个月租金"
+                )
+        if issues:
+            multi_high = int(
+                franchise_rules.get("multi_hard_issue_count_high", 2) or 2
+            )
+            high = bool(hard_reasons) or len(issues) >= multi_high
+            severity = "high" if high else "medium"
+            risks.append(
+                RiskItem(
+                    code="FRANCHISE_CONTRACT_TRAP",
+                    title="加盟合同存在多重不利条款",
+                    severity=severity,
+                    evidence="；".join(issues),
+                    message=(
+                        "加盟合同中存在授权期/区域保护/供应链溢价/强制翻新/不可退还押金等不利条款"
+                        + ("，且已构成授权短于回本期或多重硬伤" if high else "")
+                        + "，可能抬高成本、压缩利润或限制退出。"
+                    ),
+                    suggestion=(
+                        "逐条核对加盟合同：争取授权期覆盖回本期+续期优先权、明确区域保护半径、"
+                        "锁定供货价格与加价上限、确认翻新周期/成本与押金退还条件；"
+                        "把不利条款纳入谈判清单并取得书面补充协议后再签约。"
+                    ),
+                    value=len(issues),
+                    source=contract_source,
+                )
+            )
+
+    return risks
+
+
 def _risk_location(
     snapshot: Optional[SiteSnapshot],
     revenue: Optional[RevenueEstimate],
@@ -1245,7 +1555,7 @@ def classify_risk_tiers(
 ) -> dict[str, Any]:
     """把风险项分流到三层门禁：hard_kill（红线拦截）/ negotiable（可谈判优化）/ verify_required（前置核实）。
 
-    映射规则来自 ``config/profile_rules.yaml::risk_tiers``（覆盖全部 21 类风险码）；
+    映射规则来自 ``config/profile_rules.yaml::risk_tiers``（覆盖全部 30 类风险码）；
     返回门禁状态（red_blocked / amber_negotiate / blue_verify_first / green_conditional）与各层明细。
     """
     cfg = config if config is not None else load_profile_rules_config()
@@ -1308,6 +1618,7 @@ def evaluate_risks(
     *,
     unconfirmed_fields: Optional[list[str]] = None,
     monte_carlo: Optional[Mapping[str, Any]] = None,
+    lifecycle: Optional[Mapping[str, Any]] = None,
 ) -> list[RiskItem]:
     """按风险规则库评估风险，返回 ``RiskItem`` 列表（code/severity/evidence/message/suggestion）。
 
@@ -1345,6 +1656,7 @@ def evaluate_risks(
     risks.extend(_risk_capacity(revenue_obj, config))
     risks.extend(_risk_seasonal_cashflow(calc_obj, revenue_obj, params_obj, prof, config))
     risks.extend(_risk_monte_carlo(calc_obj, revenue_obj, params_obj, prof, config, monte_carlo))
+    risks.extend(_risk_contract_lifecycle(calc_obj, revenue_obj, params_obj, prof, config, lifecycle))
     risks.extend(_risk_unconfirmed_fields(unconfirmed_fields, config))
 
     risks.sort(key=lambda r: _SEVERITY_ORDER.get(r.severity, len(_SEVERITY_ORDER)))

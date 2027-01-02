@@ -4,8 +4,8 @@
 > 原则：**默认全离线**（`LOCATION_PROVIDER=mock`、`RIA_LLM_PROVIDER=none`、`RIA_REAL_MCP=0`、`RIA_DATA_MONTH=202609`），
 > 单元 / UI / 集成 / E2E / 验收测试不访问真实 MCP、不调用 LLM、不连外网；数据库与位置缓存写入 `tmp_path` / 临时目录；
 > 真实 MCP 冒烟只在显式 `RIA_REAL_MCP=1` 的独立脚本中执行（默认跳过，≤5 次只读请求）。
-> 最终实测（P0/P1 决策链路升级后）：全量 **1112 passed**（0 xfailed）；覆盖率 **TOTAL 88%**；`bash scripts/smoke.sh` **6/6 PASS**；
-> 23 项验收 + P0 AC-1~AC-14 + P1-AC-1~P1-AC-13 全 PASS（见 `docs/ACCEPTANCE.md` §4/§9/§10）。
+> 最终实测（P0/P1/P2 决策链路升级后）：全量 **1208 passed**（0 xfailed）；覆盖率 **TOTAL 89%**；`bash scripts/smoke.sh` **6/6 PASS**；
+> 23 项验收 + P0 AC-1~AC-14 + P1-AC-1~P1-AC-13 + P2-AC-1~P2-AC-13 全 PASS（见 `docs/ACCEPTANCE.md` §4/§9/§10/§11）。
 
 ## 1. 环境与统一命令
 
@@ -21,12 +21,12 @@ uv sync --frozen
 # 一键离线冒烟（6 步：环境 → 全量 pytest → main.py 基线 → demo.py → Streamlit AppTest → 密钥扫描）
 bash scripts/smoke.sh
 
-# 全量测试（离线，默认；当前 1112 passed，约 22 秒）
+# 全量测试（离线，默认；当前 1208 passed，约 34 秒）
 .venv/bin/python -m pytest -q
 
 # 分层测试
 .venv/bin/python -m pytest tests/unit -q                  # 792 条模块单测
-.venv/bin/python -m pytest tests/ui -q                    # 40 条 UI AppTest
+.venv/bin/python -m pytest tests/ui -q                    # 43 条 UI AppTest
 .venv/bin/python -m pytest tests/integration -q           # 20 条契约 + 集成
 .venv/bin/python -m pytest tests/e2e -q                   # 1 条端到端（AppTest 全流程）
 .venv/bin/python -m pytest tests/acceptance -q            # 60 条验收（23 项矩阵 + 基线 + 安全/文档/UI）
@@ -65,7 +65,7 @@ python3 main.py        # 纯标准库可跑（旧基线数值与改造前一致�
 | 真实 MCP 冒烟 | T2（可选） | `ria/location/mcp_probe.py`、`scripts/record_fixtures.py` | 显式 `RIA_REAL_MCP=1`、只读、≤5 次探测 / ≤12 次取数、记录积分（详见 `docs/FIXTURES.md` 第 4 节） | 是（可选，默认跳过） |
 | 真实 LLM 冒烟 | — | 无（LLM 仅离线注入测试） | `tests/unit/test_agent_llm.py` 用注入 `http_post` 验证请求形状/JSON 白名单/超时回落 | 否 |
 
-**全量合计**：**1112 条**（unit 970 + ui 40 + integration 20 + e2e 1 + acceptance 81），测试文件 58 个（P0 新增 11 个测试文件中的 P1 新增：`test_revenue_channels.py` / `test_calc_channel_ue.py` / `test_calc_cashflow.py` / `test_calc_montecarlo.py` / `test_revenue_field_audit.py` / `test_report_p1_risks.py` / `test_app_p1.py` / `test_acceptance_p1_decision.py`；P0/P1 之前的分层明细见下表，数量已按 40/81 更新）。
+**全量合计**：**1208 条**（unit 1050 + ui 43 + integration 20 + e2e 1 + acceptance 94），测试文件 66 个（P2 新增 7 个：`test_calc_lifecycle.py` / `test_report_p2_risks.py` / `test_report_ranking.py` / `test_plans_actuals.py` / `test_revenue_calibration_feedback.py` / `test_app_p2.py` / `test_acceptance_p2_decision.py`；P0/P1 新增见 `docs/notes/P0.md` / `P1.md`；分层明细下表为早期基线，数量已按当前实测更新）。
 
 ### 2.1 `scripts/smoke.sh` 的 6 个步骤（`bash scripts/smoke.sh`）
 
@@ -75,7 +75,7 @@ python3 main.py        # 纯标准库可跑（旧基线数值与改造前一致�
 | 步骤 | 名称 | 检查内容 |
 |---:|---|---|
 | 1/6 | 环境检查 | `.venv/bin/python` 存在；可导入 pytest/streamlit/pandas/plotly/yaml/dotenv/requests；打印离线开关 |
-| 2/6 | 全量测试 | `.venv/bin/python -m pytest -q`（1112 passed） |
+| 2/6 | 全量测试 | `.venv/bin/python -m pytest -q`（1208 passed） |
 | 3/6 | 旧基线回归 | `python3 main.py` 输出含 305000 / 81000 / 63850 / 17150 / 17.784256 / 101.14 / 54615.38 / 5000 / 29624 / 5324 |
 | 4/6 | 离线演示 | `.venv/bin/python scripts/demo.py --db <tmp>/demo.db --no-report` 退出码 0；输出含「示例数据」「不是人数」「不构成投资建议」 |
 | 5/6 | Streamlit 应用冒烟 | `streamlit.testing.v1.AppTest` 启动 `app.py`（`default_timeout=60`）：无未捕获异常；首屏含 5 视图名 + 「不构成投资建议 / 示例数据 / 指数不是人数」中文文案 |
@@ -147,7 +147,7 @@ python3 main.py        # 纯标准库可跑（旧基线数值与改造前一致�
 
 目标（`并行开发计划.md` 第 6 节）：**calc / revenue / plans ≥ 85%**，**agent / report ≥ 80%**。
 
-实测（`.venv/bin/python -m pytest -q --cov=ria --cov-report=term-missing`，**1112 passed**，含 unit/UI/集成/E2E/验收全部用例；下表为 P1 后实测重点模块，`TOTAL 88%`）：
+实测（`.venv/bin/python -m pytest -q --cov=ria --cov-report=term-missing`，**1208 passed**，含 unit/UI/集成/E2E/验收全部用例；下表为 P2 后实测重点模块，`TOTAL 89%`）：
 
 | 模块 | 实测覆盖率（行+分支） | 关键文件 | 目标 | 结论 |
 |---|---|---|---|---|
@@ -157,7 +157,7 @@ python3 main.py        # 纯标准库可跑（旧基线数值与改造前一致�
 | `ria.agent` | **85.1%** | dialogue 91% / extract 82% / fields 82% / llm 85% / state 89% | ≥ 80% | ✅ |
 | `ria.report` | **86.7%** | rules 94% / risks 87% / builder 87% / advice 84% / config 79% / formatting 74% | ≥ 80% | ✅ |
 | 参考：`ria.location` / `ria.ui` / `ria.contracts` | 84.0% / 83.3% / 92.5% | `mcp_probe` 39%（手工脚本，不纳入默认测试） | 未单列 | 参考 |
-| **TOTAL（P1 后）** | **88%**（13,560 statements，缺 1,194 行；5,486 branches）；P1 新模块：`channels.py` 99% / `field_audit.py` 99% / `montecarlo.py` 97% / `cashflow.py` 92% | — | — | — |
+| **TOTAL（P2 后）** | **89%**（16,079 statements，缺 1,410 行；6,520 branches）；P2 新模块：`ranking.py` 95% / `calibration_feedback.py` 96% / `lifecycle.py` 91%；P1 新模块：`channels.py` 99% / `field_audit.py` 99% / `montecarlo.py` 97% / `cashflow.py` 92% | — | — | — |
 
 如后续新增/调整测试导致覆盖率变化，以 `--cov-report=term-missing` 的实测为准。
 

@@ -77,7 +77,7 @@ def _risk(code, severity="medium"):
 
 
 def test_p1_all_26_codes_mapped_and_new_severity_tiers():
-    assert len(RISK_CODES) == 26
+    assert len(RISK_CODES) == 30
     cfg = load_profile_rules_config()
     tiers = cfg["risk_tiers"]
     mapped: set[str] = set()

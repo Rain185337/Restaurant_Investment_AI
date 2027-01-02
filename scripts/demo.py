@@ -43,8 +43,10 @@ if str(REPO_ROOT) not in sys.path:
 from ria.agent.dialogue import handle_message, new_state  # noqa: E402
 from ria.calc import compute, run_monte_carlo, simulate_cashflow_timeline  # noqa: E402
 from ria.contracts import (  # noqa: E402
+    PlanVersion,
     RiaValidationError,
     ReferenceStore,
+    UserProfile,
     snapshot_traffic_index,
 )
 from ria.location import get_provider  # noqa: E402
@@ -55,8 +57,15 @@ from ria.report.reverse_stress import (  # noqa: E402
     franchise_claim_from_params,
 )
 from ria.report.risks import classify_risk_tiers  # noqa: E402
+from ria.report.ranking import rank_candidates  # noqa: E402
+from ria.calc.lifecycle import simulate_lifecycle_cashflow  # noqa: E402
 from ria.revenue import channels as channels_mod  # noqa: E402
 from ria.revenue import estimate, estimate_batch, field_audit as field_audit_mod  # noqa: E402
+from ria.revenue.calibration_feedback import (  # noqa: E402
+    actual_to_reference_store,
+    attribute_profit_variance,
+    compute_empirical_calibration,
+)
 from ria.scenarios import build_plan_draft  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -643,6 +652,240 @@ def print_field_audit_compare(online: dict[str, Any], audited: dict[str, Any]) -
 # ---------------------------------------------------------------------------
 
 
+def print_site_ranking(mall: dict[str, Any], community_ref: dict[str, Any], community_p1: dict[str, Any]) -> None:
+    """P2-1 多候选点位批量评估与帕累托决策矩阵演示（示例）。"""
+    from ria.report.reverse_stress import evaluate_reverse_stress
+
+    print("  —— 多候选点位批量评估（门禁优先排序 + 四维加权 + 帕累托前沿）——")
+    candidates: list[dict[str, Any]] = []
+    for cid, case, label in (
+        ("mall-chunxi", mall, "商场店·春熙路（未校准）"),
+        ("community-ref", community_ref, "社区店·建设路（参考店校准）"),
+        ("community-p1", community_p1, "社区店·建设路（参考店+双渠道+淡旺季）"),
+    ):
+        profile = case["profile"]
+        calc = case["calc"]
+        est = case["est"]
+        try:
+            mc = run_monte_carlo(calc, est, case["params"], profile=profile, category_key=est.extra.get("category_key"))
+        except Exception:
+            mc = None
+        reverse = evaluate_reverse_stress(calc, case["params"], profile=profile, revenue=est)
+        risks = evaluate_risks(
+            profile,
+            calc,
+            revenue=est,
+            snapshot=case["snapshot"],
+            params=case["params"],
+            monte_carlo=mc,
+        )
+        gate = classify_risk_tiers(risks)
+        candidates.append(
+            {
+                "candidate_id": cid,
+                "label": label,
+                "profile": profile,
+                "params": case["params"],
+                "revenue": est,
+                "calc": calc,
+                "risks": risks,
+                "gate": gate,
+                "reverse_stress": reverse,
+                "monte_carlo": mc,
+            }
+        )
+    ranked = rank_candidates(candidates, community_ref["profile"])
+    for cand in ranked["ranking"]:
+        dims = cand.get("dimensions") or {}
+        print(
+            f"  #{cand['rank']} {cand['label']} ｜ {cand['gate_label']} ｜ 综合分 {cand['score']:.1f}"
+            f"（回本 {dims.get('payback_speed', 0):.0f} / 下行 {dims.get('downside_safety', 0):.0f} / "
+            f"位置 {dims.get('location_fit', 0):.0f} / 资金 {dims.get('capital_efficiency', 0):.0f}）"
+            f" ｜ 首年亏损概率 {float(cand.get('first_year_loss_prob') or 0):.1%}"
+            f" ｜ 帕累托前沿 {'是' if cand.get('is_pareto_optimal') else '否'}"
+        )
+    print(f"  帕累托有效前沿：{ranked.get('pareto_frontier')}")
+    priority = ranked.get("field_audit_priority") or []
+    print(
+        "  实地踩点优先级："
+        + " → ".join(
+            f"{p.get('label')}（{p.get('calibration')}{'，需实地核实' if p.get('needs_field_audit') else ''}）"
+            for p in priority[:3]
+        )
+    )
+    for entry in ranked.get("negotiation_points") or []:
+        if entry.get("talking_points"):
+            print(f"  谈判筹码·{entry.get('label')}：" + "；".join(entry["talking_points"][:2]))
+            break
+    print(f"  备注：{ranked.get('note')}")
+
+
+def print_lifecycle(case: dict[str, Any]) -> None:
+    """P2-2 租约与加盟合同生命周期演示（3 年租约递增/免租/抽成/续约/翻新 + NPV/IRR）。"""
+    print("  —— 租约与加盟合同生命周期（36 个月、装修 2 月/免租 1 月、年递增 6%、抽成 8%、续约费/翻新）——")
+    lease = {
+        "enabled": True,
+        "lease_term_months": 36,
+        "pre_open_decoration_months": 2,
+        "rent_free_months": 1,
+        "annual_escalation_rate": 0.06,
+        "percentage_rent_rate": 0.08,
+        "property_fee_per_month": 0.0,
+        "annual_renewal_fee": 2000.0,
+        "mandatory_renovation_cycle_months": 24,
+        "renovation_cost": 15000.0,
+        "deposit_refundable_at_end": True,
+    }
+    franchise = {
+        "enabled": True,
+        "authorization_months": 36,
+        "protection_radius_m": 500.0,
+        "supply_chain_markup_pp": 0.02,
+        "mandatory_renovation_cycle_months": 0,
+        "renovation_cost": 0.0,
+        "annual_renewal_fee": 0.0,
+        "deposit_non_refundable": False,
+        "franchise_deposit": 0.0,
+    }
+    params = replace(case["params"])
+    params.extras = {
+        **dict(params.extras or {}),
+        "lease_contract": lease,
+        "franchise_contract": franchise,
+    }
+    est = case["est"]
+    category_key = est.extra.get("category_key") if isinstance(est.extra, dict) else None
+    life = simulate_lifecycle_cashflow(
+        case["calc"], params, category_key=category_key, discount_rate_annual=0.08
+    )
+    risks = evaluate_risks(
+        case["profile"],
+        case["calc"],
+        revenue=est,
+        snapshot=case["snapshot"],
+        params=params,
+        lifecycle=life,
+    )
+    pb = life.get("lifecycle_payback_month")
+    ratio = life.get("lease_coverage_ratio")
+    irr = life.get("irr_annual")
+    print(
+        f"  开业前空烧 {_money2(life.get('pre_open_cash_burn'))}（装修 2 月 - 免租 1 月 = 1 月租金）"
+        f" ｜ 生命周期真实回本 {pb:.2f} 个月" if pb is not None else f"  开业前空烧 {_money2(life.get('pre_open_cash_burn'))} ｜ 租期内不可回本"
+    )
+    print(
+        f"  租期覆盖比 {ratio:.2f}（<1 表示租期内未回本）｜ 回本后剩余盈利窗口 {float(life.get('post_payback_profit_months') or 0):.2f} 个月"
+    )
+    print(
+        f"  NPV {_money(life.get('npv'))} ｜ 年化 IRR {(f'{irr:.1%}' if irr is not None else '—')}"
+        f" ｜ 峰值总资金需求 {_money(life.get('peak_total_cash_need'))}"
+    )
+    print(
+        f"  租期累计净收益（不含/含退押金）{_money(life.get('lease_term_net_profit'))} / "
+        f"{_money(life.get('lease_term_net_profit_with_deposit'))}"
+    )
+    contract_codes = [
+        f"{r.code}({r.severity})"
+        for r in risks
+        if r.code in (
+            "LEASE_SHORTER_THAN_PAYBACK",
+            "RENT_ESCALATION_SQUEEZE",
+            "PRE_OPEN_CASH_BURN_HIGH",
+            "FRANCHISE_CONTRACT_TRAP",
+        )
+    ]
+    print(f"  合同风险码：{contract_codes or '未触发'}")
+
+
+def print_actuals_feedback(case: dict[str, Any]) -> None:
+    """P2-3 投后实绩回流 → 四维偏差归因 → 经验贝叶斯建议 → 真实参考店反哺新点位。"""
+    print("  —— 投后实绩回流：模拟开业后 3 个月实绩 → 四维归因 → 贝叶斯建议 → 转 ReferenceStore ——")
+    est = case["est"]
+    calc = case["calc"]
+    prof = case["profile"]
+    days = float((calc.params_snapshot or {}).get("operating_days_per_month") or 30.0)
+    q0 = float(est.daily_customers.base)
+    aov0 = float(est.average_order_value.base)
+    fixed0 = float(calc.fixed_monthly_costs or 0.0)
+    variable_rate = (
+        max(0.0, (calc.monthly_total_cost - fixed0) / calc.monthly_revenue)
+        if calc.monthly_revenue
+        else 0.0
+    )
+    actuals: list[dict[str, Any]] = []
+    for idx, (month_key, q_factor, aov_factor) in enumerate(
+        (("202610", 0.86, 1.01), ("202611", 0.93, 1.00), ("202612", 0.98, 1.02))
+    ):
+        q1 = round(q0 * q_factor, 2)
+        aov1 = round(aov0 * aov_factor, 2)
+        revenue1 = round(q1 * aov1 * days, 2)
+        fixed1 = round(fixed0 * 1.04, 2)
+        cost1 = round(fixed1 + revenue1 * variable_rate, 2)
+        actuals.append(
+            {
+                "month": month_key,
+                "operating_days": days,
+                "actual_daily_customers": q1,
+                "actual_aov": aov1,
+                "actual_monthly_revenue": revenue1,
+                "actual_fixed_cost": fixed1,
+                "actual_monthly_total_cost": cost1,
+                "actual_monthly_net_profit": round(revenue1 - cost1, 2),
+                "notes": f"演示示例：模拟开业第 {idx + 1} 个月实绩（非真实经营数据）",
+            }
+        )
+    latest = attribute_profit_variance(calc, est, actuals[-1])
+    empirical = compute_empirical_calibration(
+        [
+            {
+                "month": row["month"],
+                "predicted_monthly_revenue": est.monthly_revenue.base,
+                "actual_monthly_revenue": row["actual_monthly_revenue"],
+            }
+            for row in actuals
+        ],
+        category_key=(est.extra.get("category_key") if isinstance(est.extra, dict) else "generic") or "generic",
+    )
+    version = PlanVersion(
+        version_id="demo-open-store",
+        plan_id="demo-plan",
+        version_no=1,
+        label="模拟已开业门店",
+        status="confirmed",
+        profile=prof,
+        site=case["site"],
+        snapshot=case["snapshot"],
+        params=case["params"],
+        revenue=est,
+        calc=calc,
+    )
+    ref = actual_to_reference_store(version, actuals)
+    new_profile = replace(prof, reference_store=ref)
+    new_est = estimate(case["snapshot"], new_profile, params=case["params"], reference_store=ref)
+    print(
+        f"  最新月（{actuals[-1]['month']}）预测净利 {_money(latest['predicted_profit'])} vs 实绩 "
+        f"{_money(latest['actual_profit'])}，偏差 {latest['profit_error']:+,.0f} 元（{latest['bias_direction']}）"
+    )
+    print(
+        f"  四维归因：客流 {latest['delta_customers']:+,.0f} ｜ 客单 {latest['delta_aov']:+,.0f} ｜ "
+        f"变动成本率 {latest['delta_variable_cost_rate']:+,.0f} ｜ 固定成本 {latest['delta_fixed_cost']:+,.0f} ｜ "
+        f"结构 {latest['delta_revenue_structure']:+,.0f} ｜ 闭合 {latest['delta_consistency']:+,.0f} ｜ 残差 {latest['identity_residual']:.6f}"
+    )
+    print(f"  归因诊断：{latest['diagnosis']}")
+    print(
+        f"  经验贝叶斯建议系数 {empirical['suggested_factor']:.4f}（n={empirical['n']}，默认未生效："
+        f"applied={empirical['applied']}，需用户显式确认）"
+    )
+    print(
+        f"  实绩转真实参考店：{ref.store_name} ｜ 日客流 {ref.daily_customers:.1f} 人/日 ｜ "
+        f"客单价 {ref.average_order_value:.2f} 元 ｜ 指数 {ref.traffic_index:,.2f}"
+    )
+    print(
+        f"  反哺新点位校准：{new_est.calibration} ｜ 日客流区间 {_range(new_est.daily_customers)} ｜ "
+        f"来源 kind={(ref.source.kind if ref.source else '—')}"
+    )
+
+
 def _save(svc: PlanService, plan_id: str, case: dict[str, Any], label: str) -> Any:
     return svc.save_version(
         plan_id,
@@ -800,6 +1043,15 @@ def run_report(
         f"淡旺季 {'启用' if tl else '未启用'} ｜ 实地踩点 {'已回填' if fa_meta.get('provided') else '未回填'}"
         f" ｜ 新风险码 {[c for c in report.meta.get('risk_codes', []) if c in ('CAPACITY_EXCEEDED', 'SEASONAL_CASH_CRUNCH', 'PROPERTY_COMPLIANCE_BLOCK', 'HIGH_LOSS_PROBABILITY', 'CASH_CRUNCH_PROB_HIGH')]}"
     )
+    p2_life = report.meta.get("lifecycle_cashflow") or {}
+    p2_rank = report.meta.get("site_ranking") or {}
+    p2_actual = report.meta.get("actuals_review") or {}
+    print(
+        f"  P2 报告透出：合同生命周期 {'启用' if p2_life.get('enabled') else '未启用'} ｜ "
+        f"多点位排序 {'有' if p2_rank.get('ranking') else '无'} ｜ "
+        f"投后实绩复盘 {'有' if p2_actual.get('latest') else '无'}"
+        f" ｜ 新风险码 {[c for c in report.meta.get('risk_codes', []) if c in ('LEASE_SHORTER_THAN_PAYBACK', 'RENT_ESCALATION_SQUEEZE', 'PRE_OPEN_CASH_BURN_HIGH', 'FRANCHISE_CONTRACT_TRAP')]}"
+    )
     print(f"  Markdown 长度：{len(report.markdown)} 字符")
     if report_path is not None:
         report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -842,20 +1094,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print("说明：示例点位 / 指数 / 成本均为 mock 或模型假设，非真实 MCP 数据、非实时、指数不是人数。")
 
     # 案例 1：商场店（未校准，默认路径）
-    _step("1/9", "对话：槽位抽取 + 确认门禁（商场店 · 春熙路示例）")
+    _step("1/12", "对话：槽位抽取 + 确认门禁（商场店 · 春熙路示例）")
     mall_dialogue = run_dialogue([MALL_USER_LINE, BRAND_LINE], "商场店 · 春熙路（示例）")
-    _step("2/9", "位置快照（T2 mock）→ 营收区间（T3，未校准）→ 规则/测算/风险（T6/T1）")
+    _step("2/12", "位置快照（T2 mock）→ 营收区间（T3，未校准）→ 规则/测算/风险（T6/T1）")
     mall = build_case("mall", mall_dialogue, use_reference=False, month=month)
     print_snapshot(mall["snapshot"])
     print_estimate(mall)
     print_rules_and_calc(mall)
 
     # 案例 2：社区店（AI 推断店型待确认 → 用户确认）
-    _step("3/9", "对话：AI 推断店型待确认 → 用户确认（社区店 · 建设路示例）")
+    _step("3/12", "对话：AI 推断店型待确认 → 用户确认（社区店 · 建设路示例）")
     community_dialogue = run_dialogue(
         [COMMUNITY_USER_LINE, BRAND_LINE, CONFIRM_LINE], "社区店 · 建设路（示例）"
     )
-    _step("4/9", "位置快照（T2 mock）→ 营收区间（T3，未校准）→ 规则/测算/风险（T6/T1）")
+    _step("4/12", "位置快照（T2 mock）→ 营收区间（T3，未校准）→ 规则/测算/风险（T6/T1）")
     community = build_case("community", community_dialogue, use_reference=False, month=month)
     print_snapshot(community["snapshot"])
     print_estimate(community)
@@ -864,7 +1116,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print_decision_support(community)
 
     # 案例 3：社区店 + 参考店校准（同尺度示例参考店）+ 招商宣称核验示例
-    _step("5/9", "参考店校准示例（示例参考店：日客流 150 人，参考店指数 = 该站点日均指数）")
+    _step("5/12", "参考店校准示例（示例参考店：日客流 150 人，参考店指数 = 该站点日均指数）")
     community_ref = build_case(
         "community",
         community_dialogue,
@@ -887,7 +1139,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print_decision_support(community_ref)
 
     # P1-1/P1-2：双渠道 + 淡旺季 + 蒙特卡洛（社区店 · 参考店校准 + P1 示例）
-    _step("6/9", "P1 决策升级：双渠道成本联动 + 淡旺季现金流 + 蒙特卡洛概率压力测试（示例）")
+    _step("6/12", "P1 决策升级：双渠道成本联动 + 淡旺季现金流 + 蒙特卡洛概率压力测试（示例）")
     community_p1 = build_case(
         "community",
         community_dialogue,
@@ -906,7 +1158,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print_p1_features(community_p1)
 
     # P1-3：实地踩点回填闭环（线上初筛 vs 实地踩点校准）
-    _step("7/9", "P1-3 实地踩点回填闭环：线上初筛（未校准）vs 实地踩点校准（field_audit）")
+    _step("7/12", "P1-3 实地踩点回填闭环：线上初筛（未校准）vs 实地踩点校准（field_audit）")
     community_field = build_case(
         "community",
         community_dialogue,
@@ -933,12 +1185,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print_estimate(community_field)
     print_field_audit_compare(community, community_field)
 
+    # P2-1：多候选点位批量筛选与帕累托前沿
+    _step("8/12", "P2-1 多候选点位批量评估：门禁优先排序 + 风险偏好加权分 + 帕累托前沿")
+    print_site_ranking(mall, community_ref, community_p1)
+
+    # P2-2：租约与加盟合同生命周期
+    _step("9/12", "P2-2 租约与加盟合同生命周期：免租/递增/抽成取高/续约/翻新 + NPV/IRR + 合同风险码")
+    print_lifecycle(community_ref)
+
+    # P2-3：投后实绩回流 → 四维归因 → 贝叶斯校准 → 参考店反哺
+    _step("10/12", "P2-3 投后实绩回流：四维利润偏差归因 + 经验贝叶斯自校准 + 实绩转真实参考店")
+    print_actuals_feedback(community_ref)
+
     # 方案库 / 对比 / 回退 / 应用
-    _step("8/9", "方案保存 / 对比 / 回退 / 确认后应用（T5 SQLite 方案库，不污染真实库）")
+    _step("11/12", "方案保存 / 对比 / 回退 / 确认后应用（T5 SQLite 方案库，不污染真实库）")
     v_apply, cmp = run_plans(mall, community, community_ref, db_path=db_path)
 
     # 报告
-    _step("9/9", "生成中文报告（T6；Markdown 写到 data/，不写进 docs/）")
+    _step("12/12", "生成中文报告（T6；Markdown 写到 data/，不写进 docs/）")
     run_report(v_apply, community_ref, cmp, report_path)
 
     _step("总结", "演示完成")
@@ -952,6 +1216,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print("  · P1-1 双渠道（堂食+外卖）：平台佣金仅对外卖营收计提、包材按外卖单量计；产能上限诊断（CAPACITY_EXCEEDED，默认不封顶）；淡旺季+爬坡现金流（SEASONAL_CASH_CRUNCH）。")
     print("  · P1-2 蒙特卡洛概率压力测试（纯标准库、固定种子 2,000 次）：P10/P50/P90、首年亏损概率（HIGH_LOSS_PROBABILITY）与现金击穿概率（CASH_CRUNCH_PROB_HIGH）。")
     print("  · P1-3 实地踩点回填：物业硬伤一票否决（PROPERTY_COMPLIANCE_BLOCK → 红线）、微观曝光评分、过路漏斗/竞品小票校准（field_audit 优先级仅低于参考店）。")
+    print("  · P2-1 多候选点位批量筛选：门禁优先字典序（红线点位永不排在无红线点位前）+ 风险偏好四维加权分 + 三维帕累托前沿。")
+    print("  · P2-2 租约与加盟合同生命周期（默认关闭）：免租期/年递增/保底抽成取高/续约费/翻新/押金退还 → 租期覆盖比 + NPV/IRR + 4 类合同风险码（风险库 30 类）。")
+    print("  · P2-3 投后实绩回流：四维利润偏差归因闭合 + 经验贝叶斯收缩（默认需用户确认）+ 实绩转真实参考店（reference_store 最高优先级）。")
     print("  · 画像规则只调整建议参数（爬坡/管理成本/悲观情景），不改变确定性财务公式。")
     print("  · 成本参数初始为示例默认值（defaults_used=True → COST_DEFAULTS_USED 风险与参数来源声明）；")
     print("    在界面「测算与方案对比」勾选「成本参数来源核对」后转用户确认（defaults_used=False）。")

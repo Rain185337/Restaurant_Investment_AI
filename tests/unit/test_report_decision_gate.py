@@ -92,7 +92,7 @@ def _mutate(snapshot, mutator):
 
 
 def test_all_26_risk_codes_mapped_to_tiers_without_gap_or_extra():
-    assert len(RISK_CODES) == 26
+    assert len(RISK_CODES) == 30
     # 源码里有对应的 RiskItem(code=...)
     src = pathlib.Path("ria/report/risks.py").read_text(encoding="utf-8")
     for code in RISK_CODES:

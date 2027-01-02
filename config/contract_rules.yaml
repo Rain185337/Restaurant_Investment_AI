@@ -1,0 +1,65 @@
+# P2-2 租约与加盟合同生命周期配置（config/contract_rules.yaml）
+#
+# 口径约定：
+#   - 金额单位：元；比率：小数（0.08 = 8%、0.05 = 5 个百分点）；时间：月。
+#   - 默认关闭：仅当 params.extras["lease_contract"] / ["franchise_contract"] 显式启用
+#     （传入非空映射且 enabled != false）时，生命周期模块与合同风险规则才参与计算；
+#     未启用时 P0/P1 既有测算与风险清单逐项不变。
+#   - 所有假设均为示例默认参考（非官方统计、非实时），需按真实租约/加盟合同核实。
+
+version: 1
+
+defaults:
+  discount_rate_annual: 0.08          # 年化资金机会成本（用于 NPV 折现，可由参数/调用覆盖）
+  lease_term_months: 36               # 默认租期（36~60 个月）
+  authorization_months: 36            # 默认加盟授权期
+  max_horizon_months: 600             # 回本估算最长模拟月份（与引擎 PAYBACK_HORIZON_MONTHS 同量级）
+
+# UI 折叠面板一键体检预填值（行业常见参考，示例假设，可逐项修改）
+ui_defaults:
+  lease:
+    lease_term_months: 36
+    pre_open_decoration_months: 2
+    rent_free_months: 1
+    annual_escalation_rate: 0.05
+    percentage_rent_rate: 0.0
+    property_fee_per_month: 0.0
+    annual_renewal_fee: 0.0
+    mandatory_renovation_cycle_months: 0
+    renovation_cost: 0.0
+    deposit_refundable_at_end: true
+    rent_free_covers_property: true
+  franchise:
+    authorization_months: 36
+    protection_radius_m: 500
+    supply_chain_markup_pp: 0.0
+    mandatory_renovation_cycle_months: 0
+    renovation_cost: 0.0
+    annual_renewal_fee: 0.0
+    deposit_non_refundable: false
+    franchise_deposit: 0.0
+  discount_rate_annual: 0.08
+
+lease_risks:
+  # 租约风险阈值（ria/report/risks.py 消费；也供 UI 提示）
+  min_post_payback_profit_months: 6    # 回本后在租期内至少留有 6 个月盈利窗口，否则 medium
+  escalation_rent_increase_medium: 0.15  # 末年租金相对首年涨幅 >= 15% → medium
+  margin_drop_medium_pp: 0.05          # 末年净利率较首年下降 >= 5 个百分点 → medium
+  pre_open_burn_wc_ratio_medium: 0.30  # 装修期净空烧租金 / 流动资金 >= 30% → medium
+  pre_open_total_gap_breach_high: true # 空烧 + 经营缺口击穿流动资金 → high
+
+franchise_risks:
+  min_protection_radius_m: 500          # 无区域保护或保护半径 < 500m → medium
+  supply_chain_markup_warn_pp: 0.04     # 强制供应链加价导致变动成本率高于参考 >= 4pp → 警告
+  renovation_cost_profit_months_warn: 4 # 强制翻新成本 > 4 个月稳态净利 → 警告
+  non_refundable_deposit_months_warn: 2 # 不可退还品牌押金 >= 2 个月租金 → 提示
+  multi_hard_issue_count_high: 2        # 合同同时命中 >= 2 项硬伤 → high
+
+# P2-3 投后实绩复盘与经验贝叶斯自校准配置（ria/revenue/calibration_feedback.py 消费）
+calibration_feedback:
+  shrinkage_k: 6.0                      # 经验贝叶斯收缩强度 k（n=1 收缩 1/7，n=6 收缩 1/2）
+  clamp_min: 0.60                       # 建议校准系数安全下界（夹紧 [0.60, 1.50]）
+  clamp_max: 1.50                       # 建议校准系数安全上界
+  min_records_for_suggestion: 3         # 同品类累计 >= 3 条实绩后才展示全局建议按钮
+  aligned_tolerance: 0.05               # 偏差方向 aligned 的容差（|实绩-预测| / |预测| <= 5%）
+  actuals_window_months: 3              # 实绩转参考店时取最近 m 个稳态月均值

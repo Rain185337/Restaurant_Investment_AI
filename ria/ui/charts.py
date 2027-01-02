@@ -380,6 +380,181 @@ def cashflow_timeline_figure(timeline: Any) -> Optional[go.Figure]:
     )
 
 
+def ranking_pareto_figure(site_ranking: Any) -> Optional[go.Figure]:
+    """P2-1 多候选点位帕累托散点图（初始投入 vs 稳态月净利；颜色=门禁，★=帕累托前沿）。"""
+    if not isinstance(site_ranking, dict):
+        return None
+    rows = site_ranking.get("ranking")
+    if not isinstance(rows, list) or not rows:
+        rows = site_ranking.get("candidates") if isinstance(site_ranking.get("candidates"), list) else []
+    if not rows:
+        return None
+    gate_colors = {
+        "green_conditional": _COLOR_GREEN,
+        "blue_verify_first": _COLOR_BLUE,
+        "amber_negotiate": _COLOR_ORANGE,
+        "red_blocked": _COLOR_RED,
+    }
+    gate_labels = {
+        "green_conditional": "🟢 条件式通过",
+        "blue_verify_first": "🔵 前置核实",
+        "amber_negotiate": "🟡 可谈判优化",
+        "red_blocked": "🔴 红线拦截",
+    }
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        status = str(row.get("gate_status") or "blue_verify_first")
+        groups.setdefault(status, []).append(row)
+    fig = go.Figure()
+    for status, items in groups.items():
+        xs = [float(r.get("initial_investment") or 0.0) for r in items]
+        ys = [float(r.get("monthly_net_profit") or 0.0) for r in items]
+        symbols = ["star" if (r.get("is_pareto_optimal") or r.get("pareto_optimal")) else "circle" for r in items]
+        texts = [
+            f"#{r.get('rank', '—')} {r.get('label') or r.get('candidate_id')}"
+            f"（综合分 {float(r.get('score') or 0):.1f}）"
+            for r in items
+        ]
+        hover = [
+            f"{text}<br>初始投入 {float(r.get('initial_investment') or 0):,.0f} 元"
+            f"<br>月净利 {float(r.get('monthly_net_profit') or 0):,.0f} 元/月"
+            f"<br>首年亏损概率 {float(r.get('first_year_loss_prob') or 0):.1%}"
+            f"<br>帕累托前沿：{'是' if (r.get('is_pareto_optimal') or r.get('pareto_optimal')) else '否'}"
+            for r, text in zip(items, texts)
+        ]
+        fig.add_trace(
+            go.Scatter(
+                x=xs,
+                y=ys,
+                mode="markers+text",
+                name=gate_labels.get(status, status),
+                text=texts,
+                textposition="top center",
+                hovertext=hover,
+                hoverinfo="text",
+                marker=dict(
+                    size=[16 if s == "star" else 11 for s in symbols],
+                    symbol=symbols,
+                    color=gate_colors.get(status, _COLOR_BLUE),
+                    line=dict(width=1, color="#FFFFFF"),
+                ),
+            )
+        )
+    fig.add_hline(y=0, line_color="#888888", line_width=1)
+    return _layout(
+        fig,
+        title="多候选点位帕累托散点（★=帕累托前沿；颜色=门禁层级）",
+        x_title="初始投入（元，越左越好）",
+        y_title="稳态月净利（元/月，越上越好）",
+        height=380,
+    )
+
+
+def ranking_radar_figure(site_ranking: Any, top_n: int = 3) -> Optional[go.Figure]:
+    """P2-1 TOP 候选点四维评分雷达图（回本效率/下行安全垫/位置匹配/资金租金弹性）。"""
+    if not isinstance(site_ranking, dict):
+        return None
+    rows = site_ranking.get("ranking")
+    if not isinstance(rows, list) or not rows:
+        return None
+    top = [r for r in rows if isinstance(r, dict)][: max(1, int(top_n or 3))]
+    if not top:
+        return None
+    dims = [
+        ("payback_speed", "回本效率"),
+        ("downside_safety", "下行安全垫"),
+        ("location_fit", "位置匹配度"),
+        ("capital_efficiency", "资金与租金弹性"),
+    ]
+    theta = [label for _, label in dims] + [dims[0][1]]
+    colors = [_COLOR_BLUE, _COLOR_ORANGE, _COLOR_GREEN, _COLOR_RED]
+    fig = go.Figure()
+    for idx, row in enumerate(top):
+        scores = row.get("dimensions") if isinstance(row.get("dimensions"), dict) else {}
+        values = [float(scores.get(key) or 0.0) for key, _ in dims]
+        values.append(values[0])
+        fig.add_trace(
+            go.Scatterpolar(
+                r=values,
+                theta=theta,
+                fill="toself",
+                name=f"#{row.get('rank', idx + 1)} {row.get('label') or row.get('candidate_id')}",
+                line=dict(color=colors[idx % len(colors)], width=2),
+                opacity=0.65,
+            )
+        )
+    fig.update_layout(
+        title="TOP 候选点四维评分对比（0~100 分）",
+        template="plotly_white",
+        height=380,
+        margin=dict(l=20, r=20, t=48, b=10),
+        polar=dict(radialaxis=dict(visible=True, range=[0, 100])),
+        font=dict(size=13),
+    )
+    return fig
+
+
+def profit_variance_waterfall_figure(attribution: Any) -> Optional[go.Figure]:
+    """P2-3 投后实绩四维利润偏差归因瀑布图（预测净利 → 四项偏差 + 结构/闭合 → 实绩净利）。"""
+    if not isinstance(attribution, dict):
+        return None
+    try:
+        predicted = attribution.get("predicted_profit")
+        actual = attribution.get("actual_profit")
+        if predicted is None or actual is None:
+            pred_map = attribution.get("predicted") if isinstance(attribution.get("predicted"), dict) else {}
+            act_map = attribution.get("actual") if isinstance(attribution.get("actual"), dict) else {}
+            predicted = pred_map.get("monthly_net_profit")
+            actual = act_map.get("monthly_net_profit")
+        if predicted is None or actual is None:
+            return None
+        labels = [
+            "预测月净利",
+            "客流/营业天数",
+            "客单价",
+            "变动成本率",
+            "固定成本",
+            "营收结构",
+            "口径闭合",
+            "实绩月净利",
+        ]
+        measures = ["absolute"] + ["relative"] * 6 + ["total"]
+        values = [
+            float(predicted),
+            float(attribution.get("delta_customers") or 0.0),
+            float(attribution.get("delta_aov") or 0.0),
+            float(attribution.get("delta_variable_cost_rate") or 0.0),
+            float(attribution.get("delta_fixed_cost") or 0.0),
+            float(attribution.get("delta_revenue_structure") or 0.0),
+            float(attribution.get("delta_consistency") or 0.0),
+            float(actual),
+        ]
+        fig = go.Figure(
+            go.Waterfall(
+                x=labels,
+                measure=measures,
+                y=values,
+                text=[f"{v:,.0f}" for v in values],
+                textposition="outside",
+                connector={"line": {"color": "#AAAAAA"}},
+                increasing={"marker": {"color": _COLOR_GREEN}},
+                decreasing={"marker": {"color": _COLOR_RED}},
+                totals={"marker": {"color": _COLOR_BLUE}},
+            )
+        )
+        return _layout(
+            fig,
+            title="投后实绩四维利润偏差归因瀑布（元/月）",
+            x_title="偏差因子",
+            y_title="月净利（元/月）",
+            height=380,
+        )
+    except Exception:
+        return None
+
+
 __all__ = [
     "hourly_traffic_figure",
     "daily_traffic_figure",
@@ -389,4 +564,7 @@ __all__ = [
     "tornado_figures",
     "monte_carlo_figure",
     "cashflow_timeline_figure",
+    "ranking_pareto_figure",
+    "ranking_radar_figure",
+    "profit_variance_waterfall_figure",
 ]

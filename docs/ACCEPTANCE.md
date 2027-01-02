@@ -341,3 +341,59 @@ uv pip install --python /tmp/ria-t9-verify/bin/python -r requirements-dev.txt
 - `tests/unit/test_report_decision_gate.py` 与 `tests/acceptance/test_acceptance_p0_decision.py` 中 `RISK_CODES` 数量断言
   21 → **26**（P1 新增 5 类风险码，P1-AC-7 要求 26 类全覆盖；映射/门禁断言原样保留）。
 - 其余 1005 条既有测试未改动即全部通过；旧 API（`main.py` / `test_calc_legacy.py`）数值 0 偏差。
+
+---
+
+## 11. P2 决策链路升级补充验收（2027-01-02，`docs/plans/P2_DECISION_UPGRADE_PLAN.md`）
+
+> 前置基线：P0+P1 及复核补丁 `main@d9e4ea5`（1123 passed / 覆盖率 88% / smoke 6/6）。
+> P2 全程 **未修改 `ria/contracts.py`**、**未新增任何第三方依赖**（NPV/IRR/帕累托/归因/经验贝叶斯均纯标准库 `math`），
+> 并保持 `ria/plans/` 不 import `ria.revenue / ria.report / ria.calc`、`ria/ui/` 不直连 SQLite/不发网络请求、`build_report` 冻结签名不变
+> （新增排序/复盘通过 `PlanVersion.extra` 传递）。口径详见 `docs/MODEL.md` §4.13–4.15 与 `docs/notes/P2.md`。
+
+### 11.1 指标验收（P2-AC-1 ~ P2-AC-13）
+
+| 编号 | 验收项 | 量化通过标准 | 结果 | 自动化证据 |
+|---|---|---|---|---|
+| P2-AC-1 | 门禁优先排序与帕累托前沿正确性 | ① 红线拦截高收益点位严格排在无红线点位之后；② conservative/balanced/aggressive 权重之和 = 1.0 ±1e-6，保守模式下低亏损概率优势 > 进取模式；③ 帕累托前沿精确满足严格支配关系（无被支配点混入、无前沿点漏判）；④ 同输入 100% 复现 | PASS | `tests/unit/test_report_ranking.py`（16 条）、`tests/acceptance/test_acceptance_p2_decision.py::test_p2_ac1_...`；demo 第 8 步：三候选门禁优先 + 谈判筹码（月租金需下调约 608 元/个月，最高可承受 4,891.97 元/月） |
+| P2-AC-2 | 租约递增、免租期与商场抽点保底精度 | ① 装修 2 月+免租 1 月 → `pre_open_rent_burn == 1 × monthly_rent`；免租 3 月+装修 1 月 → 前 2 个经营月基本租金 0；② 年递增 6% 下第 2 年 = `r0×1.06`、第 3 年 = `r0×1.06²`；③ 抽成取高 `max(固定租金, 营收×抽成率)` 精确计提；④ 租期 24 个月 vs 回本 >24 个月 → `lease_coverage_ratio < 1.0` 且 `LEASE_SHORTER_THAN_PAYBACK(high)` 入 🔴 红线 | PASS | `tests/unit/test_calc_lifecycle.py`（18 条）、`tests/unit/test_report_p2_risks.py`（11 条）、`test_acceptance_p2_decision.py::test_p2_ac2_...`；demo 第 9 步：空烧 ¥5,500、真实回本 39.84 月、覆盖比 0.90 |
+| P2-AC-3 | 纯标准库 NPV / IRR 数值准确性 | ① NPV 与逐月手算 `Σ CF_t/(1+r_m)^t` 误差 < 0.01 元；② IRR 代回折现公式 `|NPV(IRR)| < 1e-4 × I0`；③ 全负/无实根安全返回 `None` 不抛异常；④ 未启用合同扩展时旧基线 0 偏差 | PASS | `tests/unit/test_calc_lifecycle.py`、`test_acceptance_p2_decision.py::test_p2_ac3_...`；demo 第 9 步：NPV ¥-17,877、年化 IRR 2.7%（无新依赖） |
+| P2-AC-4 | 30 类风险码全覆盖映射 | `RISK_CODES` 30 类（P0 21 + P1 5 + P2 4），`classify_risk_tiers` 100% 映射三层门禁 `unmapped == 0`；4 个新码 high→红线 / medium→可谈判 | PASS | `tests/unit/test_report_p2_risks.py`、`tests/unit/test_report_decision_gate.py`、`test_acceptance_p2_decision.py::test_p2_ac4_...` |
+| P2-AC-5 | 投后实绩 SQLite 持久化与向后兼容 | ① `store_actuals` 幂等建表，不破坏既有 plans/versions/confirmations；② 同 `(version_id, month)` 重复录入中文拒绝、`replace=True` 受控更新；③ 删除方案级联清理实绩；非法字段中文 `RiaValidationError` | PASS | `tests/unit/test_plans_actuals.py`（9 条）、`test_acceptance_p2_decision.py::test_p2_ac5_...` |
+| P2-AC-6 | 四维利润偏差归因闭合性与贝叶斯自校准 | ① 四维 + 结构项 + 闭合项恒等于实绩-预测净利，残差 < 0.01 元；② n=1 偏移 < n=12 且夹紧 [0.60,1.50]；③ `actual_to_reference_store()` 生成的 `ReferenceStore` 直接传入 `estimate()` 走 `reference_store` 最高校准级；④ 未确认不生效（`applied=False / effective_factor=1.0 / persisted=False`） | PASS | `tests/unit/test_revenue_calibration_feedback.py`（15 条）、`test_acceptance_p2_decision.py::test_p2_ac6_...`；demo 第 10 步：残差 0.000000、经验贝叶斯建议系数 0.9767（未确认）、反哺后 `reference_store` 校准 |
+| P2-AC-7 | 分层依赖静态校验 | `ria/plans/` 不 import `ria.revenue/report/calc`；`ria/ui/` 不直连 SQLite、不发网络请求；`ria/contracts.py` 0 改动 | PASS | `tests/acceptance/test_acceptance_p2_decision.py::test_p2_ac7_...`（AST 扫描 + `git diff HEAD -- ria/contracts.py` 空输出） |
+| P2-AC-8 | UI 与 Demo 端到端闭环 | ① 测算页可勾选多候选点一键排序并展示帕累托图 + 可配置租约递增/免租期展示 NPV/IRR；② 版本历史页可录入月度实绩、查看四维归因瀑布图并一键转参考店；③ demo 完整演示 P2 三大能力（离线退出码 0） | PASS | `tests/ui/test_app_p2.py`（2 条 AppTest：合同面板/批量筛选/报告透出；实绩录入/3 条阈值确认/一键转参考店/删除）、`test_acceptance_p2_decision.py::test_p2_ac8_...`、`scripts/demo.py`（12 步，`--no-report` 退出码 0） |
+| P2-AC-9 | 零新增第三方依赖 | `pyproject.toml` / `requirements.txt` 无 numpy/scipy/statsmodels；3 个 P2 新模块不 import 第三方重依赖；`test_item26_*` PASS | PASS | `test_acceptance_p2_decision.py::test_p2_ac9_...`（AST 导入扫描）、`tests/acceptance/test_acceptance_docs.py` item26 PASS；`uv.lock` 未变（47 包） |
+| P2-AC-10 | 禁用词零命中与非决策替代 | 新增报告段落（排序/合同/投后复盘）`FORBIDDEN_ABSOLUTE_WORDS` 命中数 = 0；不替用户拍板；固定保留「不构成投资建议」与 `SourceRef` / 假设来源；排序/disclaimer 条件式表述 | PASS | `tests/unit/test_report_ranking.py`、`test_report_p2_risks.py`、`test_acceptance_p2_decision.py::test_p2_ac10_...`（扫描 markdown/summary/disclaimer/risks/assumptions/sources note 全部 0 命中） |
+| P2-AC-11 | 全量测试与旧基线回归 | `python3 main.py` 旧基线 0 偏差；既有 1123 条测试全部通过（0 xfailed）；新增 P2 测试 ≥75 条、总用例 ≥1198 | PASS | `main.py` 输出不变（305000 / 81000 / 63850 / 17150 / 17.78 / 101.14→102 / 54615.38）；`.venv/bin/python -m pytest -q` → **1208 passed**（新增 P2 **85 条**：unit 69 + UI 2 + acceptance 13 + 既有测试适配；总用例 1208 ≥ 1198） |
+| P2-AC-12 | 代码覆盖率 | `lifecycle.py` / `ranking.py` / `calibration_feedback.py` ≥90%；`ria/` 总覆盖率 ≥88% | PASS | `--cov=ria --cov-report=term-missing`：`ranking.py` **95%**、`calibration_feedback.py` **96%**、`lifecycle.py` **91%**；**TOTAL 89%** |
+| P2-AC-13 | 一键离线冒烟与文档同步 | `bash scripts/smoke.sh` 6/6 PASS；离线 0 外网/0 MCP 积分；`MODEL / DEMO / ARCHITECTURE / ACCEPTANCE / README / TESTING` 与 `docs/notes/P2.md` 同步 | PASS | `bash scripts/smoke.sh` → 6/6 PASS；`test_acceptance_p2_decision.py::test_p2_ac13_...`（文档关键词与 §11 校验） |
+
+### 11.2 实测命令与结果（2027-01-02，离线）
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 全量测试 | `.venv/bin/python -m pytest -q` | ✅ **1208 passed**（unit 1050 · ui 43 · integration 20 · e2e 1 · acceptance 94；0 failed / 0 xfailed，约 34s） |
+| 覆盖率 | `.venv/bin/python -m pytest -q --cov=ria --cov-report=term-missing` | ✅ **TOTAL 89%**（16,079 statements / 6,520 branches）；`ria/report/ranking.py` **95%**、`ria/revenue/calibration_feedback.py` **96%**、`ria/calc/lifecycle.py` **91%**、`ria/report/risks.py` 88%、`ria/report/builder.py` 87%、`ria/revenue/model.py` 90% |
+| 一键冒烟 | `bash scripts/smoke.sh` | ✅ **6/6 PASS**（环境 → pytest → main 基线 → demo → AppTest → 密钥扫描） |
+| 旧基线 | `python3 main.py` | ✅ 输出不变（305000 / 81000 / 63850 / 17150 / 17.78 / 101.14→102 / 54615.38 / 超支 5000） |
+| 离线演示 | `.venv/bin/python scripts/demo.py --no-report` | ✅ 退出码 0；12 步；第 8 步 P2-1 排序/帕累托/谈判筹码、第 9 步 P2-2 合同生命周期（NPV/IRR/覆盖比/4 类风险码）、第 10 步 P2-3 投后实绩四维归因（残差 0.000000）/贝叶斯建议 0.9767（未确认）/实绩转参考店反哺 `reference_store` |
+| 2026-12-29 ~ 2027-01-02 既有验收 | `docs/ACCEPTANCE.md` §4（23 项）+ §9（P0）+ §10（P1） | ✅ 保持 PASS（P0/P1 数值与基线不变；风险库 26 → 30 已同步测试计数断言；`build_report` 冻结签名保持 4 参数） |
+| 前端健康检查（可选） | `streamlit run app.py` + `curl --noproxy '*' http://127.0.0.1:8599/_stcore/health` | 记录见 P1/P0 流程；本轮 AppTest 全链路覆盖（`tests/ui` 43 passed） |
+
+### 11.3 P2 设计选项落地（对应计划 §7 三个轻量选项）
+
+1. **租约与加盟合同模块默认关闭**：仅当展开界面「租约与加盟合同生命周期（P2-2）」启用或显式传入 `params.extras["lease_contract"]` / `["franchise_contract"]`（`enabled != false`）时触发；
+   未启用时 `simulate_lifecycle_cashflow` 返回 `enabled=False`，P0/P1 旧测试、旧报告与 `main.py` 基线 0 偏差；界面折叠面板预填 36 个月租期、装修 2 月、免租 1 月、5% 年递增等行业参考（`config/contract_rules.yaml::ui_defaults`）。
+2. **多候选点位批量筛选上限与缓存复用**：`ria/ui/flows.py::screen_sites` 支持 2–10 个候选点（配置在 `site_ranking.batch`，越界抛中文 `RiaValidationError`）；
+   界面批量筛选默认复用已缓存/示例 mock 快照；真实 MCP 模式仅使用已缓存快照，缺失时中文提示先查询，**不自动追加调用/积分**；mock 模式 0 网络/0 积分。
+3. **投后实绩自校准默认生效门槛**：单店实绩转 `ReferenceStore` 设为 1 个月稳态实绩即可手工一键转化（版本历史页按钮，用户显式点击后写回 `calc_ref_*`）；
+   同品类经验贝叶斯全局建议需累计 ≥3 条有效实绩（`calibration_feedback.min_records_for_suggestion=3`）才展示建议/确认控件，
+   默认 `applied=False / effective_factor=1.0 / persisted=False`，必须显式确认，且不改写任何 YAML 配置。
+
+### 11.4 有意变更的既有断言与兼容性说明
+
+- `tests/unit/test_report_decision_gate.py` / `test_report_p1_risks.py` / `test_acceptance_p0_decision.py` / `test_acceptance_p1_decision.py` 中 `RISK_CODES` 数量断言 26 → **30**（P2 新增 4 类；原映射/门禁断言保留）。
+- `build_report` 保持冻结签名 `(version, calc, revenue=None, comparisons=None)`：P2 的 `site_ranking` / `actuals_review` 通过 `PlanVersion.extra` 传递（`flows.build_report_for_version` 负责组装），
+  旧契约测试（`tests/integration/test_contracts_services.py` 等）未改动即通过；多版本对比 ≥2 个带 `site_name` 元数据的列会自动生成简化排序章节（旧样例对比无该元数据，不改变旧章节列表）。
+- 其余 1123 条 P2 前既有测试未改动即全部通过；旧 API（`main.py` / `test_calc_legacy.py`）数值 0 偏差。

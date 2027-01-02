@@ -724,10 +724,11 @@ def decision_support_for(
     *,
     unconfirmed_fields: Optional[Sequence[str]] = None,
     monte_carlo: Optional[Mapping[str, Any]] = None,
+    lifecycle: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
-    """P0-4/P1 界面辅助：风险 → 三层门禁 / 逆向底线 / 招商宣称核验（全部复用 report 层确定性函数）。
+    """P0-4/P1/P2 界面辅助：风险 → 三层门禁 / 逆向底线 / 招商宣称核验（全部复用 report 层确定性函数）。
 
-    ``monte_carlo``：可选蒙特卡洛结果（界面默认传入，与报告口径一致）。
+    ``monte_carlo`` / ``lifecycle``：可选蒙特卡洛与合同生命周期结果（界面默认传入，与报告口径一致）。
     """
     risks = evaluate_risks(
         profile,
@@ -737,6 +738,7 @@ def decision_support_for(
         params=params,
         unconfirmed_fields=list(unconfirmed_fields or []),
         monte_carlo=monte_carlo,
+        lifecycle=lifecycle,
     )
     claim_raw = franchise_claim_from_params(params)
     claim_info = (
@@ -752,6 +754,349 @@ def decision_support_for(
         ),
         "franchise_claim": claim_info,
     }
+
+
+# ---------------------------------------------------------------------------
+# P2 辅助：合同生命周期 / 多点位批量筛选 / 投后实绩复盘与贝叶斯自校准
+# ---------------------------------------------------------------------------
+
+
+def contract_defaults() -> dict[str, Any]:
+    """P2-2 合同生命周期界面预填默认值（config/contract_rules.yaml::ui_defaults）。"""
+    from ria.calc.lifecycle import load_contract_rules_config
+
+    cfg = load_contract_rules_config()
+    ui = cfg.get("ui_defaults") if isinstance(cfg.get("ui_defaults"), Mapping) else {}
+    lease = dict(ui.get("lease") or {}) if isinstance(ui.get("lease"), Mapping) else {}
+    franchise = dict(ui.get("franchise") or {}) if isinstance(ui.get("franchise"), Mapping) else {}
+    return {
+        "discount_rate_annual": float(ui.get("discount_rate_annual", 0.08) or 0.08),
+        "lease": lease,
+        "franchise": franchise,
+    }
+
+
+def contract_rules_config() -> dict[str, Any]:
+    from ria.calc.lifecycle import load_contract_rules_config
+
+    return load_contract_rules_config()
+
+
+def lease_contract_from_inputs(enabled: bool, values: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """把界面合同面板输入组装为 ``params.extras["lease_contract"]``（未启用返回 None）。"""
+    if not enabled:
+        return None
+    out = {"enabled": True}
+    for key in (
+        "lease_term_months",
+        "pre_open_decoration_months",
+        "rent_free_months",
+        "annual_escalation_rate",
+        "percentage_rent_rate",
+        "property_fee_per_month",
+        "annual_renewal_fee",
+        "mandatory_renovation_cycle_months",
+        "renovation_cost",
+    ):
+        if key in values and values[key] is not None:
+            out[key] = values[key]
+    for key in ("deposit_refundable_at_end", "rent_free_covers_property"):
+        if key in values:
+            out[key] = bool(values[key])
+    if values.get("discount_rate_annual") is not None:
+        out["discount_rate_annual"] = values["discount_rate_annual"]
+    return out
+
+
+def franchise_contract_from_inputs(
+    enabled: bool, values: Mapping[str, Any]
+) -> Optional[dict[str, Any]]:
+    """把界面加盟合同面板输入组装为 ``params.extras["franchise_contract"]``（未启用返回 None）。"""
+    if not enabled:
+        return None
+    out = {"enabled": True}
+    for key in (
+        "authorization_months",
+        "protection_radius_m",
+        "supply_chain_markup_pp",
+        "mandatory_renovation_cycle_months",
+        "renovation_cost",
+        "annual_renewal_fee",
+        "franchise_deposit",
+    ):
+        if key in values and values[key] is not None:
+            out[key] = values[key]
+    if "deposit_non_refundable" in values:
+        out["deposit_non_refundable"] = bool(values["deposit_non_refundable"])
+    return out
+
+
+def apply_contracts(
+    params: CostParams,
+    lease_contract: Optional[Mapping[str, Any]],
+    franchise_contract: Optional[Mapping[str, Any]],
+) -> CostParams:
+    """返回带/不带租约与加盟合同扩展的 CostParams 副本（不修改入参）。"""
+    new_params = copy.deepcopy(params)
+    extras = dict(new_params.extras or {})
+    if lease_contract:
+        extras["lease_contract"] = dict(lease_contract)
+    else:
+        extras.pop("lease_contract", None)
+    if franchise_contract:
+        extras["franchise_contract"] = dict(franchise_contract)
+    else:
+        extras.pop("franchise_contract", None)
+    new_params.extras = extras
+    return new_params
+
+
+def lifecycle_for(
+    params: CostParams,
+    calc: CalcResult,
+    est: Optional[RevenueEstimate] = None,
+    profile: Any = None,
+) -> dict[str, Any]:
+    """P2-2 测算页/报告共用的租约与加盟合同生命周期模拟（未启用时返回 enabled=False）。"""
+    from ria.calc.lifecycle import simulate_lifecycle_cashflow
+
+    category_key = None
+    if est is not None and isinstance(getattr(est, "extra", None), Mapping):
+        category_key = est.extra.get("category_key")
+    if not category_key and profile is not None and getattr(profile, "category", None):
+        category_key = _category_key(profile)
+    return simulate_lifecycle_cashflow(calc, params, category_key=category_key)
+
+
+def screen_sites(
+    candidates: Sequence[Any],
+    profile: UserProfile,
+    *,
+    config: Optional[Mapping[str, Any]] = None,
+    reference_store: Optional[ReferenceStore] = None,
+) -> dict[str, Any]:
+    """P2-1 多候选点位一键批量筛选：2–10 个 (SiteSnapshot, CostParams) → 排序 + 帕累托前沿。
+
+    - 每个候选点以 ``estimate_batch`` 与同批候选做同口径 ``peer_relative`` 校准（保留面积密度归一化）；
+    - 依次执行 apply_profile_rules → compute → monte_carlo → lifecycle → risks → 三层门禁 → 逆向底线；
+    - 最后调用 ``rank_candidates``（门禁优先字典序 + 风险偏好加权分 + 三维帕累托前沿）。
+    不访问网络；真实 MCP 快照/缓存由调用方提前准备。
+    """
+    from ria.report.ranking import _resolve_config as _ranking_config
+    from ria.report.ranking import rank_candidates
+
+    if isinstance(candidates, (str, bytes, Mapping)) or not isinstance(candidates, Sequence):
+        raise RiaValidationError("批量筛选需要 2–10 个候选点（SiteSnapshot, CostParams）")
+    batch_cfg = _ranking_config(config).get("batch") or {}
+    min_n = int(batch_cfg.get("min_candidates", 2) or 2)
+    max_n = int(batch_cfg.get("max_candidates", 10) or 10)
+    if len(candidates) < min_n:
+        raise RiaValidationError(f"多候选点位批量筛选至少需要 {min_n} 个候选点（当前 {len(candidates)} 个）")
+    if len(candidates) > max_n:
+        raise RiaValidationError(f"多候选点位批量筛选最多支持 {max_n} 个候选点（当前 {len(candidates)} 个）")
+
+    snapshots: list[SiteSnapshot] = []
+    params_list: list[CostParams] = []
+    labels: list[str] = []
+    ids: list[str] = []
+    for idx, item in enumerate(candidates):
+        snap: Any = None
+        par: Any = None
+        label = ""
+        cid = ""
+        if isinstance(item, Mapping):
+            snap = item.get("snapshot") or item.get("site")
+            par = item.get("params")
+            label = str(item.get("label") or "")
+            cid = str(item.get("candidate_id") or "")
+        elif isinstance(item, (tuple, list)) and len(item) >= 2:
+            snap, par = item[0], item[1]
+        else:
+            raise RiaValidationError(
+                f"第 {idx + 1} 个候选点需为 (SiteSnapshot, CostParams) 元组或含 snapshot/params 的字典"
+            )
+        if isinstance(snap, Mapping):
+            try:
+                snap = SiteSnapshot.from_dict(snap)
+            except Exception as exc:
+                raise RiaValidationError(f"第 {idx + 1} 个候选点快照无法解析：{exc}") from exc
+        if not isinstance(snap, SiteSnapshot):
+            raise RiaValidationError(f"第 {idx + 1} 个候选点缺少有效的 SiteSnapshot")
+        if isinstance(par, Mapping):
+            try:
+                par = CostParams.from_dict(par)
+            except Exception as exc:
+                raise RiaValidationError(f"第 {idx + 1} 个候选点参数无法解析：{exc}") from exc
+        if not isinstance(par, CostParams):
+            raise RiaValidationError(f"第 {idx + 1} 个候选点缺少有效的 CostParams")
+        snapshots.append(snap)
+        params_list.append(copy.deepcopy(par))
+        labels.append(label or str(snap.site.name or snap.site.id or f"候选点 {idx + 1}"))
+        ids.append(cid or str(snap.site.id or f"cand-{idx + 1}"))
+    if len(set(ids)) != len(ids):
+        raise RiaValidationError("候选点 candidate_id 不能重复（请检查点位快照 id）")
+
+    artifacts: list[dict[str, Any]] = []
+    for idx, (snap, raw_params) in enumerate(zip(snapshots, params_list)):
+        # 以同批快照 + 该候选点自身参数调用 estimate_batch，取对应索引（保留每点参数差异）
+        est_i = estimate_batch(
+            snapshots, profile, raw_params, reference_store=reference_store
+        )[idx]
+        par_i = sync_channel_model(copy.deepcopy(raw_params), est_i)
+        outcome = apply_profile_rules(profile, par_i)
+        effective = outcome.params
+        calc_i = compute(
+            effective,
+            profile,
+            revenue_inputs=est_i.to_financial_inputs(),
+            level="base",
+        )
+        try:
+            mc_i: Optional[dict[str, Any]] = monte_carlo_for(profile, effective, calc_i, est_i)
+        except Exception:
+            mc_i = None
+        try:
+            life_i = lifecycle_for(effective, calc_i, est_i, profile)
+        except Exception:
+            life_i = None
+        risks_i = evaluate_risks(
+            profile,
+            calc_i,
+            revenue=est_i,
+            snapshot=snap,
+            params=effective,
+            monte_carlo=mc_i,
+            lifecycle=life_i if isinstance(life_i, Mapping) and life_i.get("enabled") else None,
+        )
+        gate_i = classify_risk_tiers(risks_i)
+        reverse_i = evaluate_reverse_stress(
+            calc_i, effective, profile=profile, revenue=est_i
+        )
+        artifacts.append(
+            {
+                "candidate_id": ids[idx],
+                "label": labels[idx],
+                "snapshot": snap,
+                "site": snap.site,
+                "params": effective,
+                "revenue": est_i,
+                "calc": calc_i,
+                "risks": risks_i,
+                "gate": gate_i,
+                "reverse_stress": reverse_i,
+                "monte_carlo": mc_i,
+                "lifecycle": life_i,
+            }
+        )
+
+    ranking = rank_candidates(artifacts, profile, config=config)
+    return {
+        "site_ranking": ranking,
+        "candidates": artifacts,
+        "items": artifacts,
+        "count": len(artifacts),
+    }
+
+
+def empirical_calibration_for(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    category_key: str = "generic",
+    confirmed: bool = False,
+) -> dict[str, Any]:
+    """P2-3 经验贝叶斯校准包装（默认不自动生效，须显式 confirmed=True）。"""
+    from ria.revenue.calibration_feedback import compute_empirical_calibration
+
+    return compute_empirical_calibration(
+        records, category_key=category_key, confirmed=confirmed
+    )
+
+
+def actuals_review_for(
+    version: PlanVersion,
+    actuals: Sequence[Mapping[str, Any]],
+    *,
+    confirmed_empirical: bool = False,
+) -> dict[str, Any]:
+    """P2-3 投后实绩复盘：取最近月份做四维归因 + 经验贝叶斯建议 + 参考店候选预览。"""
+    from ria.revenue.calibration_feedback import (
+        actual_to_reference_store,
+        attribute_profit_variance,
+        compute_empirical_calibration,
+    )
+
+    if not actuals:
+        return {"latest": None, "records": [], "empirical": None, "reference_store": None}
+    ordered = sorted(
+        [dict(a) for a in actuals if isinstance(a, Mapping) and a],
+        key=lambda r: str(r.get("month") or ""),
+    )
+    if not ordered:
+        return {"latest": None, "records": [], "empirical": None, "reference_store": None}
+    latest_raw = ordered[-1]
+    attributed = attribute_profit_variance(
+        version.calc, version.revenue, latest_raw
+    )
+    predicted_monthly = (
+        float(version.revenue.monthly_revenue.base)
+        if version.revenue is not None
+        else float(version.calc.monthly_revenue if version.calc is not None else 0.0)
+    )
+    ratio_records = [
+        {
+            "month": r.get("month"),
+            "predicted_monthly_revenue": predicted_monthly,
+            "actual_monthly_revenue": r.get("actual_monthly_revenue"),
+        }
+        for r in ordered
+    ]
+    category_key = "generic"
+    if version.revenue is not None and isinstance(version.revenue.extra, Mapping):
+        category_key = str(version.revenue.extra.get("category_key") or "generic")
+    elif version.profile is not None and version.profile.category:
+        category_key = _category_key(version.profile)
+    empirical = compute_empirical_calibration(
+        ratio_records, category_key=category_key, confirmed=confirmed_empirical
+    )
+    ref_dict: Optional[dict[str, Any]] = None
+    try:
+        ref = actual_to_reference_store(version, ordered)
+        ref_dict = ref.to_dict()
+    except Exception:
+        ref_dict = None
+    return {
+        "latest": attributed,
+        "records": ordered,
+        "empirical": empirical,
+        "reference_store": ref_dict,
+    }
+
+
+def record_actual_for_version(
+    svc: Any,
+    *,
+    plan_id: str,
+    version_id: str,
+    input_values: Mapping[str, Any],
+    replace: bool = False,
+) -> dict[str, Any]:
+    """从界面输入字典录入实绩（仅编排服务层，不在 UI 写 SQL/财务公式）。"""
+    return svc.record_actual(
+        plan_id=plan_id,
+        version_id=version_id,
+        month=input_values.get("month"),
+        operating_days=input_values.get("operating_days", 30.0),
+        actual_daily_customers=input_values.get("actual_daily_customers"),
+        actual_aov=input_values.get("actual_aov"),
+        actual_monthly_revenue=input_values.get("actual_monthly_revenue"),
+        actual_delivery_share=input_values.get("actual_delivery_share"),
+        actual_material_cost=input_values.get("actual_material_cost"),
+        actual_fixed_cost=input_values.get("actual_fixed_cost"),
+        actual_monthly_total_cost=input_values.get("actual_monthly_total_cost"),
+        actual_monthly_net_profit=input_values.get("actual_monthly_net_profit"),
+        notes=str(input_values.get("notes") or ""),
+        replace=replace,
+    )
 
 
 def apply_rules(profile: UserProfile, params: CostParams) -> ProfileRuleOutcome:
@@ -858,6 +1203,8 @@ def save_version_from_state(
     confirmed: bool = False,
     pending_fields: Optional[Sequence[str]] = None,
     notes: str = "",
+    site_ranking: Optional[Mapping[str, Any]] = None,
+    actuals_review: Optional[Mapping[str, Any]] = None,
 ) -> tuple[str, PlanVersion]:
     """把当前测算状态保存为新版本（必要时先创建方案）；返回 (plan_id, PlanVersion)。"""
     resolved_plan_id = plan_id
@@ -876,6 +1223,10 @@ def save_version_from_state(
     if params is not None and isinstance(getattr(params, "extras", None), Mapping):
         if "defaults_used" in params.extras:
             extra["defaults_used"] = bool(params.extras.get("defaults_used"))
+    if isinstance(site_ranking, Mapping) and site_ranking:
+        extra["site_ranking"] = dict(site_ranking)
+    if isinstance(actuals_review, Mapping) and actuals_review:
+        extra["actuals_review"] = dict(actuals_review)
     version = svc.save_version(
         resolved_plan_id,
         label=label,
@@ -958,10 +1309,20 @@ def build_current_version(
     pending_fields: Optional[Sequence[str]],
     plan_id: Optional[str] = None,
     label: str = "当前测算（未保存）",
+    site_ranking: Optional[Mapping[str, Any]] = None,
+    actuals_review: Optional[Mapping[str, Any]] = None,
 ) -> PlanVersion:
     """把当前界面测算状态组装成 PlanVersion（供 build_report 消费，不落库）。"""
     from ria.contracts import now_iso
 
+    extra_payload: dict[str, Any] = {
+        "unconfirmed_fields": list(pending_fields or []),
+        "source": "Streamlit 当前测算",
+    }
+    if isinstance(site_ranking, Mapping) and site_ranking:
+        extra_payload["site_ranking"] = dict(site_ranking)
+    if isinstance(actuals_review, Mapping) and actuals_review:
+        extra_payload["actuals_review"] = dict(actuals_review)
     return PlanVersion(
         version_id="current-draft",
         plan_id=plan_id or "",
@@ -979,7 +1340,7 @@ def build_current_version(
         confirmations=list(confirmations or []),
         created_at=now_iso(),
         notes="当前界面测算状态（未保存为版本）",
-        extra={"unconfirmed_fields": list(pending_fields or []), "source": "Streamlit 当前测算"},
+        extra=extra_payload,
     )
 
 
@@ -987,10 +1348,22 @@ def build_report_for_version(
     version: PlanVersion,
     *,
     comparisons: Optional[ComparisonResult] = None,
+    site_ranking: Optional[Mapping[str, Any]] = None,
+    actuals_review: Optional[Mapping[str, Any]] = None,
 ) -> Any:
-    """调用 T6 ``build_report``：数字全部取自版本的 calc / revenue 快照。"""
+    """调用 T6 ``build_report``：数字全部取自版本的 calc / revenue 快照。
+
+    P2 的 ``site_ranking`` / ``actuals_review`` 通过版本 ``extra`` 传入（保持 build_report 冻结签名）。
+    """
+    report_version = copy.deepcopy(version)
+    extra = dict(report_version.extra or {})
+    if isinstance(site_ranking, Mapping) and site_ranking:
+        extra["site_ranking"] = dict(site_ranking)
+    if isinstance(actuals_review, Mapping) and actuals_review:
+        extra["actuals_review"] = dict(actuals_review)
+    report_version.extra = extra
     return build_report(
-        version,
+        report_version,
         version.calc,
         revenue=version.revenue,
         comparisons=comparisons,
@@ -1042,6 +1415,16 @@ __all__ = [
     "monte_carlo_for",
     "cashflow_timeline_for",
     "decision_support_for",
+    "contract_defaults",
+    "contract_rules_config",
+    "lease_contract_from_inputs",
+    "franchise_contract_from_inputs",
+    "apply_contracts",
+    "lifecycle_for",
+    "screen_sites",
+    "empirical_calibration_for",
+    "actuals_review_for",
+    "record_actual_for_version",
     "apply_rules",
     "apply_rules_with_calc",
     "compute_with_rules",

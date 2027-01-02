@@ -13,7 +13,7 @@ from ria.contracts import (
     RiaValidationError,
 )
 from ria.report.builder import to_markdown
-from ria.ui import display, flows, widgets
+from ria.ui import charts, display, flows, widgets
 
 _VIEW = flows.VIEW_NAMES[3]
 _CURRENT = "__current__"
@@ -58,7 +58,21 @@ def _cb_build_report() -> None:
             if version is None:
                 widgets.push_flash("error", f"版本不存在：{choice}")
                 return
-        report = flows.build_report_for_version(version, comparisons=comparisons)
+        site_ranking = st.session_state.get("ria_site_ranking")
+        actuals_review = None
+        try:
+            if choice != _CURRENT and version is not None:
+                actuals = flows.plan_service().list_actuals(version_id=version.version_id)
+                if actuals:
+                    actuals_review = flows.actuals_review_for(version, actuals)
+        except Exception:
+            actuals_review = None
+        report = flows.build_report_for_version(
+            version,
+            comparisons=comparisons,
+            site_ranking=site_ranking,
+            actuals_review=actuals_review,
+        )
     except RiaValidationError as exc:
         widgets.push_flash("error", f"生成报告失败：{exc}")
         return
@@ -403,6 +417,106 @@ def _render_report(report: ReportData) -> None:
             ],
         ]
         st.markdown(display.markdown_table(["项目", "结果"], tl_rows))
+
+    # ---- P2-2 租约与加盟合同生命周期 ----
+    lc = meta.get("lifecycle_cashflow")
+    if isinstance(lc, dict) and lc.get("enabled"):
+        st.subheader("租约与加盟合同生命周期（P2-2）")
+        pb_m = lc.get("lifecycle_payback_month")
+        ratio = lc.get("lease_coverage_ratio")
+        irr = lc.get("irr_annual")
+        lc_rows = [
+            [
+                "租期 / 装修期 / 免租期（月）",
+                f"{lc.get('lease_term_months')} / {float(lc.get('pre_open_decoration_months') or 0):g} / {float(lc.get('rent_free_months') or 0):g}",
+            ],
+            ["开业前空烧（元）", display.fmt_money(lc.get("pre_open_cash_burn"))],
+            [
+                "生命周期真实回本 / 租期覆盖比",
+                (f"{float(pb_m):.2f} 个月" if pb_m is not None else "租期内不可回本")
+                + " / " + (f"{float(ratio):.2f}" if ratio is not None else "—"),
+            ],
+            ["回本后剩余盈利窗口（月）", f"{float(lc.get('post_payback_profit_months') or 0):.2f}"],
+            [
+                "租期累计净收益（不含 / 含退押金）",
+                f"{display.fmt_money(lc.get('lease_term_net_profit'))} / {display.fmt_money(lc.get('lease_term_net_profit_with_deposit'))}",
+            ],
+            [
+                "NPV / 年化 IRR",
+                f"{display.fmt_money(lc.get('npv'))} / " + (f"{float(irr):.1%}" if irr is not None else "—"),
+            ],
+            ["峰值总资金需求（元）", display.fmt_money(lc.get("peak_total_cash_need"))],
+        ]
+        st.markdown(display.markdown_table(["项目", "结果"], lc_rows))
+        st.caption("合同条款与生命周期现金流为回填假设下的确定性推算，不构成承诺，需按真实合同文本核实。")
+
+    # ---- P2-1 多候选点位综合排序 ----
+    ranking = meta.get("site_ranking")
+    if isinstance(ranking, dict) and isinstance(ranking.get("ranking"), list) and ranking["ranking"]:
+        st.subheader("多候选点位综合筛选与帕累托前沿（P2-1）")
+        rk_rows = []
+        for cand in ranking["ranking"]:
+            if not isinstance(cand, dict):
+                continue
+            dims = cand.get("dimensions") if isinstance(cand.get("dimensions"), dict) else {}
+            rk_rows.append([
+                f"#{cand.get('rank')}",
+                cand.get("label") or cand.get("candidate_id"),
+                cand.get("gate_label") or cand.get("gate_status"),
+                f"{float(cand.get('score') or 0):.1f}",
+                f"{float(dims.get('payback_speed') or 0):.0f} / {float(dims.get('downside_safety') or 0):.0f} / "
+                f"{float(dims.get('location_fit') or 0):.0f} / {float(dims.get('capital_efficiency') or 0):.0f}",
+                display.fmt_money(cand.get("monthly_net_profit")),
+                f"{float(cand.get('first_year_loss_prob') or 0):.1%}",
+                "★" if cand.get("is_pareto_optimal") or cand.get("pareto_optimal") else "—",
+            ])
+        st.markdown(
+            display.markdown_table(
+                ["排名", "候选点位", "门禁", "综合分", "四维分", "月净利", "首年亏损概率", "帕累托前沿"],
+                rk_rows,
+            )
+        )
+        fig_p = charts.ranking_pareto_figure(ranking)
+        if fig_p is not None:
+            st.plotly_chart(fig_p, width="stretch", config={"displayModeBar": False}, key="report_chart_ranking_pareto")
+        fig_r = charts.ranking_radar_figure(ranking)
+        if fig_r is not None:
+            st.plotly_chart(fig_r, width="stretch", config={"displayModeBar": False}, key="report_chart_ranking_radar")
+        st.caption(str(ranking.get("disclaimer") or ""))
+
+    # ---- P2-3 投后实绩复盘 ----
+    ar = meta.get("actuals_review")
+    if isinstance(ar, dict) and ar:
+        latest = ar.get("latest") if isinstance(ar.get("latest"), dict) else ar
+        if isinstance(latest, dict) and "delta_total" in latest:
+            st.subheader("投后实绩复盘与四维偏差归因（P2-3）")
+            st.markdown(
+                display.markdown_table(
+                    ["指标", "预测 / 实绩 / 偏差"],
+                    [
+                        [
+                            "月净利",
+                            f"{display.fmt_money(latest.get('predicted_profit'))} / "
+                            f"{display.fmt_money(latest.get('actual_profit'))} / "
+                            f"{display.fmt_money(latest.get('profit_error'))}",
+                        ],
+                        ["主因", f"{latest.get('dominant_factor_label') or '—'}（{display.fmt_money(latest.get('dominant_contribution'))}）"],
+                        ["恒等式残差", f"{float(latest.get('identity_residual') or 0):.6f} 元"],
+                    ],
+                )
+            )
+            st.info(str(latest.get("diagnosis") or ""))
+            fig_wf = charts.profit_variance_waterfall_figure(latest)
+            if fig_wf is not None:
+                st.plotly_chart(fig_wf, width="stretch", config={"displayModeBar": False}, key="report_chart_actuals_waterfall")
+            emp = ar.get("empirical")
+            if isinstance(emp, dict) and emp:
+                st.caption(
+                    f"经验贝叶斯建议系数 {float(emp.get('suggested_factor') or 1):.4f}"
+                    f"（n={emp.get('n')}；"
+                    + ("已按用户确认生效" if emp.get("applied") else "默认未生效，需用户显式确认")
+                    + "）。"
+                )
 
     # ---- 待核实三项 ----
     st.subheader("最值得先核实的三件事")

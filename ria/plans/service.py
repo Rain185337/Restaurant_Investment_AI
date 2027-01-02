@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import math
 import uuid
 from collections.abc import Iterable, Mapping as MappingABC
 from pathlib import Path
@@ -299,6 +300,74 @@ def _insert_confirmation_rows(conn: Any, plan_id: str, confirmations: Sequence[C
 
 def _touch_plan(conn: Any, plan_id: str, timestamp: str) -> None:
     conn.execute("UPDATE plans SET updated_at = ? WHERE plan_id = ?", (timestamp, plan_id))
+
+
+def _row_to_actual(row: Any) -> dict[str, Any]:
+    """store_actuals 行 → 字典（extra_json 解析为 extra 字段）。"""
+    return {
+        "actual_id": row["actual_id"],
+        "plan_id": row["plan_id"],
+        "version_id": row["version_id"],
+        "month": row["month"],
+        "operating_days": float(row["operating_days"]),
+        "actual_daily_customers": float(row["actual_daily_customers"]),
+        "actual_aov": float(row["actual_aov"]),
+        "actual_monthly_revenue": float(row["actual_monthly_revenue"]),
+        "actual_delivery_share": (
+            None
+            if row["actual_delivery_share"] is None
+            else float(row["actual_delivery_share"])
+        ),
+        "actual_material_cost": (
+            None if row["actual_material_cost"] is None else float(row["actual_material_cost"])
+        ),
+        "actual_fixed_cost": (
+            None if row["actual_fixed_cost"] is None else float(row["actual_fixed_cost"])
+        ),
+        "actual_monthly_total_cost": float(row["actual_monthly_total_cost"]),
+        "actual_monthly_net_profit": float(row["actual_monthly_net_profit"]),
+        "notes": str(row["notes"] or ""),
+        "created_at": row["created_at"],
+        "extra": schema.loads(row["extra_json"], {}),
+    }
+
+
+def _validate_actual_month(value: Any) -> str:
+    text = str(value or "").strip()
+    if len(text) != 6 or not text.isdigit():
+        raise RiaValidationError(f"实绩月份需为 YYYYMM 六位数字（例如 202609），收到：{value!r}")
+    month_no = int(text[4:6])
+    if not 1 <= month_no <= 12:
+        raise RiaValidationError(f"实绩月份 {text} 的月份部分需在 01~12 之间")
+    return text
+
+
+def _actual_number(
+    value: Any,
+    label: str,
+    *,
+    required: bool = True,
+    min_value: Optional[float] = None,
+    max_value: Optional[float] = None,
+    allow_none: bool = False,
+) -> Optional[float]:
+    if value is None or (isinstance(value, str) and value.strip() == ""):
+        if allow_none or not required:
+            return None
+        raise RiaValidationError(f"{label}不能为空")
+    if isinstance(value, bool):
+        raise RiaValidationError(f"{label}需为数字，不能是布尔值")
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise RiaValidationError(f"{label}需为数字，收到：{value!r}") from exc
+    if not math.isfinite(num):
+        raise RiaValidationError(f"{label}需为有限数字，收到：{value!r}")
+    if min_value is not None and num < min_value:
+        raise RiaValidationError(f"{label}需 ≥ {min_value:g}，收到：{num:g}")
+    if max_value is not None and num > max_value:
+        raise RiaValidationError(f"{label}需 ≤ {max_value:g}，收到：{num:g}")
+    return num
 
 
 class PlanService:
@@ -679,3 +748,212 @@ class PlanService:
                     (version_id,),
                 ).fetchall()
         return [_row_to_confirmation(row) for row in rows]
+
+    # ---- 投后实绩（P2-3：仅存储与校验，不重算财务公式、不 import revenue/report/calc） ----
+    def record_actual(
+        self,
+        *,
+        plan_id: str,
+        version_id: str,
+        month: str,
+        actual_daily_customers: Any,
+        actual_aov: Any,
+        actual_monthly_revenue: Any,
+        actual_monthly_total_cost: Any,
+        actual_monthly_net_profit: Any,
+        operating_days: Any = 30.0,
+        actual_delivery_share: Any = None,
+        actual_material_cost: Any = None,
+        actual_fixed_cost: Any = None,
+        notes: str = "",
+        extra: Optional[Mapping[str, Any]] = None,
+        actual_id: Optional[str] = None,
+        replace: bool = False,
+    ) -> dict[str, Any]:
+        """录入某版本某月的投后实绩；同 (version_id, month) 默认拒绝，replace=True 受控更新。"""
+        pid = str(plan_id or "").strip()
+        vid = str(version_id or "").strip()
+        if not pid:
+            raise RiaValidationError("plan_id 不能为空")
+        if not vid:
+            raise RiaValidationError("version_id 不能为空")
+        month_key = _validate_actual_month(month)
+        days = _actual_number(operating_days, "operating_days", required=True, min_value=1e-6)
+        customers = _actual_number(
+            actual_daily_customers, "actual_daily_customers", required=True, min_value=0.0
+        )
+        aov = _actual_number(actual_aov, "actual_aov", required=True, min_value=0.0)
+        revenue = _actual_number(
+            actual_monthly_revenue, "actual_monthly_revenue", required=True, min_value=0.0
+        )
+        total_cost = _actual_number(
+            actual_monthly_total_cost, "actual_monthly_total_cost", required=True, min_value=0.0
+        )
+        net_profit = _actual_number(
+            actual_monthly_net_profit, "actual_monthly_net_profit", required=True
+        )
+        delivery_share = _actual_number(
+            actual_delivery_share,
+            "actual_delivery_share",
+            required=False,
+            allow_none=True,
+            min_value=0.0,
+            max_value=1.0,
+        )
+        material_cost = _actual_number(
+            actual_material_cost,
+            "actual_material_cost",
+            required=False,
+            allow_none=True,
+            min_value=0.0,
+        )
+        fixed_cost = _actual_number(
+            actual_fixed_cost,
+            "actual_fixed_cost",
+            required=False,
+            allow_none=True,
+            min_value=0.0,
+        )
+        if extra is not None and not isinstance(extra, MappingABC):
+            raise RiaValidationError("实绩附加信息（extra）必须是字典")
+        extra_dict = dict(extra or {})
+        aid = str(actual_id or "").strip() or _new_id("act")
+        created_at = now_iso()
+        with schema.session(self.db_path, immediate=True) as conn:
+            plan_row = conn.execute(
+                "SELECT plan_id FROM plans WHERE plan_id = ?", (pid,)
+            ).fetchone()
+            if plan_row is None:
+                raise RiaNotFoundError(f"方案不存在：{pid}")
+            ver_row = conn.execute(
+                "SELECT plan_id FROM versions WHERE version_id = ?", (vid,)
+            ).fetchone()
+            if ver_row is None:
+                raise RiaNotFoundError(f"版本不存在：{vid}")
+            if ver_row["plan_id"] != pid:
+                raise RiaValidationError(f"版本 {vid} 不属于方案 {pid}，无法录入实绩")
+            existing = conn.execute(
+                "SELECT * FROM store_actuals WHERE version_id = ? AND month = ?",
+                (vid, month_key),
+            ).fetchone()
+            if existing is not None:
+                if not replace:
+                    raise RiaValidationError(
+                        f"该版本 {vid} 在 {month_key} 已录入实绩（actual_id={existing['actual_id']}）；"
+                        "如需修改请先删除或显式传 replace=True 受控更新"
+                    )
+                conn.execute(
+                    """
+                    UPDATE store_actuals
+                       SET operating_days = ?, actual_daily_customers = ?, actual_aov = ?,
+                           actual_monthly_revenue = ?, actual_delivery_share = ?,
+                           actual_material_cost = ?, actual_fixed_cost = ?,
+                           actual_monthly_total_cost = ?, actual_monthly_net_profit = ?,
+                           notes = ?, extra_json = ?
+                     WHERE actual_id = ?
+                    """,
+                    (
+                        days,
+                        customers,
+                        aov,
+                        revenue,
+                        delivery_share,
+                        material_cost,
+                        fixed_cost,
+                        total_cost,
+                        net_profit,
+                        str(notes or ""),
+                        schema.dumps(extra_dict),
+                        existing["actual_id"],
+                    ),
+                )
+                row = conn.execute(
+                    "SELECT * FROM store_actuals WHERE actual_id = ?",
+                    (existing["actual_id"],),
+                ).fetchone()
+                _touch_plan(conn, pid, created_at)
+                return _row_to_actual(row)
+            dup_id = conn.execute(
+                "SELECT actual_id FROM store_actuals WHERE actual_id = ?", (aid,)
+            ).fetchone()
+            if dup_id is not None:
+                raise RiaValidationError(f"实绩记录 ID 已存在：{aid}")
+            conn.execute(
+                """
+                INSERT INTO store_actuals (
+                    actual_id, plan_id, version_id, month, operating_days,
+                    actual_daily_customers, actual_aov, actual_monthly_revenue,
+                    actual_delivery_share, actual_material_cost, actual_fixed_cost,
+                    actual_monthly_total_cost, actual_monthly_net_profit,
+                    notes, created_at, extra_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    aid,
+                    pid,
+                    vid,
+                    month_key,
+                    days,
+                    customers,
+                    aov,
+                    revenue,
+                    delivery_share,
+                    material_cost,
+                    fixed_cost,
+                    total_cost,
+                    net_profit,
+                    str(notes or ""),
+                    created_at,
+                    schema.dumps(extra_dict),
+                ),
+            )
+            _touch_plan(conn, pid, created_at)
+            row = conn.execute(
+                "SELECT * FROM store_actuals WHERE actual_id = ?", (aid,)
+            ).fetchone()
+        return _row_to_actual(row)
+
+    def list_actuals(
+        self,
+        plan_id: Optional[str] = None,
+        version_id: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """列出投后实绩（可按 plan_id / version_id 过滤；按月份升序稳定排序）。"""
+        clauses: list[str] = []
+        args: list[Any] = []
+        if plan_id is not None:
+            pid = str(plan_id).strip()
+            if not pid:
+                raise RiaValidationError("plan_id 不能为空字符串")
+            clauses.append("plan_id = ?")
+            args.append(pid)
+        if version_id is not None:
+            vid = str(version_id).strip()
+            if not vid:
+                raise RiaValidationError("version_id 不能为空字符串")
+            clauses.append("version_id = ?")
+            args.append(vid)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        sql = (
+            "SELECT * FROM store_actuals"
+            + where
+            + " ORDER BY month ASC, created_at ASC, actual_id ASC"
+        )
+        with schema.session(self.db_path) as conn:
+            rows = conn.execute(sql, tuple(args)).fetchall()
+        return [_row_to_actual(row) for row in rows]
+
+    def delete_actual(self, actual_id: str) -> bool:
+        """删除一条实绩记录；不存在抛 RiaNotFoundError。"""
+        aid = str(actual_id or "").strip()
+        if not aid:
+            raise RiaValidationError("actual_id 不能为空")
+        with schema.session(self.db_path, immediate=True) as conn:
+            row = conn.execute(
+                "SELECT actual_id, plan_id FROM store_actuals WHERE actual_id = ?", (aid,)
+            ).fetchone()
+            if row is None:
+                raise RiaNotFoundError(f"实绩记录不存在：{aid}")
+            conn.execute("DELETE FROM store_actuals WHERE actual_id = ?", (aid,))
+            _touch_plan(conn, row["plan_id"], now_iso())
+        return True

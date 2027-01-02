@@ -116,6 +116,11 @@ def init_session_state() -> None:
     ss["ria_download_filename"] = ""
     ss["ria_download_markdown"] = ""
     ss["ria_compare_result"] = None
+    ss["ria_site_ranking"] = None
+    ss["ria_screen_candidates"] = None
+    ss["ria_lifecycle"] = None
+    ss["ria_snapshot_cache"] = {}
+    ss["ria_actuals_review_cache"] = None
     ss["ria_last_version_id"] = None
     ss["ria_hist_plan_id"] = None
     ss["ria_flashes"] = []

@@ -1,6 +1,7 @@
 """视图 3：测算与方案对比（分组参数表单 → 位置营收 → 画像规则 → 测算 → 保存 → 对比）。"""
 from __future__ import annotations
 
+import copy
 from typing import Any, Optional
 
 import streamlit as st
@@ -56,7 +57,10 @@ def _cb_load_sample() -> None:
     st.session_state["calc_defaults_confirmed"] = False
     widgets.init_param_widgets(plan["params"], overwrite=True)
     widgets.init_reference_widgets(plan["profile"])
-    for key in ("ria_revenue", "ria_calc", "ria_profile_rules", "ria_report", "ria_compare_result"):
+    for key in (
+        "ria_revenue", "ria_calc", "ria_profile_rules", "ria_report", "ria_compare_result",
+        "ria_site_ranking", "ria_screen_candidates", "ria_lifecycle",
+    ):
         st.session_state[key] = None
     widgets.push_flash("info", "已载入示例默认方案（商场店基线参数，可在下方继续编辑）。")
 
@@ -87,7 +91,7 @@ def _cb_apply_template() -> None:
     st.session_state["ria_template_assumptions"] = assumptions
     st.session_state["calc_defaults_confirmed"] = False
     widgets.init_param_widgets(params, overwrite=True)
-    for key in ("ria_revenue", "ria_calc", "ria_profile_rules", "ria_report"):
+    for key in ("ria_revenue", "ria_calc", "ria_profile_rules", "ria_report", "ria_site_ranking", "ria_screen_candidates", "ria_lifecycle"):
         st.session_state[key] = None
     widgets.push_flash(
         "success",
@@ -144,6 +148,7 @@ def _cb_save_version() -> None:
             confirmed=confirmed,
             pending_fields=st.session_state.get("ria_pending_fields") or [],
             notes="由「测算与方案对比」保存",
+            site_ranking=st.session_state.get("ria_site_ranking"),
         )
     except Exception as exc:
         widgets.push_flash("error", f"保存版本失败：{exc}")
@@ -180,6 +185,73 @@ def _cb_compare() -> None:
         return
     st.session_state["ria_compare_result"] = result
     widgets.push_flash("success", f"已生成对比结果（{len(result.columns)} 个版本）。")
+
+
+def _cb_run_screening() -> None:
+    """P2-1 多候选点位一键批量筛选回调（复用缓存/示例快照，不直接联网）。"""
+    selected = [str(x) for x in (st.session_state.get("calc_batch_select") or [])]
+    if len(selected) < 2:
+        widgets.push_flash("error", "请至少选择 2 个候选点位再进行批量筛选。")
+        return
+    site_map = st.session_state.get("ria_screen_options") or {}
+    profile = st.session_state.get("ria_profile") or UserProfile()
+    base_params = st.session_state.get("ria_params")
+    if not isinstance(base_params, CostParams):
+        widgets.push_flash("error", "当前没有可用的测算参数，请先完成参数表单。")
+        return
+    current_snap = st.session_state.get("ria_snapshot")
+    cache = dict(st.session_state.get("ria_snapshot_cache") or {})
+    if isinstance(current_snap, SiteSnapshot):
+        cache[current_snap.site.id] = current_snap
+    month = str(
+        st.session_state.get("ria_snapshot_month")
+        or st.session_state.get("loc_month")
+        or flows.default_month()
+    )
+    candidate_items: list[tuple[SiteSnapshot, CostParams]] = []
+    try:
+        for sid in selected:
+            site = site_map.get(sid)
+            if not isinstance(site, SiteSpec):
+                widgets.push_flash("error", f"候选点位不存在：{sid}")
+                return
+            snap = cache.get(sid)
+            if not isinstance(snap, SiteSnapshot):
+                # 仅 mock 模式允许离线补取示例快照；真实 MCP 必须已有缓存，避免批量消耗积分
+                if flows.default_provider_mode() == "mock" or (
+                    isinstance(current_snap, SiteSnapshot) and current_snap.is_mock
+                ):
+                    try:
+                        snap = flows.fetch_location_snapshot("mock", site, month)
+                        cache[sid] = snap
+                    except Exception as exc:
+                        widgets.push_flash("error", f"获取示例快照失败（{site.name}）：{exc}")
+                        return
+                else:
+                    widgets.push_flash(
+                        "error",
+                        f"候选点「{site.name}」尚无缓存快照：真实 MCP 模式下请先在「点位与位置数据」查询并缓存，"
+                        "避免批量筛选重复消耗调用积分。",
+                    )
+                    return
+            par = copy.deepcopy(base_params)
+            if site.type:
+                par.store_type = site.type
+            candidate_items.append((snap, par))
+        result = flows.screen_sites(candidate_items, profile)
+    except RiaValidationError as exc:
+        widgets.push_flash("error", f"多候选点位批量筛选失败：{exc}")
+        return
+    except Exception as exc:
+        widgets.push_flash("error", f"多候选点位批量筛选失败：{exc}")
+        return
+    st.session_state["ria_snapshot_cache"] = cache
+    st.session_state["ria_site_ranking"] = result["site_ranking"]
+    st.session_state["ria_screen_candidates"] = result["candidates"]
+    widgets.push_flash(
+        "success",
+        f"已完成 {len(candidate_items)} 个候选点位批量筛选（门禁优先排序 + 帕累托前沿；结果可在下方查看并带入报告）。",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -872,6 +944,182 @@ def render() -> None:
     season_cfg = flows.seasonality_from_inputs(season_enabled, opening_month)
     params = flows.apply_seasonality(params, season_cfg)
 
+    # ---- P2-2 租约与加盟合同生命周期（默认关闭；预填行业常见参考 36 个月/1 个月免租/5% 递增）----
+    contract_defaults = flows.contract_defaults()
+    lc_defaults = contract_defaults.get("lease") or {}
+    fr_defaults = contract_defaults.get("franchise") or {}
+    with st.expander(
+        "租约与加盟合同生命周期（P2-2；默认关闭，启用后测算免租期/递增/抽成取高/NPV/IRR 与合同风险）",
+        expanded=False,
+    ):
+        st.caption(
+            "以下预填值为行业常见参考（示例假设，非官方统计）：租期 36 个月、装修期 2 个月、免租 1 个月、"
+            "年递增 5%；启用后才进入生命周期现金流与合同风险规则，不启用时与 P0/P1 结果逐位一致。"
+        )
+        lcols = st.columns(3)
+        with lcols[0]:
+            lease_enabled = widgets.checkbox(
+                "启用租约生命周期（lease_contract）", "calc_lease_enabled", False
+            )
+        with lcols[1]:
+            franchise_enabled = widgets.checkbox(
+                "启用加盟合同体检（franchise_contract）", "calc_fr_enabled", False
+            )
+        with lcols[2]:
+            discount_pct = widgets.number_input(
+                "年化折现率（%，用于 NPV）",
+                "calc_lease_discount_pct",
+                float(contract_defaults.get("discount_rate_annual", 0.08)) * 100.0,
+                min_value=0.0,
+                max_value=50.0,
+                step=0.5,
+                format="%.2f",
+            )
+        lrow1 = st.columns(4)
+        with lrow1[0]:
+            lease_term = widgets.number_input(
+                "租期（月）", "calc_lease_term", int(lc_defaults.get("lease_term_months", 36)),
+                min_value=1.0, max_value=120.0, step=1.0, format="%.0f",
+            )
+        with lrow1[1]:
+            lease_dec = widgets.number_input(
+                "装修期（月）", "calc_lease_dec", float(lc_defaults.get("pre_open_decoration_months", 2)),
+                min_value=0.0, max_value=24.0, step=0.5, format="%.1f",
+            )
+        with lrow1[2]:
+            lease_free = widgets.number_input(
+                "免租期（月）", "calc_lease_free", float(lc_defaults.get("rent_free_months", 1)),
+                min_value=0.0, max_value=24.0, step=0.5, format="%.1f",
+            )
+        with lrow1[3]:
+            lease_esc_pct = widgets.number_input(
+                "年租金递增（%）", "calc_lease_escalation_pct",
+                float(lc_defaults.get("annual_escalation_rate", 0.05)) * 100.0,
+                min_value=0.0, max_value=50.0, step=0.5, format="%.2f",
+            )
+        lrow2 = st.columns(4)
+        with lrow2[0]:
+            lease_pct_rent_pct = widgets.number_input(
+                "商场抽成率（%，与保底取高）", "calc_lease_pct_rent",
+                float(lc_defaults.get("percentage_rent_rate", 0.0)) * 100.0,
+                min_value=0.0, max_value=50.0, step=0.5, format="%.2f",
+            )
+        with lrow2[1]:
+            lease_property_fee = widgets.number_input(
+                "独立物业费（元/月，免租期照付）", "calc_lease_property_fee",
+                float(lc_defaults.get("property_fee_per_month", 0.0)),
+                min_value=0.0, step=100.0, format="%.0f",
+            )
+        with lrow2[2]:
+            lease_renewal_fee = widgets.number_input(
+                "年度续约/管理费（元/年）", "calc_lease_renewal_fee",
+                float(lc_defaults.get("annual_renewal_fee", 0.0)),
+                min_value=0.0, step=500.0, format="%.0f",
+            )
+        with lrow2[3]:
+            lease_renov_cost = widgets.number_input(
+                "强制翻新成本（元）", "calc_lease_renov_cost",
+                float(lc_defaults.get("renovation_cost", 0.0)),
+                min_value=0.0, step=1000.0, format="%.0f",
+            )
+        lrow3 = st.columns(3)
+        with lrow3[0]:
+            lease_renov_cycle = widgets.number_input(
+                "强制翻新周期（月，0=不翻新）", "calc_lease_renov_cycle",
+                float(lc_defaults.get("mandatory_renovation_cycle_months", 0)),
+                min_value=0.0, max_value=120.0, step=1.0, format="%.0f",
+            )
+        with lrow3[1]:
+            lease_deposit_refundable = widgets.checkbox(
+                "租期末退还租金押金", "calc_lease_deposit_refundable",
+                bool(lc_defaults.get("deposit_refundable_at_end", True)),
+            )
+        with lrow3[2]:
+            lease_free_covers_property = widgets.checkbox(
+                "免租期同时免物业费", "calc_lease_free_covers_property",
+                bool(lc_defaults.get("rent_free_covers_property", True)),
+            )
+        frow = st.columns(4)
+        with frow[0]:
+            fr_auth = widgets.number_input(
+                "加盟授权期（月）", "calc_fr_auth_months",
+                int(fr_defaults.get("authorization_months", 36)),
+                min_value=1.0, max_value=120.0, step=1.0, format="%.0f",
+            )
+        with frow[1]:
+            fr_radius = widgets.number_input(
+                "区域保护半径（米，0=无保护）", "calc_fr_radius",
+                float(fr_defaults.get("protection_radius_m", 500)),
+                min_value=0.0, max_value=5000.0, step=50.0, format="%.0f",
+            )
+        with frow[2]:
+            fr_markup_pp = widgets.number_input(
+                "强制供应链加价（百分点，如 4 = +4pp）", "calc_fr_markup_pp",
+                float(fr_defaults.get("supply_chain_markup_pp", 0.0)) * 100.0,
+                min_value=0.0, max_value=50.0, step=0.5, format="%.2f",
+            )
+        with frow[3]:
+            fr_renewal = widgets.number_input(
+                "加盟年度管理/续约费（元/年，与租约择一）", "calc_fr_renewal_fee",
+                float(fr_defaults.get("annual_renewal_fee", 0.0)),
+                min_value=0.0, step=500.0, format="%.0f",
+            )
+        frow2 = st.columns(4)
+        with frow2[0]:
+            fr_renov_cost = widgets.number_input(
+                "加盟强制翻新成本（元）", "calc_fr_renov_cost",
+                float(fr_defaults.get("renovation_cost", 0.0)),
+                min_value=0.0, step=1000.0, format="%.0f",
+            )
+        with frow2[1]:
+            fr_renov_cycle = widgets.number_input(
+                "加盟强制翻新周期（月）", "calc_fr_renov_cycle",
+                float(fr_defaults.get("mandatory_renovation_cycle_months", 0)),
+                min_value=0.0, max_value=120.0, step=1.0, format="%.0f",
+            )
+        with frow2[2]:
+            fr_deposit = widgets.number_input(
+                "品牌履约押金（元）", "calc_fr_deposit",
+                float(fr_defaults.get("franchise_deposit", 0.0)),
+                min_value=0.0, step=1000.0, format="%.0f",
+            )
+        with frow2[3]:
+            fr_deposit_nonrefund = widgets.checkbox(
+                "品牌履约押金不可退还", "calc_fr_deposit_nonrefund",
+                bool(fr_defaults.get("deposit_non_refundable", False)),
+            )
+    lease_contract = flows.lease_contract_from_inputs(
+        bool(lease_enabled),
+        {
+            "lease_term_months": lease_term,
+            "pre_open_decoration_months": lease_dec,
+            "rent_free_months": lease_free,
+            "annual_escalation_rate": float(lease_esc_pct) / 100.0,
+            "percentage_rent_rate": float(lease_pct_rent_pct) / 100.0,
+            "property_fee_per_month": lease_property_fee,
+            "annual_renewal_fee": lease_renewal_fee,
+            "mandatory_renovation_cycle_months": lease_renov_cycle,
+            "renovation_cost": lease_renov_cost,
+            "deposit_refundable_at_end": bool(lease_deposit_refundable),
+            "rent_free_covers_property": bool(lease_free_covers_property),
+            "discount_rate_annual": float(discount_pct) / 100.0,
+        },
+    )
+    franchise_contract = flows.franchise_contract_from_inputs(
+        bool(franchise_enabled),
+        {
+            "authorization_months": fr_auth,
+            "protection_radius_m": fr_radius,
+            "supply_chain_markup_pp": float(fr_markup_pp) / 100.0,
+            "mandatory_renovation_cycle_months": fr_renov_cycle,
+            "renovation_cost": fr_renov_cost,
+            "annual_renewal_fee": fr_renewal,
+            "deposit_non_refundable": bool(fr_deposit_nonrefund),
+            "franchise_deposit": fr_deposit,
+        },
+    )
+    params = flows.apply_contracts(params, lease_contract, franchise_contract)
+
     # ---- 位置驱动营收：先估算（营收区间可提供日客流/客单价；模板参数可为 0） ----
     snapshot = st.session_state.get("ria_snapshot")
     est: Optional[RevenueEstimate] = None
@@ -959,7 +1207,7 @@ def render() -> None:
             )
             st.caption(
                 "peer_relative 为半校准（未绑定真实参考店），适用于点位横向对比排序；"
-                "单点绝对客流仍需参考店或实地计数核实。指数为相对指数、非人数、非实时。"
+                "单点客流仍需参考店或实地计数核实。指数为相对指数、非人数、非实时。"
             )
     else:
         st.info(
@@ -1049,6 +1297,12 @@ def render() -> None:
             except Exception:
                 mc_for_gate = None
             st.session_state["ria_monte_carlo"] = mc_for_gate
+            try:
+                lifecycle_for_gate = flows.lifecycle_for(effective_params, calc, est, profile)
+            except Exception as exc:
+                lifecycle_for_gate = None
+                st.warning(f"租约/加盟合同生命周期模拟失败（不影响确定性测算）：{exc}")
+            st.session_state["ria_lifecycle"] = lifecycle_for_gate
             support = flows.decision_support_for(
                 profile,
                 calc,
@@ -1057,6 +1311,11 @@ def render() -> None:
                 effective_params,
                 unconfirmed_fields=st.session_state.get("ria_pending_fields") or [],
                 monte_carlo=mc_for_gate,
+                lifecycle=(
+                    lifecycle_for_gate
+                    if isinstance(lifecycle_for_gate, dict) and lifecycle_for_gate.get("enabled")
+                    else None
+                ),
             )
             gate = support["decision_gate"]
             st.markdown(
@@ -1166,6 +1425,65 @@ def render() -> None:
                 st.markdown(display.markdown_table(["项目", "数值 / 说明"], claim_rows))
         except Exception as exc:  # 诊断展示失败不阻断测算主流程
             st.warning(f"决策门禁/逆向底线展示失败（不影响上方测算结果）：{exc}")
+
+    # ---- P2-2 租约与加盟合同生命周期结果（仅启用时展示） ----
+    lifecycle_state = st.session_state.get("ria_lifecycle")
+    if isinstance(lifecycle_state, dict) and lifecycle_state.get("enabled"):
+        st.subheader("租约与加盟合同生命周期（P2-2）")
+        lc = lifecycle_state
+        pb_m = lc.get("lifecycle_payback_month")
+        ratio = lc.get("lease_coverage_ratio")
+        irr = lc.get("irr_annual")
+        lc_rows = [
+            [
+                "租期 / 装修期 / 免租期（月）",
+                f"{lc.get('lease_term_months')} / {float(lc.get('pre_open_decoration_months') or 0):g} / "
+                f"{float(lc.get('rent_free_months') or 0):g}",
+                "config/contract_rules.yaml + 回填条款",
+            ],
+            [
+                "开业前空烧（元）",
+                f"{display.fmt_money(lc.get('pre_open_cash_burn'))}（租金 {display.fmt_money(lc.get('pre_open_rent_burn'))}）",
+                "装修期超免租期租金 + 独立物业费",
+            ],
+            [
+                "生命周期真实回本 / 租期覆盖比",
+                (
+                    (f"{float(pb_m):.2f} 个月" if pb_m is not None else "租期内不可回本")
+                    + " / "
+                    + (f"{float(ratio):.2f}" if ratio is not None else "—")
+                ),
+                "租期 ÷ 真实回本月数（<1 表示租期内未回本）",
+            ],
+            [
+                "回本后剩余盈利窗口",
+                f"{float(lc.get('post_payback_profit_months') or 0):.2f} 个月"
+                + ("" if lc.get("payback_within_lease") else "（租期内尚未回本）"),
+                f"门槛 {flows.contract_rules_config().get('lease_risks', {}).get('min_post_payback_profit_months', 6)} 个月",
+            ],
+            [
+                "租期累计净收益（不含 / 含退押金）",
+                f"{display.fmt_money(lc.get('lease_term_net_profit'))} / "
+                f"{display.fmt_money(lc.get('lease_term_net_profit_with_deposit'))}",
+                "经营期累计现金流（未扣初始投入）",
+            ],
+            [
+                "NPV / 年化 IRR",
+                f"{display.fmt_money(lc.get('npv'))} / "
+                + (f"{float(irr):.1%}" if irr is not None else "—（无有效实根）"),
+                f"年化折现率 {float(lc.get('discount_rate_annual') or 0):.1%}；纯标准库二分法",
+            ],
+            [
+                "峰值总资金需求（元）",
+                f"{display.fmt_money(lc.get('peak_total_cash_need'))}（经营谷底缺口 {display.fmt_money(lc.get('peak_operating_deficit'))}）",
+                "初始投入 + 开业前空烧 + 经营累计谷底",
+            ],
+        ]
+        st.markdown(display.markdown_table(["项目", "结果", "口径"], lc_rows))
+        if lc.get("warnings"):
+            for warning in lc.get("warnings") or []:
+                st.caption(f"- {warning}")
+        st.caption("合同生命周期为逐月确定性推算（含淡旺季/爬坡/递增/抽成/续约/翻新），合同条款为回填假设，不构成承诺，需按真实文本核实。")
 
     # ---- P1 概率压力测试（蒙特卡洛）与淡旺季现金流（P1-2 / P1-1） ----
     if calc is not None:
@@ -1297,6 +1615,150 @@ def render() -> None:
         else:
             st.session_state["ria_cashflow_timeline"] = None
             st.caption("淡旺季现金流时间轴未启用：可在上方「双渠道 / 产能上限 / 淡旺季（P1）」勾选启用。")
+
+    # ---- P2-1 多候选点位一键批量筛选（2–10 个候选点） ----
+    with st.expander(
+        "多候选点位一键批量筛选（P2-1；门禁优先排序 + 风险偏好加权分 + 帕累托前沿）",
+        expanded=False,
+    ):
+        st.caption(
+            "勾选 2–10 个候选点位（默认复用已缓存/示例快照，不追加网络请求；真实 MCP 需先在点位页查询缓存），"
+            "批量跑估值→规则→测算→蒙特卡洛→合同生命周期→风险→门禁→帕累托排序。"
+        )
+        all_sites: list[SiteSpec] = []
+        seen_ids: set[str] = set()
+        snap_now = st.session_state.get("ria_snapshot")
+        cache_now = dict(st.session_state.get("ria_snapshot_cache") or {})
+        if isinstance(snap_now, SiteSnapshot):
+            cache_now[snap_now.site.id] = snap_now
+        mock_ids: set[str] = set()
+        if (isinstance(snap_now, SiteSnapshot) and snap_now.is_mock) or flows.default_provider_mode() == "mock":
+            try:
+                for site_i in flows.load_sample_candidates():
+                    mock_ids.add(site_i.id)
+                    if site_i.id not in seen_ids:
+                        seen_ids.add(site_i.id)
+                        all_sites.append(site_i)
+            except Exception:
+                pass
+        for bucket in (
+            st.session_state.get("ria_saved_sites") or [],
+            st.session_state.get("ria_candidates") or [],
+            st.session_state.get("ria_sites_confirmed") or [],
+            [st.session_state.get("ria_site")],
+        ):
+            for site_i in bucket:
+                if not isinstance(site_i, SiteSpec) or site_i.id in seen_ids:
+                    continue
+                # 仅保留可离线取数/已有缓存的候选点，过滤掉缺少几何信息的占位点位
+                has_geometry = bool(
+                    site_i.longitude is not None
+                    or site_i.latitude is not None
+                    or site_i.wkt
+                    or site_i.aoi_id
+                    or site_i.adcode
+                )
+                if site_i.id in mock_ids or site_i.id in cache_now or has_geometry:
+                    seen_ids.add(site_i.id)
+                    all_sites.append(site_i)
+        option_ids = [s.id for s in all_sites]
+        site_option_map = {s.id: s for s in all_sites}
+        st.session_state["ria_screen_options"] = site_option_map
+        if len(option_ids) >= 2:
+            def _fmt_screen_site(sid: str) -> str:
+                site_i = site_option_map.get(sid)
+                if site_i is None:
+                    return sid
+                return f"{site_i.name or site_i.id}（{display.store_type_label(site_i.type)}）"
+
+            default_ids = option_ids[:3]
+            selected_batch = widgets.multiselect(
+                "选择 2–10 个候选点位进行批量筛选",
+                "calc_batch_select",
+                option_ids,
+                default=default_ids,
+                format_func=_fmt_screen_site,
+                max_selections=10,
+            )
+            st.button(
+                "运行多候选点位批量筛选",
+                key="calc_batch_run_btn",
+                on_click=_cb_run_screening,
+                type="primary",
+            )
+            if len(selected_batch) < 2:
+                st.caption("请至少选择 2 个候选点位。")
+        else:
+            st.info("当前可用候选点位不足 2 个：请先在「点位与位置数据」解析/载入示例候选点位。")
+
+        ranking_state = st.session_state.get("ria_site_ranking")
+        if isinstance(ranking_state, dict) and isinstance(ranking_state.get("ranking"), list) and ranking_state["ranking"]:
+            st.markdown("**候选点综合筛选排名（门禁优先字典序）**")
+            rank_rows = []
+            for cand in ranking_state["ranking"]:
+                dims = cand.get("dimensions") if isinstance(cand.get("dimensions"), dict) else {}
+                rank_rows.append([
+                    f"#{cand.get('rank')}",
+                    cand.get("label") or cand.get("candidate_id"),
+                    cand.get("gate_label") or cand.get("gate_status"),
+                    f"{float(cand.get('score') or 0):.1f}",
+                    f"{float(dims.get('payback_speed') or 0):.0f} / {float(dims.get('downside_safety') or 0):.0f} / "
+                    f"{float(dims.get('location_fit') or 0):.0f} / {float(dims.get('capital_efficiency') or 0):.0f}",
+                    display.fmt_money(cand.get("initial_investment")),
+                    display.fmt_money(cand.get("monthly_net_profit")),
+                    f"{float(cand.get('first_year_loss_prob') or 0):.1%}",
+                    "★ 帕累托前沿" if cand.get("is_pareto_optimal") else "—",
+                ])
+            st.markdown(
+                display.markdown_table(
+                    ["排名", "候选点位", "门禁", "综合分", "回本/下行/位置/资金", "初始投入", "月净利", "首年亏损概率", "帕累托"],
+                    rank_rows,
+                )
+            )
+            st.caption(str(ranking_state.get("disclaimer") or ""))
+            fig_p = charts.ranking_pareto_figure(ranking_state)
+            if fig_p is not None:
+                st.plotly_chart(
+                    fig_p,
+                    width="stretch",
+                    config={"displayModeBar": False},
+                    key="calc_chart_ranking_pareto",
+                )
+            fig_r = charts.ranking_radar_figure(ranking_state)
+            if fig_r is not None:
+                st.plotly_chart(
+                    fig_r,
+                    width="stretch",
+                    config={"displayModeBar": False},
+                    key="calc_chart_ranking_radar",
+                )
+            priority = ranking_state.get("field_audit_priority") or []
+            st.markdown("**实地踩点优先级清单**")
+            if priority:
+                st.markdown(
+                    display.markdown_table(
+                        ["优先级", "候选点位", "综合排名", "校准方式", "需实地踩点", "说明"],
+                        [
+                            [
+                                str(p.get("priority") or idx + 1),
+                                str(p.get("label") or p.get("candidate_id") or "—"),
+                                str(p.get("rank") or "—"),
+                                str(p.get("calibration") or "—"),
+                                "是" if p.get("needs_field_audit") else "否",
+                                str(p.get("reason") or ""),
+                            ]
+                            for idx, p in enumerate(priority)
+                            if isinstance(p, dict)
+                        ],
+                    )
+                )
+            else:
+                st.caption("当前所有候选点均触发红线拦截，不生成实地踩点优先级清单；请先消除红线项或调整参数后重新筛选。")
+            for entry in ranking_state.get("negotiation_points") or []:
+                if isinstance(entry, dict) and entry.get("talking_points"):
+                    st.markdown(f"**{entry.get('label') or entry.get('candidate_id')} · 谈判筹码**")
+                    st.markdown("\n".join(f"- {point}" for point in entry["talking_points"]))
+            st.caption("排序为条件式优先级参考，不构成投资建议，也不替用户作出决策；完整结果会随当前报告一并展示。")
 
     # ---- 保存为新版本 ----
     st.subheader("保存为新版本")

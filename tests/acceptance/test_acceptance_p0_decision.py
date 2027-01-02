@@ -196,7 +196,7 @@ def test_ac7_reverse_stress_resubstitution():
 
 
 def test_ac8_all_risk_codes_mapped_and_report_contains_gate_reverse_claim(mock_data):
-    assert len(RISK_CODES) == 26  # P1 后 21 → 26；P1-AC-7 复验 26 类全覆盖
+    assert len(RISK_CODES) == 30  # P2 后 26 → 30；P2-AC-4 复验 30 类全覆盖
     cfg_gate = classify_risk_tiers([], config=None)
     assert cfg_gate["gate_status"] == "green_conditional"
 

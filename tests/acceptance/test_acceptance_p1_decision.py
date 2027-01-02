@@ -367,7 +367,7 @@ def test_p1_ac6_field_funnel_ticket_and_priority_ladder(mock_data):
 
 
 def test_p1_ac7_all_26_risk_codes_mapped_and_implemented():
-    assert len(RISK_CODES) == 26
+    assert len(RISK_CODES) == 30
     src = (ROOT / "ria/report/risks.py").read_text(encoding="utf-8")
     for code in RISK_CODES:
         assert f'code="{code}"' in src, f"risks.py 缺少风险码实现：{code}"

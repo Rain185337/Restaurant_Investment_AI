@@ -15,16 +15,16 @@
 |---|---|---|
 | 对话开户（中文槽位抽取 + 确认门禁） | 自然语言抽取城市商圈、品类品牌、店型面积、预算、经验、在店程度、风险偏好、成本线索；缺项追问与默认建议；AI 推断/默认值必须经确认才进入计算 | `ria/agent/`（`new_state / handle_message / next_question / confirm_fields / reject_fields`） |
 | 点位与位置数据 | 候选点解析（内置 mock / 真实 MCP `amap_v3_place_text` / 高德 REST 兜底）；客群画像、日型/小时客流（相对指数）、竞争数量/密度/明细、步行可达圈；mock/实时徽标与统计月份 | `ria/location/`、`amap_service.py`、`config/location_codes.yaml` |
-| 位置 → 经营假设 | 六级校准：参考店 / **实地踩点 `field_audit`**（物业红线一票否决 + 微观曝光 + 过路客流漏斗/竞品小票）/ 显式锚点 / 多点位 `peer_relative`（`estimate_batch`，按围栏面积密度归一）/ `district_relative`（行政区基准）/ 未校准（单点默认，因子=1 + 警告）；供需分母竞争 + 同品牌蚕食检测；餐饮价格区间桶客单价画像（±18%）；客群匹配/时段对齐诊断；**双渠道（堂食+外卖）拆分、骑行可达修正、门店产能上限诊断（`Q_max`，可选封顶）**；日客流/客单价/月营收低中高区间 | `ria/revenue/`（`estimate` / `estimate_batch` / `fit.py` / `channels.py` / `field_audit.py`）、`config/category_profiles.yaml`、`config/field_audit_rules.yaml` |
+| 位置 → 经营假设 | 六级校准：参考店 / **实地踩点 `field_audit`**（物业红线一票否决 + 微观曝光 + 过路客流漏斗/竞品小票）/ 显式锚点 / 多点位 `peer_relative`（`estimate_batch`，按围栏面积密度归一）/ `district_relative`（行政区基准）/ 未校准（单点默认，因子=1 + 警告）；供需分母竞争 + 同品牌蚕食检测；餐饮价格区间桶客单价画像（±18%）；客群匹配/时段对齐诊断；**双渠道（堂食+外卖）拆分、骑行可达修正、门店产能上限诊断（`Q_max`，可选封顶）**；日客流/客单价/月营收低中高区间；**P2-3 投后实绩四维利润偏差归因（客流/客单价/变动成本率/固定成本 + 结构/闭合项，恒等式残差 <0.01 元）+ 经验贝叶斯自校准（默认需显式确认）+ 实绩一键转 `ReferenceStore`** | `ria/revenue/`（`estimate` / `estimate_batch` / `fit.py` / `channels.py` / `field_audit.py` / `calibration_feedback.py`）、`config/category_profiles.yaml`、`config/field_audit_rules.yaml` |
 | 场景模板 | 商场店 / 社区店两套可编辑模板（面积/租金/人工/装修/加盟费/设备/竞争/营业时段/外卖占比等，逐项带来源） | `config/scenarios.yaml`、`ria/scenarios/`（`build_plan_draft`） |
-| 确定性测算 | 初始投入明细与合计、月 P&L（固定+变动成本）、折旧摊销、爬坡期、静态回本 vs 累计现金流回本、ROI、完整口径保本、三情景、自适应多因素敏感性与龙卷风、预算评估、参数校验（中文错误）；**双渠道成本联动**（平台佣金仅外卖营收、包材按外卖单量，`channel_model.enabled=False` 时与 P0/旧基线 0 偏差）；**淡旺季+爬坡逐月现金流时间轴**（12 月季节系数均值=1.0，最大累计经营现金缺口/谷底/含淡旺季回本）；**纯标准库确定性蒙特卡洛**（2,000 次固定种子 ~20ms，P10/P50/P90、首年亏损概率、回本周期、流动资金击穿概率）；成本参数来源按 `defaults_used` 标注 | `ria/calc/`（`compute`、`validate_params`、`simulate_cashflow_timeline`、`run_monte_carlo`）、`investment_calculator.py` |
-| 画像规则 + 风险 + 建议 | 预算/经验/在店程度/风险偏好规则（before → after + 理由，含 `budget_over`）；**26 类风险码**（严重级/证据/建议，含 `COST_DEFAULTS_USED`、P0 5 类与 **P1 5 类：物业红线一票否决 `PROPERTY_COMPLIANCE_BLOCK`、产能超载 `CAPACITY_EXCEEDED`、淡旺季现金缺口 `SEASONAL_CASH_CRUNCH`、首年亏损概率 `HIGH_LOSS_PROBABILITY`、现金击穿概率 `CASH_CRUNCH_PROB_HIGH`**）；**三层决策门禁**（🔴红线拦截 / 🟡可谈判优化 / 🔵前置核实，26 类 100% 映射）；**逆向保本**；**招商话术核验**；条件式建议、最坏现金需求、最值得先核实的三件事；禁用绝对化承诺词；报告新增「概率压力测试（蒙特卡洛）」「淡旺季与爬坡期现金流」「双渠道营收与成本联动」「实地踩点回填」表并固定保留「模拟概率基于输入假设、不是真实发生概率、不构成投资建议」说明 | `config/profile_rules.yaml`、`config/category_profiles.yaml`、`config/field_audit_rules.yaml`、`ria/report/`（`apply_profile_rules / evaluate_risks / classify_risk_tiers / evaluate_reverse_stress / evaluate_franchise_claim`） |
+| 确定性测算 | 初始投入明细与合计、月 P&L（固定+变动成本）、折旧摊销、爬坡期、静态回本 vs 累计现金流回本、ROI、完整口径保本、三情景、自适应多因素敏感性与龙卷风、预算评估、参数校验（中文错误）；**双渠道成本联动**（平台佣金仅外卖营收、包材按外卖单量，`channel_model.enabled=False` 时与 P0/旧基线 0 偏差）；**淡旺季+爬坡逐月现金流时间轴**（12 月季节系数均值=1.0，最大累计经营现金缺口/谷底/含淡旺季回本）；**纯标准库确定性蒙特卡洛**（2,000 次固定种子 ~20ms，P10/P50/P90、首年亏损概率、回本周期、流动资金击穿概率）；**P2-2 租约与加盟合同生命周期**（默认关闭；装修期 vs 免租期差额空烧、年租金递增、商场保底与抽成取高、年度续约费/强制翻新、租期覆盖比、纯标准库 NPV/年化 IRR、含/不含退押金双口径）；成本参数来源按 `defaults_used` 标注 | `ria/calc/`（`compute`、`validate_params`、`simulate_cashflow_timeline`、`run_monte_carlo`、`simulate_lifecycle_cashflow`）、`config/contract_rules.yaml`、`investment_calculator.py` |
+| 画像规则 + 风险 + 建议 | 预算/经验/在店程度/风险偏好规则（before → after + 理由，含 `budget_over`）；**26 类风险码**（P1 时为 26 类）→ **P2 后 30 类风险码**（严重级/证据/建议，含 `COST_DEFAULTS_USED`、P0 5 类、P1 5 类：`PROPERTY_COMPLIANCE_BLOCK / CAPACITY_EXCEEDED / SEASONAL_CASH_CRUNCH / HIGH_LOSS_PROBABILITY / CASH_CRUNCH_PROB_HIGH`、**P2 4 类合同风险：`LEASE_SHORTER_THAN_PAYBACK / RENT_ESCALATION_SQUEEZE / PRE_OPEN_CASH_BURN_HIGH / FRANCHISE_CONTRACT_TRAP`**）；**三层决策门禁**（🔴红线拦截 / 🟡可谈判优化 / 🔵前置核实，30 类 100% 映射）；**逆向保本**；**招商话术核验**；**P2-1 多候选点位门禁优先排序 + 风险偏好四维加权 + 帕累托前沿**；条件式建议、最坏现金需求、最值得先核实的三件事；禁用绝对化承诺词；报告新增「概率压力测试（蒙特卡洛）」「淡旺季与爬坡期现金流」「双渠道营收与成本联动」「实地踩点回填」「租约与加盟合同生命周期（P2-2）」「多候选点位综合筛选与帕累托前沿（P2-1）」「投后实绩复盘与四维偏差归因（P2-3）」表并固定保留「模拟概率基于输入假设、不是真实发生概率、不构成投资建议」说明 | `config/profile_rules.yaml`、`config/category_profiles.yaml`、`config/field_audit_rules.yaml`、`config/contract_rules.yaml`、`ria/report/`（`apply_profile_rules / evaluate_risks / classify_risk_tiers / evaluate_reverse_stress / evaluate_franchise_claim / score_candidate / rank_candidates`） |
 | 多方案对比 | 同方案多版本 / 跨方案对比：初始投入、月营收区间、月净利区间、回本、保本、关键风险、与基准差值、差异小结 | `ria/plans/compare.py`、`PlanService.compare` |
-| 版本保存 / 回退 / 确认后应用 | SQLite 方案库（plans / versions / confirmations）；版本号自增；回退=复制成新版本（不改写历史）；`apply_version` 仅接受已确认版本并写审计 | `ria/plans/`（`PlanService`） |
-| 中文报告 | 12 章节 Markdown（P1 起含蒙特卡洛/双渠道/淡旺季/实地踩点表）（执行摘要、关键指标、位置依据、成本拆分、回本与保本、三情景、敏感性、画像适配、方案对比、风险与核实清单、来源/假设附录、免责声明）；每个数字带 `[S#]` 来源编号；`defaults_used` 时附「参数来源声明」；品牌为占位词（如「待定」）时标题回退品类（如「奶茶 开店投资分析报告」） | `ria/report/builder.py`（`build_report / to_markdown`） |
-| 中文界面（5 视图） | 对话开户 / 点位与位置数据 / 测算与方案对比 / 报告 / 版本历史（Streamlit，只调服务层、不写公式、不直连 SQLite/网络）；含「成本参数来源核对」勾选（`defaults_used`）与版本/报告徽标 | `app.py` → `ria/ui/main.py::run_app()`；`ria/ui/`（11 个模块：`main / charts / display / flows / sections / widgets / views_dialogue / views_location / views_calc / views_report / views_history`） |
-| 离线演示与基线 | `scripts/demo.py` 纯命令行全流程；`python3 main.py` 旧基线数值不变；`scripts/smoke.sh` 一键离线冒烟（6 步） | `scripts/demo.py`、`main.py`、`scripts/smoke.sh` |
-| 自动化测试与验收 | 单元 / UI（AppTest）/ 集成 / E2E / 验收矩阵 / 冒烟：全量 **1112 passed**（unit 970 · ui 40 · integration 20 · e2e 1 · acceptance 81）；23 项未完成清单全部 PASS、7 项基线回归通过；P0（AC-1~AC-14）与 **P1（P1-AC-1~P1-AC-13）** 决策链路升级验收通过（`docs/ACCEPTANCE.md` §9/§10）；新增核心模块覆盖率：channels 99% / field_audit 99% / cashflow 92% / montecarlo 97% | `tests/**`、`docs/ACCEPTANCE.md`、`scripts/smoke.sh` |
+| 版本保存 / 回退 / 确认后应用 | SQLite 方案库（plans / versions / confirmations / **store_actuals**）；版本号自增；回退=复制成新版本（不改写历史）；`apply_version` 仅接受已确认版本并写审计；**P2-3 投后实绩录入/查询/删除**（同版本同月默认拒绝重复，`replace=True` 受控更新，随方案/版本级联删除；`ria/plans/` 不 import revenue/report/calc） | `ria/plans/`（`PlanService`、`schema.py`） |
+| 中文报告 | 核心 12 章节 Markdown + P2 可选章节（P1 起含蒙特卡洛/双渠道/淡旺季/实地踩点表；P2 含租约合同生命周期表/年度汇总、多点位排序与帕累托/实地踩点优先级/谈判筹码、投后实绩复盘与归因瀑布、经验贝叶斯建议）（执行摘要、关键指标、位置依据、成本拆分、回本与保本、三情景、敏感性、画像适配、方案对比、风险与核实清单、来源/假设附录、免责声明）；每个数字带 `[S#]` 来源编号；`defaults_used` 时附「参数来源声明」；品牌为占位词（如「待定」）时标题回退品类（如「奶茶 开店投资分析报告」）；`build_report` 冻结签名保持不变，P2 排序/复盘通过 `PlanVersion.extra` 传入 | `ria/report/`（`builder.py`、`ranking.py`、`lifecycle` 消费） |
+| 中文界面（5 视图） | 对话开户 / 点位与位置数据 / 测算与方案对比 / 报告 / 版本历史（Streamlit，只调服务层、不写公式、不直连 SQLite/网络）；含「成本参数来源核对」勾选（`defaults_used`）、版本/报告徽标；**P2：租约/加盟合同折叠面板、2–10 点位一键批量筛选（帕累托散点/雷达/踩点优先级/谈判筹码）、投后实绩回填/归因瀑布/贝叶斯确认/一键转参考店** | `app.py` → `ria/ui/main.py::run_app()`；`ria/ui/`（11 个模块：`main / charts / display / flows / sections / widgets / views_dialogue / views_location / views_calc / views_report / views_history`） |
+| 离线演示与基线 | `scripts/demo.py` 纯命令行全流程（12 步，含 P0/P1/P2 三大能力演示）；`python3 main.py` 旧基线数值不变；`scripts/smoke.sh` 一键离线冒烟（6 步） | `scripts/demo.py`、`main.py`、`scripts/smoke.sh` |
+| 自动化测试与验收 | 单元 / UI（AppTest）/ 集成 / E2E / 验收矩阵 / 冒烟：全量 **1208 passed**（unit 1050 · ui 43 · integration 20 · e2e 1 · acceptance 94）；23 项未完成清单全部 PASS、7 项基线回归通过；P0（AC-1~AC-14）、**P1（P1-AC-1~P1-AC-13）** 与 **P2（P2-AC-1~P2-AC-13）** 决策链路升级验收通过（`docs/ACCEPTANCE.md` §9/§10/§11）；核心新模块覆盖率：P2 `lifecycle.py` 91% / `ranking.py` 95% / `calibration_feedback.py` 96%，P1 channels 99% / field_audit 99% / cashflow 92% / montecarlo 97%，TOTAL 89% | `tests/**`、`docs/ACCEPTANCE.md`、`scripts/smoke.sh` |
 
 **目录结构概览**
 
@@ -47,14 +47,17 @@ Restaurant_Investment_AI/
 ├── config/
 │   ├── cost_defaults.yaml     # 成本项参考区间与默认值（示例，需核实）
 │   ├── scenarios.yaml         # 商场店 / 社区店模板（模型假设）
-│   ├── profile_rules.yaml     # 画像规则、风险阈值（含 COST_DEFAULTS_USED）与建议参数
+│   ├── profile_rules.yaml     # 画像规则、风险阈值（30 类）、门禁映射、site_ranking 与建议参数
+│   ├── contract_rules.yaml    # P2 合同生命周期阈值/默认值 + 经验贝叶斯参数
+│   ├── category_profiles.yaml # P0/P1 品类画像、渠道/产能/季节系数
+│   ├── field_audit_rules.yaml # P1 实地踩点规则
 │   └── location_codes.yaml    # 餐饮/购物分类代码子集与别名
 ├── scripts/
-│   ├── demo.py                # 离线全流程演示（8 步，不依赖 Streamlit）
+│   ├── demo.py                # 离线全流程演示（12 步，含 P2 三大能力，不依赖 Streamlit）
 │   ├── record_fixtures.py     # 可选：真实 MCP 取数写夹具（默认拒绝联网）
 │   └── smoke.sh               # 一键离线冒烟（6 步：环境 → pytest → main 基线 → demo → AppTest → 密钥扫描）
-├── tests/                     # unit 970 · ui 40 · integration 20 · e2e 1 · acceptance 81（共 1112）
-├── docs/                      # MODEL / DEMO / TESTING / SECURITY / FIXTURES / ARCHITECTURE / ACCEPTANCE + notes/T0–T9
+├── tests/                     # unit 1050 · ui 43 · integration 20 · e2e 1 · acceptance 94（共 1208）
+├── docs/                      # MODEL / DEMO / TESTING / SECURITY / FIXTURES / ARCHITECTURE / ACCEPTANCE + notes/T0–T9、P0–P2、plans
 ├── data/                      # 运行数据（SQLite / 缓存 / 演示输出）——已 gitignore
 ├── pyproject.toml             # 依赖声明（uv）+ pytest / coverage 配置
 ├── uv.lock                    # uv 依赖锁定文件（uv lock 生成，提交入库，保证可复现）
@@ -186,7 +189,7 @@ uv run python scripts/demo.py                      # 或：.venv/bin/python scri
 # 可选：--db data/demo.db --report data/demo.md --month 202609 --no-report
 ```
 
-输出 8 步：对话确认（商场店）→ 位置/营收/规则/测算/风险 → 对话确认（社区店，含 AI 推断待确认 → 用户确认）→
+输出 12 步：对话确认（商场店）→ 位置/营收/规则/测算/风险 → 对话确认（社区店，含 AI 推断待确认 → 用户确认）→
 位置/营收/规则/测算/风险 → 参考店校准示例（同尺度示例参考店）→ 方案保存/对比/回退/确认后应用 →
 中文报告摘要 → 完成说明。默认把演示库写到 `data/demo_<时间戳>.db`、报告写到 `data/demo_report_<时间戳>.md`（不污染 `data/ria.db`）。
 命令行与界面的客单价口径一致（均走 T3 品类基准）；CLI 的成本参数同样标记 `defaults_used=True`（示例默认值）。
@@ -216,13 +219,13 @@ uv run python scripts/demo.py                      # 或：.venv/bin/python scri
 | 目的 | 命令 | 期望（2026-12-29 最终实测） |
 |---|---|---|
 | 一键离线冒烟 | `bash scripts/smoke.sh` | **6/6 PASS**，退出码 0（环境 → 全量 pytest → `main.py` 基线 → `demo.py --no-report` → Streamlit AppTest → 密钥扫描） |
-| 全量测试（离线） | `.venv/bin/python -m pytest -q` | **1112 passed**（unit 970 / ui 40 / integration 20 / e2e 1 / acceptance 81），约 22s |
-| 覆盖率 | `.venv/bin/python -m pytest -q --cov=ria --cov-report=term-missing` | 目标：calc / revenue / plans ≥85%，agent / report ≥80%，P1 新核心模块 ≥90%；当前 **TOTAL 88%**（`channels.py` 99% · `field_audit.py` 99% · `montecarlo.py` 97% · `cashflow.py` 92% · `model.py` 90% · `risks.py` 88% · `builder.py` 87%；分层明细见 `docs/TESTING.md` §5 与 `docs/ACCEPTANCE.md` §10） |
+| 全量测试（离线） | `.venv/bin/python -m pytest -q` | **1208 passed**（unit 1050 / ui 43 / integration 20 / e2e 1 / acceptance 94），0 failed / 0 xfailed，约 34s |
+| 覆盖率 | `.venv/bin/python -m pytest -q --cov=ria --cov-report=term-missing` | 目标：calc / revenue / plans ≥85%，agent / report ≥80%，P1/P2 新核心模块 ≥90%；当前 **TOTAL 89%**（P2：`ranking.py` 95% · `calibration_feedback.py` 96% · `lifecycle.py` 91%；P1：`channels.py` 99% · `field_audit.py` 99% · `montecarlo.py` 97% · `cashflow.py` 92%；`model.py` 90% · `risks.py` 88% · `builder.py` 87%；明细见 `docs/ACCEPTANCE.md` §11） |
 | 旧 API 基线 | `.venv/bin/python -m pytest tests/unit/test_calc_legacy.py -q` | 19 passed（305000 / 81000 / 63850 / 17150 / 17.7842566 等） |
 | 旧命令行基线 | `python3 main.py` | 退出码 0；数值与改造前一致（含三情景、保本 101.14→102、预算超支 5000、ROI 5.62%/67.48%） |
-| 离线完整演示 | `.venv/bin/python scripts/demo.py`（或加 `--no-report`） | 退出码 0；8 步输出；报告标题「奶茶 开店投资分析报告」，含 `COST_DEFAULTS_USED` 与参数来源声明 |
-| UI 测试（AppTest） | `.venv/bin/python -m pytest tests/ui -q` | **38 passed**（5 视图、mock 全流程、参考店校准、`defaults_used` 勾选、规则表与报告一致、错误路径） |
-| 集成 / E2E / 验收 | `.venv/bin/python -m pytest tests/integration tests/e2e tests/acceptance -q` | 81 passed（20 + 1 + 60） |
+| 离线完整演示 | `.venv/bin/python scripts/demo.py`（或加 `--no-report`） | 退出码 0；12 步输出（含 P2 多点位排序/合同生命周期/投后实绩闭环）；报告标题「奶茶 开店投资分析报告」，含 `COST_DEFAULTS_USED` 与参数来源声明 |
+| UI 测试（AppTest） | `.venv/bin/python -m pytest tests/ui -q` | **43 passed**（5 视图、mock 全流程、参考店校准、`defaults_used` 勾选、规则表与报告一致、错误路径、P0/P1/P2 面板与报告透出） |
+| 集成 / E2E / 验收 | `.venv/bin/python -m pytest tests/integration tests/e2e tests/acceptance -q` | 115 passed（20 + 1 + 94，含 P0/P1/P2 补充验收） |
 | 真实 MCP 冒烟（默认跳过） | `RIA_REAL_MCP=1 .venv/bin/python -m ria.location.mcp_probe` | 显式开关才联网；≤5 次只读请求；不打印凭证 |
 | 23 项验收证据 | 见 `docs/ACCEPTANCE.md` | 清单 7、8、10–30 全部 **PASS**（无 N/A）；7 项基线（1–6、9）回归通过 |
 
@@ -288,16 +291,17 @@ bash scripts/smoke.sh
 
 ---
 
-## 7. 当前交付状态（W3 收尾，供评审知悉）
+## 7. 当前交付状态（P2 收尾，供评审知悉）
 
 - **全部工作包已交付**：
   - **T0**：冻结契约 `ria/contracts.py`、仓库基线与公共样例；
   - **T1–T6**：计算引擎、位置数据层、营收模型与场景模板、对话抽取与确认门禁、方案库/对比/版本、画像规则/风险/报告；
-  - **T7**：中文 5 视图界面（`app.py` → `ria/ui/` 11 个模块；`tests/ui` 38 条 AppTest；含「成本参数来源核对」`defaults_used`、参考店校准输入、规则表与报告一致）；
+  - **T7**：中文 5 视图界面（`app.py` → `ria/ui/` 11 个模块；`tests/ui` 43 条 AppTest 含 P0/P1/P2；含「成本参数来源核对」`defaults_used`、参考店校准输入、规则表与报告一致）；
   - **T8**：文档（README / MODEL / DEMO / TESTING / SECURITY / FIXTURES / ARCHITECTURE）、`scripts/demo.py` 离线演示、依赖与环境/安全基线；
-  - **T9**：`tests/integration`（20）、`tests/e2e`（1）、`tests/acceptance`（60）、`scripts/smoke.sh`、`docs/ACCEPTANCE.md`。
+  - **T9**：`tests/integration`（20）、`tests/e2e`（1）、`tests/acceptance`（94）、`scripts/smoke.sh`、`docs/ACCEPTANCE.md`；
+  - **P0 / P1 / P2 决策链路升级**（`docs/plans/P0/P1/P2_*`、`docs/notes/P0/P1/P2.md`）：相对校准/位置特征/三层门禁/逆向底线/招商核验 → 双渠道/产能/淡旺季/蒙特卡洛/实地踩点 → **多候选点位排序与帕累托 + 租约/加盟合同生命周期 NPV/IRR + 投后实绩四维归因/经验贝叶斯/参考店回流**。
 - **验收结论**：`docs/ACCEPTANCE.md` 23 项未完成清单（7、8、10–30）**全部 PASS**、无 N/A（清单 16 的真实 MCP 在线冒烟为可选、本轮不执行，W1 已完成 5 次只读探测并记录于 `docs/notes/T2.md`）；7 项基线（1–6、9）回归通过。
-- **最终实测**：`.venv/bin/python -m pytest -q` → **1112 passed**（0 xfailed）；覆盖率 **TOTAL 88%**（`ria/revenue/fit.py` 96%、`reverse_stress.py` 99%、`channels.py` 99%、`field_audit.py` 99%、`montecarlo.py` 97%、`cashflow.py` 92%）；`bash scripts/smoke.sh` → **6/6 PASS**；
+- **最终实测**：`.venv/bin/python -m pytest -q` → **1208 passed**（0 xfailed）；覆盖率 **TOTAL 89%**（`ranking.py` 95%、`calibration_feedback.py` 96%、`lifecycle.py` 91%、`channels.py` 99%、`field_audit.py` 99%、`montecarlo.py` 97%、`cashflow.py` 92%）；`bash scripts/smoke.sh` → **6/6 PASS**；
   `python3 main.py` 基线不变；`scripts/demo.py` 退出码 0；Streamlit headless 启动健康检查 HTTP 200。
 - **已修复缺陷/需求（W1–W3，记录于各 `docs/notes/T*.md`）**：
   D1（T3 锚点尺度 → 默认未校准、相对热度 1.0 + 警告）、D2（T4 自然表达）、D3（T1/T3：`compute` 在提供有效 `revenue_inputs` 时允许 `params.average_order_value == 0`，

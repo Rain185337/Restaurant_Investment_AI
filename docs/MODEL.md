@@ -38,6 +38,9 @@
 | P1-1 淡旺季 + 爬坡现金流时间轴 | `ria/calc/cashflow.py::simulate_cashflow_timeline`、`validate_seasonality_curve` |
 | P1-2 蒙特卡洛概率模拟 | `ria/calc/montecarlo.py::run_monte_carlo`、`sample_quantile`；`config/profile_rules.yaml::monte_carlo` |
 | P1-3 实地踩点回填与微观校准 | `ria/revenue/field_audit.py`（`evaluate_field_audit`、`evaluate_property_checks`、`evaluate_micro_exposure`、`resolve_funnel_rates`）、`config/field_audit_rules.yaml`、`ria/revenue/model.py::_resolve_calibration`（`field_audit` 分支） |
+| P2-1 多候选点位排序 / 帕累托前沿 | `ria/report/ranking.py::score_candidate`、`rank_candidates`；`config/profile_rules.yaml::site_ranking` |
+| P2-2 租约与加盟合同生命周期 | `ria/calc/lifecycle.py::normalize_lease_contract / normalize_franchise_contract / simulate_lifecycle_cashflow`；`config/contract_rules.yaml` |
+| P2-3 投后实绩归因 / 经验贝叶斯 / 参考店回流 | `ria/revenue/calibration_feedback.py::attribute_profit_variance / compute_empirical_calibration / actual_to_reference_store`；`ria/plans/service.py::record_actual / list_actuals / delete_actual`（`store_actuals` 表） |
 | 品类基准与模型默认系数 | `ria/revenue/benchmarks.py::CATEGORY_BENCHMARKS`、`DEFAULT_MODEL_CONFIG`（含 P0 新增键）、`NON_NUMERIC_OVERRIDE_KEYS` |
 | 场景模板（商场店/社区店） | `config/scenarios.yaml` → `ria/scenarios/templates.py::list_templates / get_template / build_plan_draft` |
 | 画像规则 | `config/profile_rules.yaml` → `ria/report/rules.py::apply_profile_rules` |
@@ -500,6 +503,104 @@ factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
 
 ---
 
+### 4.13 P2-1 多候选点位批量评估、门禁优先排序与帕累托前沿（`ria/report/ranking.py`）
+
+- **触发**：批量筛选（`ria/ui/flows.py::screen_sites`，2–10 个候选点，默认复用缓存/mock 快照、0 网络/0 MCP 积分）、
+  或通过 `PlanVersion.extra["site_ranking"]` 传入报告；`build_report` 在对比结果含 ≥2 个带 `site_name` 元数据的点位版本时也会生成简化排序摘要。
+- **四维加权评分（0~100 分/维度，权重来自 `config/profile_rules.yaml::site_ranking`，每个风险偏好 4 项之和强校验 = 1.0 ± 1e-6）**：
+  | 维度 | 保守 | 均衡 | 进取 | 构成（全部只消费既有 `CalcResult / RevenueEstimate / RiskItem / 逆向底线 / 蒙特卡洛 / 生命周期`，不重算财务） |
+  |---|---|---|---|---|
+  | 回本效率 `payback_speed` | 0.20 | 0.30 | 0.35 | `100 × clamp(T / payback, 0, 1)`，T 为风险偏好阈值（保守 24 / 均衡 36 / 进取 48 个月）；不可回本得 0；优先 `mc.payback_overall_p50`（无则静态回本） |
+  | 下行安全垫 `downside_safety` | 0.45 | 0.30 | 0.20 | `0.35×(1−首年亏损概率) + 0.30×(1−现金击穿概率) + 0.20×客流安全边际映射 + 0.15×悲观净利为正`；无 mc 用净利正负/压力现金流兜底 |
+  | 位置匹配度 `location_fit` | 0.15 | 0.20 | 0.20 | `0.30×客群匹配 + 0.25×时段对齐 + 0.25×竞争集聚阶段 + 0.20×校准可信度`；餐饮价格带错配扣 0.20（`scoring.price_tier_mismatch_penalty`） |
+  | 资金与租金弹性 `capital_efficiency` | 0.20 | 0.20 | 0.25 | `0.30×预算内程度（超支扣分）+ 0.30×年化 ROI 映射 + 0.40×租金安全余量 (r_max−r_curr)/r_curr 映射` |
+  综合分 = Σ（权重 × 维度分），0~100；输出四维细分分、扣分项、核心谈判筹码（需降租金额/比例、目标客流缺口、压力现金流、概率风险、租期覆盖比、数据核实提示）。
+- **排序规则（门禁优先字典序）**：
+  1. 第一排序键：门禁层级 `green_conditional (0) < blue_verify_first (1) < amber_negotiate (2) < red_blocked (3)`；
+     **任何触发 `hard_kill` 红线拦截的点位，无论营收/回报分多高，都不得排在无红线点位之前**；
+  2. 第二排序键：同门禁层内风险偏好加权综合分降序；
+  3. 同分稳定决胜：`first_year_loss_prob` 升序 → `payback_overall_p50` 升序 → `candidate_id` 字典序（同输入 100% 确定复现）。
+- **帕累托有效前沿**：三维目标 `initial_investment 越小越好`、`first_year_loss_prob 越小越好`、`monthly_net_profit 越大越好`；
+  仅无红线点位可入选，只被其他无红线点位严格支配（三项不劣且至少一项严格更优）；输出 `is_pareto_optimal` 与 `dominated_by`；
+  红线拦截点位永不进入前沿。`field_audit_priority` 按排名输出无红线点位的实地踩点优先级与是否需要补实地核实；
+  `negotiation_points` 输出各候选点谈判筹码；结果仅为条件式优先级参考，不替用户拍板，固定附免责声明。
+- **报告与 UI**：报告章节「多候选点位综合筛选与帕累托前沿（P2-1）」（排名总表、帕累托有效前沿、实地踩点优先级与核实清单、核心谈判筹码），
+  写入 `ReportData.meta["site_ranking"]`；界面测算页折叠工作区可勾选 2–10 个候选点一键筛选，并展示 `ranking_pareto_figure` / `ranking_radar_figure`。
+
+### 4.14 P2-2 租约与加盟合同生命周期（`ria/calc/lifecycle.py` + `config/contract_rules.yaml`）
+
+- **默认关闭**：仅当 `params.extras["lease_contract"]` / `["franchise_contract"]` 传入非空映射且 `enabled` 非假时启用；
+  未启用返回 `{"enabled": False, ...}`，P0/P1 既有测算、报告与旧基线数值逐位不变。阈值与默认参数全部在 `config/contract_rules.yaml`
+  （年化折现率默认 8%、默认租期 36 个月、UI 预填 36 月/装修 2 月/免租 1 月/年递增 5%，可用 `RIA_CONTRACT_RULES_PATH` 重定向）。
+- **开业前（t = 0）现金流**：
+  ```
+  pre_open_rent_burn    = max(0, 装修期月数 − 免租期月数) × monthly_rent
+  pre_open_property_burn= 装修期月数 × 独立物业费（仅当免租期不免物业）
+  pre_open_cash_burn    = pre_open_rent_burn + pre_open_property_burn
+  剩余免租期 remaining_rent_free = max(0, 免租期月数 − 装修期月数)   # 顺延抵扣开业后前 k 个经营月基本租金（支持小数月）
+  ```
+- **逐月经营现金流（m = 1..lease_term_months）**：
+  ```
+  自然月 cal_m = ((opening_month − 1 + m − 1) mod 12) + 1
+  营收 R_m = 稳态月营收 × ramp_m × season[cal_m − 1]          # 与 P1-1 淡旺季+爬坡同口径
+  第 y = floor((m−1)/12) 年固定租金 = r0 × (1 + g)^y × (1 − 免租顺延抵扣比例)
+  商场抽成取高：rent_m = max(固定租金, R_m × percentage_rent_rate) + 独立物业费
+  有效变动成本率 v' = min(1, (月总成本 − 固定月成本) ÷ 月营收 + supply_chain_markup_pp)   # 供应链加价可选
+  净现金流 CF_m = R_m × (1 − v') − 其他固定成本 − rent_m − 年度续约费(每 12 月) − 强制翻新成本(达到周期月)
+  ```
+  租期末月 `m = L`：若 `deposit_refundable_at_end=True`，加回 `rent_deposit`，并同时提供不含/含退押金双口径累计净收益
+  （`lease_term_net_profit` / `lease_term_net_profit_with_deposit`、`ending_cashflow` / `ending_cashflow_with_deposit`）。
+- **核心指标**：
+  - `lifecycle_payback_month`：含递增/免租/续约/翻新/淡旺季的真实累计回本月份（按当月内线性插值；允许继续模拟至 600 个月用于估算租期外回本，仍不可回本返回 `None`）；
+    `payback_within_lease = lifecycle_payback_month ≤ lease_term_months`；
+  - `lease_coverage_ratio = lease_term_months / lifecycle_payback_month`（<1 表示租期内无法回本；不可回本为 `None`）；
+    `post_payback_profit_months = lease_term_months − lifecycle_payback_month`（租期内回本后的盈利窗口，否则取 0）；
+  - `peak_operating_deficit`（租期内最大累计经营现金负缺口）、`peak_total_cash_need = 初始投入 + 开业前空烧 + 经营谷底缺口`；
+  - **NPV**：月折现率 `r_m = (1 + r_annual)^(1/12) − 1`，`NPV = Σ_{t=0..L} CF_t / (1 + r_m)^t`（`CF_0 = −(初始投入 + 开业前空烧)`；租期末含退押金）；
+    现金流序列先按 2 位小数取整后再折现，便于手算复核（与逐月手算误差 < 0.01 元）；
+  - **IRR**：纯标准库二分法求月 IRR `r_m*`（在 `[-0.9999, 1000]` 稳健扩界，200 次迭代），年化 `(1 + r_m*)^12 − 1`；
+    现金流全负/全正或无实根安全返回 `None`（不抛 `ValueError / ZeroDivisionError`），并写 `irr_note`。
+- **4 类合同风险码（P2 新增，风险库 26 → 30 类）**：见 §7 风险表 `LEASE_SHORTER_THAN_PAYBACK`、`RENT_ESCALATION_SQUEEZE`、
+  `PRE_OPEN_CASH_BURN_HIGH`、`FRANCHISE_CONTRACT_TRAP`（阈值在 `config/contract_rules.yaml::lease_risks / franchise_risks`）。
+- **报告与 UI**：报告章节「租约与加盟合同生命周期（P2-2）」+ `meta["lifecycle_cashflow"]`（总表 + 年度汇总表）；
+  测算页折叠面板预填行业参考（36 个月/装修 2 月/免租 1 月/递增 5% 等），可配置递增、免租、抽成取高、续约费、翻新、押金退还与供应链加价。
+
+### 4.15 P2-3 投后实绩回流、四维偏差归因与经验贝叶斯自校准（`ria/revenue/calibration_feedback.py`）
+
+- **存储**：`ria/plans/schema.py` 新增第 4 张表 `store_actuals`（`actual_id / plan_id / version_id / month(YYYYMM) / operating_days /
+  actual_daily_customers / actual_aov / actual_monthly_revenue / actual_delivery_share / actual_material_cost / actual_fixed_cost /
+  actual_monthly_total_cost / actual_monthly_net_profit / notes / created_at / extra_json`，`UNIQUE(version_id, month)`，随 plans/versions 级联删除）；
+  `PlanService.record_actual(...)`（同版本同月重复默认中文拒绝，`replace=True` 受控更新）、`list_actuals(plan_id=None, version_id=None)`、
+  `delete_actual(actual_id)`；**`ria/plans/` 不 import revenue/report/calc**，仅存储与输入校验，不重算财务公式。
+- **四维利润偏差精确归因（`attribute_profit_variance`）**：
+  记预测稳态量 `(Q0, P0, d0, R0, v0, F0, Π0)`（来自 `CalcResult` / `RevenueEstimate`）、实绩量 `(Q1, P1, d1, R1, v1, F1, Π1)`；
+  `v0 = (C0 − F0)/R0`，`v1 = (C1 − F1)/R1`（未回填 `actual_fixed_cost` 时按 `F1=F0` 假设，把成本差异归入变动成本率，不编造拆分）：
+  ```
+  ΔΠ_Q      = (Q1·d1 − Q0·d0) · P0 · (1 − v0)             # 客流与营业天数
+  ΔΠ_P      = (Q1·d1) · (P1 − P0) · (1 − v0)             # 客单价
+  ΔΠ_v      = −R1 · (v1 − v0)                             # 变动成本率（食材/佣金/包材波动）
+  ΔΠ_F      = −(F1 − F0)                                  # 固定成本（租金/人工/水电超支或节省）
+  ΔΠ_struct = (R1 − Q1·P1·d1) · (1 − v0)                  # 双渠道/满减/营收口径差
+  ΔΠ_cons   = (Π1 − (R1−C1)) + (Π0 − [R0(1−v0)−F0])       # 口径闭合调整项（实绩/预测自洽时为 0）
+  ```
+  恒等式：`ΔΠ_Q + ΔΠ_P + ΔΠ_v + ΔΠ_F + ΔΠ_struct + ΔΠ_cons = Π1 − Π0`（残差 < 0.01 元）；同步输出
+  `revenue_mape / customers_mape / profit_mape`、`bias_direction`（`over_predicted` 模型高估 / `under_predicted` 模型低估 / `aligned`，
+  容差 `aligned_tolerance=0.05`）、`within_predicted_interval`（实绩营收是否在预测区间内）、`dominant_factor / diagnosis` 中文诊断。
+- **经验贝叶斯自校准（`compute_empirical_calibration`）**：对同品类实绩/预测营收比值取中位数 `θ̂`，
+  ```
+  θ_cal = clamp( n/(n+k) · θ̂ + k/(n+k) · 1.0, clamp_min=0.60, clamp_max=1.50 )     # 默认 k=6
+  ```
+  n=1 时仅温和收缩（偏移约 14%），n=6 收缩 50%，n=12 权重 2/3；样本数 ≥ 3（`min_records_for_suggestion`）才展示全局建议按钮；
+  **默认不自动生效**（`applied=False`、`effective_factor=1.0`、`persisted=False`），必须显式 `confirmed=True` 才返回
+  `applied=True` 与 `effective_factor`，并带 `SourceRef.user("投后实绩经验贝叶斯校准（经用户确认生效）")`；绝不静默改写 YAML/全局配置。
+- **实绩转真实参考店（`actual_to_reference_store`）**：取该版本近 m 个稳态月（默认 3 个月，`actuals_window_months`）实绩均值：
+  `daily_customers = mean(actual_daily_customers)`、`average_order_value = mean(actual_aov)`、`monthly_revenue = mean(actual_monthly_revenue)`，
+  `traffic_index` 取原 `SiteSnapshot` 日均指数（`snapshot_traffic_index`，同口径），生成标准 `ReferenceStore`（`store_name` 带「投后实绩参考店」，
+  `SourceRef.user`）；可直接传入 `estimate(..., reference_store=ref)` 走最高优先级 `reference_store` 校准；需用户显式确认后使用。
+- **报告与 UI**：报告章节「投后实绩复盘与四维偏差归因（P2-3）」+ `meta["actuals_review"]`；版本历史页
+  「投后实绩回填与预测复盘（P2-3）」可录入/删除月度实绩、查看预测 vs 实绩与归因瀑布图、≥3 条后确认经验贝叶斯建议、
+  一键写回 `calc_ref_*` 参考店输入供新选址复用。
+
 ## 5. 场景模板（T3：`config/scenarios.yaml` → `ria/scenarios/templates.py`）
 
 `build_plan_draft(store_type, profile)` 用模板默认值补齐 `PlanDraft`（不落库、不调用位置/计算）：
@@ -566,9 +667,9 @@ factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
 ## 7. 风险规则表（T6：`config/profile_rules.yaml::risks` → `ria/report/risks.py::evaluate_risks`）
 
 阈值全部在 `config/profile_rules.yaml::risks`（改 YAML 即改行为，代码不硬编码阈值）；输出按严重级 `high → medium → low` 排序（同级保持规则顺序）。
-共 **26 类**风险码（`config/profile_rules.yaml::risks.severities` 给出默认严重级；`COST_DEFAULTS_USED` 为 R3 新增，
+共 **30 类**风险码（P1 时为 26 类，P2 新增 4 类合同风险；`config/profile_rules.yaml::risks.severities` 给出默认严重级；`COST_DEFAULTS_USED` 为 R3 新增，
 `PRICE_TIER_MISMATCH / AUDIENCE_MISMATCH / TIME_SLOT_MISMATCH / SELF_CANNIBALIZATION / CLAIM_OVER_OPTIMISTIC` 为 P0 新增，
-`CAPACITY_EXCEEDED / SEASONAL_CASH_CRUNCH / PROPERTY_COMPLIANCE_BLOCK / HIGH_LOSS_PROBABILITY / CASH_CRUNCH_PROB_HIGH` 为 P1 新增；常量 `ria/report/risks.py::RISK_CODES`）。
+`CAPACITY_EXCEEDED / SEASONAL_CASH_CRUNCH / PROPERTY_COMPLIANCE_BLOCK / HIGH_LOSS_PROBABILITY / CASH_CRUNCH_PROB_HIGH` 为 P1 新增；`LEASE_SHORTER_THAN_PAYBACK / RENT_ESCALATION_SQUEEZE / PRE_OPEN_CASH_BURN_HIGH / FRANCHISE_CONTRACT_TRAP` 为 P2 新增；常量 `ria/report/risks.py::RISK_CODES`）。
 
 | code | 严重级 | 触发条件 | 核实建议（suggestion 要点） |
 |---|---|---|---|
@@ -598,6 +699,10 @@ factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
 | `SEASONAL_CASH_CRUNCH` | high（配置可调） | `params.extras["seasonality"]` 启用且淡旺季 + 爬坡逐月现金流的 `peak_operating_deficit > working_capital × risks.seasonality.trough_deficit_ratio(1.0)` | 预留不低于缺口的流动资金、避开淡季开业、谈免租期/缓交租金、淡季压缩排班与营销后重算 |
 | `HIGH_LOSS_PROBABILITY` | medium（≥40% → high） | 蒙特卡洛（默认 2,000 次/固定种子）`first_year_loss_prob ≥ risks.monte_carlo.loss_prob_medium(0.25)`；高阈值 `loss_prob_high(0.40)` | 核实客流/客单价与固定成本假设，按模拟结果预留现金缓冲并优先谈降租/缩面积；模拟概率基于假设分布 |
 | `CASH_CRUNCH_PROB_HIGH` | medium（≥50% → high） | 蒙特卡洛 `cash_crunch_prob ≥ risks.monte_carlo.cash_crunch_prob_medium(0.30)`；高阈值 `cash_crunch_prob_high(0.50)` | 提高流动资金预留（覆盖模拟现金缺口高位），分批投入/谈免租期/压缩淡季开支 |
+| `LEASE_SHORTER_THAN_PAYBACK` | high（租期内未回本/覆盖比 <1.0）；medium（回本后剩余租期 < 6 个月） | 生命周期模块启用且 `lease_coverage_ratio < 1.0` / 不可回本（high）或 `post_payback_profit_months < lease_risks.min_post_payback_profit_months(6)`（medium） | 争取更长租期/续租优先权/租金上限，谈免租期/递增率/押金与装修投入，或降初始投入/换点位后重算 |
+| `RENT_ESCALATION_SQUEEZE` | medium（末年净利转负 → high） | 租约递增/抽成取高/续约费导致末年固定租金较首年上涨 ≥ 15%（`escalation_rent_increase_medium`）或末年净利率较首年下降 ≥ 5pp（`margin_drop_medium_pp`）或抽成取高触发/末年转负 | 谈低年递增或设租金上限、核对抽成基数（含外卖/折扣/税费）与保底条款，按末年口径重评回本与安全垫 |
+| `PRE_OPEN_CASH_BURN_HIGH` | medium（叠加经营缺口击穿流动资金 → high） | 装修期超免租期导致开业前空烧 ≥ 流动资金 × 30%（`pre_open_burn_wc_ratio_medium`），或空烧 + 经营谷底缺口 > 流动资金（`pre_open_total_gap_breach_high`） | 对齐装修期与免租期、谈租金递延/押金分期，并预留覆盖空烧 + 经营谷底缺口的流动资金 |
+| `FRANCHISE_CONTRACT_TRAP` | medium（授权期 < 回本期或 ≥2 项硬伤 → high） | 加盟合同启用且存在：授权期短于生命周期回本、无区域保护或半径 < 500m、供应链加价 ≥ 4pp、强制翻新成本 > 4 个月稳态净利、不可退还品牌押金 ≥ 2 个月租金等 | 逐条核对加盟合同（授权期/续期、区域保护、供货价与加价上限、翻新周期/成本、押金退还条件），取得书面补充协议后再签约 |
 
 - 每条 `RiskItem` 含 `code / title / severity / evidence / message / suggestion / value / source`；
   不修改入参，兼容契约对象与字典；`params=None` 时回落 `calc.params_snapshot`。
@@ -621,9 +726,10 @@ factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
 
 ### 7.1 三层决策门禁（`config/profile_rules.yaml::risk_tiers` → `ria/report/risks.py::classify_risk_tiers`）
 
-- 全部 26 类风险码 100% 映射到三层（无遗漏）：**🔴 红线拦截 `hard_kill`**、**🟡 可谈判优化 `negotiable`**、**🔵 前置核实 `verify_required`**；
+- 全部 30 类风险码 100% 映射到三层（无遗漏；P1 时为 26 类，P2 新增 4 类均按 high/medium 分流）：**🔴 红线拦截 `hard_kill`**、**🟡 可谈判优化 `negotiable`**、**🔵 前置核实 `verify_required`**；
   部分码按 severity 分流（`severity_codes`）：`RENT_RATIO_HIGH`（high→红线 / medium→可谈判）、`SELF_CANNIBALIZATION`、`TIME_SLOT_MISMATCH`、`AUDIENCE_MISMATCH` 同理；
   P1 新增：`PROPERTY_COMPLIANCE_BLOCK` 无条件入红线；`CAPACITY_EXCEEDED / SEASONAL_CASH_CRUNCH / HIGH_LOSS_PROBABILITY / CASH_CRUNCH_PROB_HIGH` 的 high 入红线、medium 入可谈判。
+  P2 新增：`LEASE_SHORTER_THAN_PAYBACK / RENT_ESCALATION_SQUEEZE / PRE_OPEN_CASH_BURN_HIGH / FRANCHISE_CONTRACT_TRAP` 的 high 入红线、medium 入可谈判。
 - 门禁状态优先级：`red_blocked`（存在 hard_kill）> `amber_negotiate`（存在 negotiable）> `blue_verify_first`（存在 verify_required）> `green_conditional`。
 - 输出写入 `ReportData.meta["decision_gate"]`（`gate_status / gate_label / gate_text / counts / hard_kill / negotiable / verify_required / tier_labels`），
   并在报告「风险与核实清单」追加「决策门禁（三层）」表与摘要句（Markdown 含 `决策门禁（三层）`）。
@@ -705,9 +811,10 @@ factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
 |---|---|---|---|
 | `config/cost_defaults.yaml` | 41 个成本项默认值、行业经验参考区间（`items.*.range`）、来源说明、`default_depreciable_asset_keys` | T1 | 默认值必须与 `CostParams` 一致；参考区间为**离线整理的行业经验示例**，不是权威统计；`store_type_defaults` 为空（店型差异在 `scenarios.yaml`） |
 | `config/scenarios.yaml` | 商场店/社区店场景模板（14 个数值区间 + 6 个结构段落 + 来源） | T3 | 全部 `kind=assumption` 模型假设；可编辑；非真实报价 |
-| `config/profile_rules.yaml` | 画像规则与风险阈值、三层门禁映射（`risk_tiers`）、逆向压力参数（`reverse_stress`）、招商核验比例（`franchise_claim`）、P1 产能/季节/蒙特卡洛阈值（`risks.capacity / risks.seasonality / risks.monte_carlo`、`monte_carlo` 分布与开关）、结论建议参数、`advice.defaults_used` 声明文案 | T6 | 阈值/数值全部在 YAML；`risks.severities` 给出 26 个风险码默认严重级（含 P0 5 类 + P1 5 类）；`risk_tiers` 覆盖全部 26 类并给出 4 种门禁状态文案；`monte_carlo.n_trials=2000 / seed=20270102 / enabled_default=true`、分布参数、直方图分箱；`advice.default_verifications` 不含禁用词 |
+| `config/profile_rules.yaml` | 画像规则与风险阈值、三层门禁映射（`risk_tiers`）、逆向压力参数（`reverse_stress`）、招商核验比例（`franchise_claim`）、P1 产能/季节/蒙特卡洛阈值（`risks.capacity / risks.seasonality / risks.monte_carlo`、`monte_carlo` 分布与开关）、P2-1 多点位排序权重与评分映射（`site_ranking`，含 `batch 2–10` 与帕累托目标）、结论建议参数、`advice.defaults_used` 声明文案 | T6 | 阈值/数值全部在 YAML；`risks.severities` 给出 30 个风险码默认严重级（含 P0 5 类 + P1 5 类 + P2 4 类）；`risk_tiers` 覆盖全部 30 类并给出 4 种门禁状态文案；`site_ranking.weights` 每个风险偏好 4 项之和强校验 = 1.0 ± 1e-6；`monte_carlo.n_trials=2000 / seed=20270102 / enabled_default=true`、分布参数、直方图分箱；`advice.default_verifications` 不含禁用词 |
 | `config/category_profiles.yaml` | P0-2 品类客群画像与主营时段 + P1-1 各品类 `channel_defaults`（外卖占比/外卖客单价系数/外卖佣金率/单均包材/骑行参考面积）、`capacity`（每㎡/每人日产能上限）、`seasonality_curve`（12 个月季节系数，均值 = 1.0） | T3（`ria/revenue/fit.py` / `channels.py`） | 全部为**示例假设配置**；权重与阈值在 `DEFAULT_MODEL_CONFIG`（`audience_* / time_slot_*`）；P1 参数可由 `params.extras["channel_model"]` / `["seasonality"]` / `["capacity"]` 覆盖 |
 | `config/field_audit_rules.yaml` | P1-3 实地踩点规则：`property_checks`（必检项/适用品类/是否一票否决）、`micro_exposure`（4 项 1~5 分权重与 [0.75,1.15] 映射）、`funnel_rates`（7 品类昭示捕捉率/进店转化率）、`competitor_ticket`（相对折算系数 0.70/0.85/1.00 与 ±10% 区间） | T3（`ria/revenue/field_audit.py`） | 全部为示例假设；路径可用 `RIA_FIELD_AUDIT_RULES_PATH` 重定向；物业项缺失配置时用模块内置兜底 |
+| `config/contract_rules.yaml` | P2-2 租约/加盟合同生命周期默认参数（折现率 8%、租期 36 个月、UI 预填 36/装修 2/免租 1/递增 5%）、合同风险阈值（`lease_risks / franchise_risks`）与 P2-3 经验贝叶斯参数（`calibration_feedback`：k=6、夹紧 [0.60,1.50]、样本门槛 3、窗口 3 个月） | T1（`ria/calc/lifecycle.py`）、T3（`calibration_feedback.py`） | 全部为示例假设；路径可用 `RIA_CONTRACT_RULES_PATH` 重定向；未启用合同时不参与计算 |
 | `config/location_codes.yaml` | 餐饮/购物分类代码子集 + 中文别名 + 来源/验证标注 | T2 | 仅 `050300`（探测实测）与 `060101`（HTML 官方示例）标 `verified: true`；品牌代码未收录（不臆造） |
 | `ria/revenue/benchmarks.py` | 品类基准日客流/客单价区间、模型默认系数（含 P0：`peer_*`、`district_*`、`audience_*`、`time_slot_*`、`price_tier_*`、`competition_demand_*`、`agglomeration_*`、`self_cannibalization_*`） | T3 | 代码内配置（`CATEGORY_BENCHMARKS`、`DEFAULT_MODEL_CONFIG`），可被 `extras.revenue_model` 覆盖；`peer_index_densities` / `peer_month` 为非数值覆盖键（`NON_NUMERIC_OVERRIDE_KEYS`） |
 
@@ -773,3 +880,14 @@ factor = clamp(1 + 0.30 × tilt, 0.82, 1.18)         # 最大 ±18%
     漏斗转化率/曝光映射/竞品折算系数为示例假设（`config/field_audit_rules.yaml`）；`field_audit` 校准优先级仅低于参考店，
     实测口径不再重复乘竞争/可达修正；无客流计数时的曝光温和修正仅作用一次（[0.75, 1.15]）。物业硬伤一票否决
     不因租金低/营收高绕过；`rider_access` 失败仅作关键风险提示，不等同于红线硬伤。
+
+18. **P2 合同生命周期默认关闭**：未提供 `lease_contract` / `franchise_contract` 或 `enabled=False` 时返回 `enabled=False`，不改变 P0/P1 既有结果；
+    生命周期现金流为确定性逐月推算（不折现经营决策、不含融资/所得税/资产残值），租期外回本估算沿用末年租金递增假设（无续约重谈），
+    所有合同条款与阈值均为示例/回填假设，需按真实租约与加盟合同文本核实；不可退还品牌押金与强制翻新等条款须取得书面确认。
+19. **P2 排序结果仅条件式优先级**：四维权重、评分映射、集聚阶段得分与校准可信度均为可配置示例假设；
+    帕累托前沿仅在无红线点位中判定，红线拦截点位永不进入前沿且永远排在无红线点位之后；排序不替用户拍板、不构成投资建议；
+    批量筛选上限 2–10 个候选点，真实 MCP 模式仅复用已缓存快照（不自动追加调用/积分）。
+20. **P2 投后实绩与自校准边界**：实绩由用户回填（POS/小票/账单），未提供 `actual_fixed_cost` 时按预测固定成本不变假设把成本差异归入变动成本率；
+    四维归因含营收结构项与口径闭合调整项（恒等式残差 < 0.01 元）；经验贝叶斯系数为收缩建议（默认 k=6、夹紧 [0.60,1.50]），
+    未经用户显式确认不生效、不改写全局 YAML；实绩转参考店取近 3 个稳态月均值且 traffic_index 沿用原快照指数，
+    若原快照指数口径/月份尺度不一致会失真；需用户确认后用于新选址。

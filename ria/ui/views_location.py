@@ -135,6 +135,9 @@ def _do_fetch(mode: str, month: str) -> bool:
         st.session_state["ria_snapshot"] = None
         return False
     st.session_state["ria_snapshot"] = snapshot
+    cache = dict(st.session_state.get("ria_snapshot_cache") or {})
+    cache[site.id] = snapshot
+    st.session_state["ria_snapshot_cache"] = cache
     st.session_state["ria_snapshot_month"] = snapshot.month or str(month)
     st.session_state["ria_loc_error"] = ""
     # 新查询的快照是新的点位/月份：清空上一轮实地踩点回填，避免把旧点位数据套到新快照上
