@@ -195,3 +195,37 @@ def test_p2_history_actuals_feedback_empirical_and_reference_store_ui():
     assert_clean(at, "删除实绩")
     assert len(PlanService().list_actuals(version_id=version.version_id)) == 2
 
+
+def test_p2_batch_screening_isolates_field_audit_per_site():
+    """回归（P2 复核 Bug 6）：点位 A 录入的实地踩点消防硬伤不得污染批量筛选中的点位 B。"""
+    at = new_app().run()
+    assert_clean(at, "启动")
+    run_dialogue_to_plan(at)
+    run_location_mock_mall(at)
+
+    # 在当前点位（商场店）录入消防不可整改硬伤 + 过路客流 5000
+    site_a_id = at.session_state["ria_site"].id
+    at.selectbox(key="loc_fa_prop_fire_safety").set_value("fail_blocking").run()
+    at.number_input(key="loc_fa_footfall").set_value(5000.0).run()
+    at.button(key="loc_fa_save_btn").click().run()
+    assert_clean(at, "保存商场店实地踩点")
+
+    # 前往测算页运行多候选点位一键批量筛选（商场店 + 社区店）
+    goto_view(at, "测算与方案对比")
+    assert_clean(at, "进入测算视图")
+    at.button(key="calc_batch_run_btn").click().run()
+    assert_clean(at, "运行批量筛选")
+
+    screened = at.session_state.get("ria_screen_candidates") or []
+    assert len(screened) >= 2
+    by_id = {c["candidate_id"]: c for c in screened}
+    assert site_a_id in by_id
+    # 点位 A 保留其自身 snapshot.extra["field_audit"]（触发红线）
+    assert "PROPERTY_COMPLIANCE_BLOCK" in [r.code for r in by_id[site_a_id]["risks"]]
+    # 其他候选点（如社区店）不得被点位 A 的 field_audit 污染
+    others = [c for cid, c in by_id.items() if cid != site_a_id]
+    assert others
+    for other in others:
+        assert other["revenue"].calibration != "field_audit"
+        assert "PROPERTY_COMPLIANCE_BLOCK" not in [r.code for r in other["risks"]]
+

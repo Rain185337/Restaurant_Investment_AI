@@ -1130,10 +1130,11 @@ def _resolve_lifecycle_info(
         from ria.revenue import channels as channels_mod
 
         category_key = None
-        if revenue is not None and isinstance(revenue.extra, Mapping):
-            category_key = revenue.extra.get("category_key")
-        if not category_key:
-            category_key = channels_mod.resolve_category_key(getattr(profile, "category", None))
+        if _is_seasonality_enabled(extras.get("seasonality")):
+            if revenue is not None and isinstance(revenue.extra, Mapping):
+                category_key = revenue.extra.get("category_key")
+            if not category_key:
+                category_key = channels_mod.resolve_category_key(getattr(profile, "category", None))
         result = simulate_lifecycle_cashflow(calc, params, category_key=category_key)
         return result if result.get("enabled") else None
     except Exception:
@@ -1346,6 +1347,8 @@ def _risk_contract_lifecycle(
         renov_months = _rule_num(franchise_rules, "renovation_cost_profit_months_warn", 4.0)
         deposit_non_refund = bool(fr.get("deposit_non_refundable"))
         deposit = float(fr.get("franchise_deposit") or 0.0)
+        if deposit <= 0:
+            deposit = float(params.franchise_deposit or 0.0)
         deposit_months_warn = _rule_num(
             franchise_rules, "non_refundable_deposit_months_warn", 2.0
         )

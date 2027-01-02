@@ -859,12 +859,15 @@ def lifecycle_for(
 ) -> dict[str, Any]:
     """P2-2 测算页/报告共用的租约与加盟合同生命周期模拟（未启用时返回 enabled=False）。"""
     from ria.calc.lifecycle import simulate_lifecycle_cashflow
+    from ria.report.risks import _is_seasonality_enabled
 
+    extras = params.extras if isinstance(params.extras, Mapping) else {}
     category_key = None
-    if est is not None and isinstance(getattr(est, "extra", None), Mapping):
-        category_key = est.extra.get("category_key")
-    if not category_key and profile is not None and getattr(profile, "category", None):
-        category_key = _category_key(profile)
+    if _is_seasonality_enabled(extras.get("seasonality")):
+        if est is not None and isinstance(getattr(est, "extra", None), Mapping):
+            category_key = est.extra.get("category_key")
+        if not category_key and profile is not None and getattr(profile, "category", None):
+            category_key = _category_key(profile)
     return simulate_lifecycle_cashflow(calc, params, category_key=category_key)
 
 

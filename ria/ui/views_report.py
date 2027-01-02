@@ -64,7 +64,11 @@ def _cb_build_report() -> None:
             if choice != _CURRENT and version is not None:
                 actuals = flows.plan_service().list_actuals(version_id=version.version_id)
                 if actuals:
-                    actuals_review = flows.actuals_review_for(version, actuals)
+                    actuals_review = flows.actuals_review_for(
+                        version,
+                        actuals,
+                        confirmed_empirical=bool(st.session_state.get("hist_empirical_confirm")),
+                    )
         except Exception:
             actuals_review = None
         report = flows.build_report_for_version(

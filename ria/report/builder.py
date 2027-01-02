@@ -1345,8 +1345,8 @@ def _build_lifecycle_section(
         [
             "生命周期真实回本 / 租期覆盖比",
             (
-                (f"{float(payback):.2f} 个月" if payback is not None else f"{int(lifecycle.get('lease_term_months') or 0)} 个月内不可回本")
-                + f" / {float(ratio):.2f}" if ratio is not None else " / —"
+                (f"{float(payback):.2f} 个月" if payback is not None else f"{term} 个月内不可回本")
+                + (f" / {float(ratio):.2f}" if ratio is not None else " / —")
             ),
             tag,
         ],
@@ -1651,6 +1651,7 @@ def _build_comparison_section(
 def _ranking_from_comparison(
     comparisons: ComparisonResult,
     profile: Optional[UserProfile],
+    config: Optional[Mapping[str, Any]] = None,
 ) -> Optional[Mapping[str, Any]]:
     """从多版本对比（>=2 列）构造简化的候选排序（仅用于报告摘要展示）。
 
@@ -1702,16 +1703,17 @@ def _ranking_from_comparison(
                 monthly_total_cost=0.0,
                 payback_months=payback_val,
             )
+            is_unrecoverable = payback_val is None or (profit_val is not None and profit_val <= 0)
             candidates.append(
                 {
                     "candidate_id": col.id or f"col-{idx + 1}",
                     "label": col.label or col.plan_name or col.id or f"候选 {idx + 1}",
                     "profile": profile or UserProfile(),
                     "calc": calc,
-                    "gate": {"gate_status": "blue_verify_first"},
+                    "gate": {"gate_status": "red_blocked" if is_unrecoverable else "blue_verify_first"},
                 }
             )
-        ranked = rank_candidates(candidates, profile, config={"site_ranking": {}})
+        ranked = rank_candidates(candidates, profile, config=config)
         ranked = dict(ranked)
         ranked["derived_from_comparison"] = True
         ranked["disclaimer"] = (
@@ -1885,7 +1887,7 @@ def _build_actuals_review_section(
         ["恒等式闭合残差", f"{float(latest.get('identity_residual') or 0):.6f} 元", tag],
     ]
     tables = [
-        _table("投后实绩复盘摘要（P2-3）", ["指标", "预测 / 实绩", "来源"], rows, note=str(latest.get("diagnosis") or "")),
+        _table("投后实绩复盘摘要（P2-3）", ["指标", "预测 / 实绩", "来源"], rows, note=soften_absolute_wording(str(latest.get("diagnosis") or ""))),
     ]
     comp_rows = [
         ["客流与营业天数", fmoney(latest.get("delta_customers")), tag],
@@ -2504,7 +2506,9 @@ def build_report(
     if params_extras_lc.get("lease_contract") or params_extras_lc.get("franchise_contract"):
         try:
             lifecycle_candidate = simulate_lifecycle_cashflow(
-                calc_obj, params, category_key=category_key
+                calc_obj,
+                params,
+                category_key=(category_key if season_active else None),
             )
             lifecycle_cashflow = lifecycle_candidate if lifecycle_candidate.get("enabled") else None
         except Exception:
@@ -2671,7 +2675,7 @@ def build_report(
         sections.append(comparison_section)
     ranking_to_show = site_ranking
     if not isinstance(ranking_to_show, Mapping) and comparisons_obj is not None:
-        ranking_to_show = _ranking_from_comparison(comparisons_obj, profile)
+        ranking_to_show = _ranking_from_comparison(comparisons_obj, profile, config=config)
     ranking_section = _build_ranking_section(ranking_to_show, index)
     if ranking_section is not None:
         sections.append(ranking_section)

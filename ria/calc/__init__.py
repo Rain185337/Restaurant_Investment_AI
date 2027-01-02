@@ -10,6 +10,7 @@
 - ``make_legacy_params() -> CostParams``（旧 API 基线默认参数）
 - ``simulate_cashflow_timeline(...)``（P1-1 淡旺季 + 爬坡逐月现金流时间轴）
 - ``run_monte_carlo(...)``（P1-2 纯标准库确定性蒙特卡洛模拟）
+- ``simulate_lifecycle_cashflow(...)``（P2-2 租约与加盟合同生命周期 NPV / IRR）
 """
 from __future__ import annotations
 
@@ -22,6 +23,14 @@ from ria.calc.defaults import (
 )
 from ria.calc.cashflow import simulate_cashflow_timeline, validate_seasonality_curve
 from ria.calc.engine import PAYBACK_HORIZON_MONTHS, SCENARIO_LABELS, compute
+from ria.calc.lifecycle import (
+    CONTRACT_RULES_PATH,
+    DEFAULT_CONTRACT_RULES,
+    load_contract_rules_config,
+    normalize_franchise_contract,
+    normalize_lease_contract,
+    simulate_lifecycle_cashflow,
+)
 from ria.calc.montecarlo import run_monte_carlo, sample_quantile
 from ria.calc.validation import (
     LEVELS,
@@ -51,4 +60,10 @@ __all__ = [
     "validate_seasonality_curve",
     "run_monte_carlo",
     "sample_quantile",
+    "CONTRACT_RULES_PATH",
+    "DEFAULT_CONTRACT_RULES",
+    "load_contract_rules_config",
+    "normalize_lease_contract",
+    "normalize_franchise_contract",
+    "simulate_lifecycle_cashflow",
 ]

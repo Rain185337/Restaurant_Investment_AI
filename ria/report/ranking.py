@@ -403,8 +403,11 @@ def score_candidate(
     crunch_prob: float
     mc_available = bool(mc and mc.get("n_trials"))
     if mc_available:
-        payback_value = _as_float(mc.get("payback_overall_p50"))
-        if payback_value is None:
+        # 若蒙特卡洛明确给出全样本无条件分位键（含显式 None，表示 ≥50% 不可回本），
+        # 严格采用该值，不回退到仅可回本子样本 payback_p50 或静态回本（防幸存者偏差）。
+        if "payback_overall_p50" in mc:
+            payback_value = _as_float(mc.get("payback_overall_p50"))
+        else:
             payback_value = _as_float(mc.get("payback_p50"))
         lp = _as_float(mc.get("first_year_loss_prob"))
         cp = _as_float(mc.get("cash_crunch_prob"))
@@ -428,8 +431,6 @@ def score_candidate(
             crunch_prob = 0.5
         else:
             crunch_prob = 0.0
-    if payback_value is None:
-        payback_value = _as_float(calc_obj.payback_months)
     max_affordable_rent = (
         _as_float(rev_info.get("max_affordable_rent")) if isinstance(rev_info, Mapping) else None
     )
@@ -465,9 +466,12 @@ def score_candidate(
     scoring_cfg = ranking_cfg["scoring"]
     # ---- 1) 回本效率 ----
     target_months = _payback_target(prof, full_cfg or {})
-    if payback_value is None or payback_value <= 0:
+    if payback_value is None or payback_value < 0:
         payback_score01 = 0.0
-        payback_raw_note = "不可回本或回本期为 0"
+        payback_raw_note = "不可回本"
+    elif payback_value == 0:
+        payback_score01 = 1.0
+        payback_raw_note = "无需初始投入（0 个月即时回本）"
     else:
         payback_score01 = _clamp01(target_months / float(payback_value))
         payback_raw_note = f"回本 {float(payback_value):.2f} 个月 vs 目标 {target_months:.0f} 个月"
@@ -569,7 +573,7 @@ def score_candidate(
 
     # ---- 扣分项与谈判筹码 ----
     deductions: list[str] = []
-    if payback_value is None or payback_value <= 0:
+    if payback_value is None or payback_value < 0:
         deductions.append(f"回本效率：{payback_raw_note}，该项得 0 分")
     elif payback_score01 < 0.999:
         deductions.append(

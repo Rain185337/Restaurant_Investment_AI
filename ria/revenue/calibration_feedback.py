@@ -244,7 +244,8 @@ def attribute_profit_variance(
     delta_aov = (q1 * d1) * (p1 - p0) * (1.0 - v0)
     delta_variable_cost_rate = -r1 * (v1 - v0)
     delta_fixed_cost = -(f1 - f0)
-    delta_revenue_structure = (r1 - q1 * p1 * d1) * (1.0 - v0)
+    # 营收结构项 = 实绩非(Q×P×d)差额 − 预测基线非(Q×P×d)差额（双渠道下实绩==预测时结构项精确为 0）
+    delta_revenue_structure = ((r1 - q1 * p1 * d1) - (r0 - q0 * p0 * d0)) * (1.0 - v0)
     base_sum = (
         delta_customers
         + delta_aov

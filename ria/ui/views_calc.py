@@ -234,11 +234,20 @@ def _cb_run_screening() -> None:
                         "避免批量筛选重复消耗调用积分。",
                     )
                     return
-            par = copy.deepcopy(base_params)
+            # 剥离单点专属的 field_audit（当前点位的踩点数据保留在其自身 snapshot.extra["field_audit"] 中），
+            # 防止点位 A 的实地踩点硬伤/实测客流通过 base_params 污染点位 B/C。
+            par = flows.apply_field_audit_to_params(copy.deepcopy(base_params), None)
             if site.type:
                 par.store_type = site.type
             candidate_items.append((snap, par))
-        result = flows.screen_sites(candidate_items, profile)
+        ref_store = None
+        if st.session_state.get("calc_use_ref"):
+            ref_store = flows.make_reference_store(
+                st.session_state.get("calc_ref_customers", 0.0),
+                st.session_state.get("calc_ref_index", 0.0),
+                st.session_state.get("calc_ref_aov", 0.0),
+            )
+        result = flows.screen_sites(candidate_items, profile, reference_store=ref_store)
     except RiaValidationError as exc:
         widgets.push_flash("error", f"多候选点位批量筛选失败：{exc}")
         return
@@ -1006,7 +1015,7 @@ def render() -> None:
             )
         with lrow2[1]:
             lease_property_fee = widgets.number_input(
-                "独立物业费（元/月，免租期照付）", "calc_lease_property_fee",
+                "独立物业费（元/月）", "calc_lease_property_fee",
                 float(lc_defaults.get("property_fee_per_month", 0.0)),
                 min_value=0.0, step=100.0, format="%.0f",
             )

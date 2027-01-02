@@ -401,79 +401,77 @@ def _npv(cashflows: Sequence[float], rate: float) -> float:
     base = 1.0 + rate
     factor = 1.0
     for cf in cashflows:
-        total += float(cf) / factor
+        if base > 1.0 and factor > 1e300:
+            # 高正折现率下远期折现因子趋于无穷大，后续项贡献为 0，避免溢出
+            break
+        if factor == 0.0 or not math.isfinite(factor):
+            return float("nan")
+        term = float(cf) / factor
+        if not math.isfinite(term) or not math.isfinite(total + term):
+            return float("nan")
+        total += term
         factor *= base
     return total
 
 
+def _npv_finite(cashflows: Sequence[float], rate: float) -> Optional[float]:
+    val = _npv(cashflows, rate)
+    return val if math.isfinite(val) else None
+
+
 def _solve_irr_monthly(cashflows: Sequence[float]) -> Optional[float]:
-    """纯标准库二分法求月 IRR；现金流全负/全正或无实根时返回 None。"""
+    """纯标准库二分法求月 IRR；现金流全负/全正或无实根时返回 None。
+
+    按 ``npv(0)`` 的符号优先沿对应半轴渐进寻找变号区间，避免长租期（如 84~600 个月）
+    先算 ``-0.9999`` 导致 ``(1+r)^t`` 下溢为 0 而误返回 None。
+    """
     flows = [float(cf) for cf in cashflows]
     if len(flows) < 2:
         return None
-    has_pos = any(cf > 0 for cf in flows)
-    has_neg = any(cf < 0 for cf in flows)
-    if not (has_pos and has_neg):
+    if not (any(cf > 0 for cf in flows) and any(cf < 0 for cf in flows)):
         return None
-    # 去掉末尾连续 0 不影响结果；初始净现值为 0 视为 IRR=0
-    try:
-        f0 = _npv(flows, 0.0)
-    except Exception:
+    f0 = _npv_finite(flows, 0.0)
+    if f0 is None:
         return None
     if abs(f0) < 1e-12:
         return 0.0
 
-    def bracket() -> Optional[tuple[float, float]]:
-        lo = -0.9999
-        try:
-            flo = _npv(flows, lo)
-        except Exception:
-            return None
-        if not math.isfinite(flo):
-            return None
-        if flo == 0.0:
-            return lo, lo
-        # 常见区间优先 [ -0.9999, 1.0 ]，再尝试放大上限
-        hi_candidates = (1.0, 10.0, 100.0, 1000.0)
-        prev_hi = 0.0
-        prev_f = f0
-        if (flo > 0) != (f0 > 0):
-            return lo, 0.0
-        for hi in hi_candidates:
-            try:
-                fhi = _npv(flows, hi)
-            except Exception:
-                continue
-            if not math.isfinite(fhi):
-                continue
-            if abs(fhi) < 1e-12:
-                return hi, hi
-            if (fhi > 0) != (prev_f > 0):
-                return prev_hi, hi
-            prev_hi, prev_f = hi, fhi
+    pos_grid = (0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 20.0, 100.0, 1000.0)
+    neg_grid = (-0.01, -0.05, -0.1, -0.2, -0.4, -0.6, -0.8, -0.9, -0.95, -0.99, -0.999, -0.9999)
+
+    def _find_bracket(grid: Sequence[float]) -> Optional[tuple[float, float, float, float]]:
+        prev_r, prev_f = 0.0, f0
+        for r in grid:
+            fr = _npv_finite(flows, r)
+            if fr is None:
+                break
+            if abs(fr) < 1e-12:
+                return r, r, fr, fr
+            if (fr > 0) != (prev_f > 0):
+                return (r, prev_r, fr, prev_f) if r < prev_r else (prev_r, r, prev_f, fr)
+            prev_r, prev_f = r, fr
         return None
 
-    br = bracket()
+    # 常规投资（首期流出 < 0、后续流入）：f0 > 0 时 IRR > 0，f0 < 0 时 IRR < 0；
+    # 若优先方向无变号（如非典型现金流），再尝试另一方向。
+    first_grid, second_grid = (pos_grid, neg_grid) if f0 > 0 else (neg_grid, pos_grid)
+    br = _find_bracket(first_grid) or _find_bracket(second_grid)
     if br is None:
         return None
-    lo, hi = br
+    lo, hi, flo, _fhi = br
     if lo == hi:
         return lo
-    flo = _npv(flows, lo)
-    fhi = _npv(flows, hi)
-    if not (math.isfinite(flo) and math.isfinite(fhi)):
-        return None
     for _ in range(200):
         mid = (lo + hi) / 2.0
-        fmid = _npv(flows, mid)
-        if not math.isfinite(fmid):
+        fmid = _npv_finite(flows, mid)
+        if fmid is None:
             return None
         if abs(fmid) < 1e-10 or abs(hi - lo) < 1e-12:
             return mid
         if (flo > 0) == (fmid > 0):
             lo, flo = mid, fmid
         else:
-            hi, fhi = mid, fmid
+            hi = mid
     return (lo + hi) / 2.0
 
 
@@ -512,6 +510,9 @@ def _resolve_season_curve(
         return curve, "explicit"
     extras = params.extras if isinstance(params.extras, Mapping) else {}
     season_cfg = extras.get("seasonality") if isinstance(extras.get("seasonality"), Mapping) else None
+    if isinstance(season_cfg, Mapping) and season_cfg.get("enabled") is not None:
+        if not _as_bool(season_cfg.get("enabled"), True):
+            return [1.0] * 12, "default(no_seasonality)"
     if isinstance(season_cfg, Mapping) and isinstance(season_cfg.get("curve"), (list, tuple)):
         try:
             from ria.calc.cashflow import validate_seasonality_curve
@@ -533,20 +534,6 @@ def _resolve_season_curve(
         except Exception:
             pass
     return [1.0] * 12, "default(no_seasonality)"
-
-
-def _merge_lease_franchise(lease: Mapping[str, Any], franchise: Mapping[str, Any], key: str, *, lease_first: bool = True) -> Any:
-    lv = lease.get(key)
-    fv = franchise.get(key)
-    if lease_first:
-        if isinstance(lv, (int, float)) and float(lv) > 0:
-            return lv
-        if isinstance(fv, (int, float)) and float(fv) > 0:
-            return fv
-        return lv if lv is not None else fv
-    if isinstance(fv, (int, float)) and float(fv) > 0:
-        return fv
-    return lv if lv is not None else fv
 
 
 def simulate_lifecycle_cashflow(
@@ -600,23 +587,22 @@ def simulate_lifecycle_cashflow(
     property_fee = float(lease["property_fee_per_month"])
     covers_property = bool(lease["rent_free_covers_property"])
     refundable = bool(lease["deposit_refundable_at_end"])
-    annual_renewal_fee = float(
-        _merge_lease_franchise(lease, franchise, "annual_renewal_fee", lease_first=True) or 0.0
-    )
-    renovation_cycle = int(
-        _merge_lease_franchise(
-            lease, franchise, "mandatory_renovation_cycle_months", lease_first=True
-        )
-        or 0
-    )
-    renovation_cost = float(
-        _merge_lease_franchise(lease, franchise, "renovation_cost", lease_first=True) or 0.0
-    )
-    # 翻新周期与翻新成本需同时存在才生效；否则取有周期/成本的一方
-    if renovation_cycle <= 0:
-        renovation_cost = 0.0
-    if renovation_cost <= 0:
-        renovation_cycle = 0
+    # 租约年度续约费与加盟年度管理费同时存在时累加计提，避免漏扣一方
+    lease_renewal = float(lease.get("annual_renewal_fee") or 0.0) if lease_active else 0.0
+    franchise_renewal = float(franchise.get("annual_renewal_fee") or 0.0) if franchise_active else 0.0
+    annual_renewal_fee = lease_renewal + franchise_renewal
+    # 租约翻新与加盟翻新按各自独立周期与成本触发（周期与成本须同时 > 0），避免跨合同错配
+    renovation_schedules: list[tuple[int, float]] = []
+    if lease_active:
+        l_cyc = int(lease.get("mandatory_renovation_cycle_months") or 0)
+        l_cost = float(lease.get("renovation_cost") or 0.0)
+        if l_cyc > 0 and l_cost > 0:
+            renovation_schedules.append((l_cyc, l_cost))
+    if franchise_active:
+        f_cyc = int(franchise.get("mandatory_renovation_cycle_months") or 0)
+        f_cost = float(franchise.get("renovation_cost") or 0.0)
+        if f_cyc > 0 and f_cost > 0:
+            renovation_schedules.append((f_cyc, f_cost))
     markup = float(franchise.get("supply_chain_markup_pp") or 0.0) if franchise_active else 0.0
 
     raw_discount = discount_rate_annual
@@ -670,8 +656,10 @@ def simulate_lifecycle_cashflow(
 
     # ---- 开业前（t=0）----
     pre_open_rent_burn = max(0.0, pre_open_dec - rent_free) * base_rent
+    # covers_property=True 表示「免租期同时免物业费」：仅免租期覆盖的月数免收物业费，
+    # 装修期超出免租期的月份仍需按月缴纳物业费；covers_property=False 则装修期全额缴纳。
     pre_open_property_burn = (
-        0.0
+        max(0.0, pre_open_dec - rent_free) * property_fee
         if covers_property
         else max(0.0, pre_open_dec) * property_fee
     )
@@ -693,20 +681,18 @@ def simulate_lifecycle_cashflow(
         fixed_base_rent = escalated_rent * (1.0 - free_fraction)
         pct_rent = revenue * pct_rate if pct_rate > 0 else 0.0
         topup = max(0.0, pct_rent - fixed_base_rent)
-        rent_charge = max(fixed_base_rent, pct_rent) + property_fee
+        month_property_fee = (
+            property_fee * (1.0 - free_fraction) if covers_property else property_fee
+        )
+        rent_charge = max(fixed_base_rent, pct_rent) + month_property_fee
         renewal_fee = (
             annual_renewal_fee
             if (m <= lease_term and annual_renewal_fee > 0 and m % 12 == 0)
             else 0.0
         )
         renovation = (
-            renovation_cost
-            if (
-                m <= lease_term
-                and renovation_cycle > 0
-                and renovation_cost > 0
-                and m % renovation_cycle == 0
-            )
+            sum(cost for cyc, cost in renovation_schedules if m % cyc == 0)
+            if (m <= lease_term and renovation_schedules)
             else 0.0
         )
         variable_cost = revenue * effective_variable_rate
@@ -727,7 +713,7 @@ def simulate_lifecycle_cashflow(
             "fixed_base_rent": round(fixed_base_rent, 2),
             "percentage_rent_topup": round(topup, 2),
             "rent_paid": round(rent_charge, 2),
-            "property_fee": round(property_fee, 2),
+            "property_fee": round(month_property_fee, 2),
             "annual_renewal_fee": round(renewal_fee, 2),
             "renovation_cost": round(renovation, 2),
             "variable_cost": round(variable_cost, 2),
