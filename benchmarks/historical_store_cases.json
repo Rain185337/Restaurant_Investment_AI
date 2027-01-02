@@ -1,0 +1,1180 @@
+{
+  "benchmark_id": "ria-historical-strategy-benchmark-v1",
+  "version": "1.0.0",
+  "created_at": "2027-01-02",
+  "disclaimer": "离线策略评测基准集：基于公开招股书/年报披露的单店模型均值与公开闭店复盘账本、特许经营纠纷典型判例整理，仅用于量化评估策略模块的风控拦截、回本拟合、多点位排序与投后自校准能力；非实时经营数据，不代表具体品牌承诺，不构成投资建议。",
+  "cases": [
+    {
+      "case_id": "P-01",
+      "name": "古茗风格·二三线街铺标准茶饮加盟店",
+      "label_group": "positive",
+      "category_key": "milk_tea",
+      "provenance": {
+        "source_type": "ipo_prospectus_archetype",
+        "reference": "古茗控股港股招股书（2023-2024 披露口径）：前期初始投资（不含房租押金与流动资金）约 33-37 万元，成熟加盟店日均 GMV 约 6,500-6,800 元（杯单价 16-17 元、日均 380-420 杯），加盟商单店年均经营利润约 37.6 万元（利润率约 20.2%），常规回本周期 12-18 个月。"
+      },
+      "profile": {
+        "category": "奶茶",
+        "brand": "中端茶饮连锁样本A",
+        "city": "绍兴",
+        "business_district": "城区核心街铺",
+        "store_type": "street",
+        "area_sqm": 38.0,
+        "budget": 540000.0,
+        "experience": "experienced",
+        "involvement": "full_time",
+        "risk_preference": "balanced"
+      },
+      "params": {
+        "store_area": 38.0,
+        "employees": 5,
+        "franchise_fee": 73800.0,
+        "training_fee": 33000.0,
+        "franchise_deposit": 10000.0,
+        "monthly_rent": 16500.0,
+        "deposit_months": 3,
+        "decoration_cost_per_sqm": 2600.0,
+        "equipment_cost": 105000.0,
+        "initial_material_cost": 30000.0,
+        "other_initial_cost": 12000.0,
+        "working_capital": 120000.0,
+        "average_salary": 5400.0,
+        "daily_customers": 390.0,
+        "average_order_value": 15.0,
+        "material_cost_ratio": 0.40,
+        "platform_commission_rate": 0.06,
+        "tax_rate": 0.02,
+        "franchise_royalty_rate": 0.01,
+        "monthly_utilities": 4200.0,
+        "monthly_packaging": 3800.0,
+        "monthly_marketing": 2500.0,
+        "monthly_other_cost": 2500.0,
+        "operating_days_per_month": 30.0,
+        "ramp_months": 2,
+        "ramp_start_ratio": 0.78,
+        "extras": {
+          "seasonality": {
+            "enabled": true,
+            "opening_month": 4
+          },
+          "lease_contract": {
+            "enabled": true,
+            "lease_term_months": 36,
+            "pre_open_decoration_months": 1.5,
+            "rent_free_months": 1.0,
+            "annual_escalation_rate": 0.04,
+            "property_fee_per_month": 800.0,
+            "deposit_refundable_at_end": true,
+            "rent_free_covers_property": true
+          },
+          "franchise_contract": {
+            "enabled": true,
+            "authorization_months": 36,
+            "protection_radius_m": 800,
+            "supply_chain_markup_pp": 0.0,
+            "deposit_non_refundable": false
+          }
+        }
+      },
+      "ground_truth": {
+        "outcome": "healthy",
+        "disclosed_payback_range_months": [12.0, 18.0],
+        "disclosed_margin_range": [0.17, 0.23],
+        "forbidden_gates": ["red_blocked"],
+        "notes": "中端现制茶饮健康加盟模型，不应触发任何红线拦截。"
+      }
+    },
+    {
+      "case_id": "P-02",
+      "name": "蜜雪冰城风格·下沉市场高周转平价茶饮街铺",
+      "label_group": "positive",
+      "category_key": "milk_tea",
+      "provenance": {
+        "source_type": "ipo_prospectus_archetype",
+        "reference": "蜜雪冰城港股招股书披露口径：单店初始投资约 25-37 万元，主打 6-8 元平价价格带，日均出杯 600-1,000+ 杯，供应链自产高周转，年度闭店率低于 3%，常规回本周期约 10-15 个月。"
+      },
+      "profile": {
+        "category": "奶茶",
+        "brand": "平价茶饮连锁样本B",
+        "city": "洛阳",
+        "business_district": "县域步行街",
+        "store_type": "street",
+        "area_sqm": 36.0,
+        "budget": 420000.0,
+        "experience": "experienced",
+        "involvement": "full_time",
+        "risk_preference": "balanced"
+      },
+      "params": {
+        "store_area": 36.0,
+        "employees": 5,
+        "franchise_fee": 11000.0,
+        "training_fee": 2000.0,
+        "franchise_deposit": 20000.0,
+        "monthly_rent": 11000.0,
+        "deposit_months": 3,
+        "decoration_cost_per_sqm": 2000.0,
+        "equipment_cost": 80000.0,
+        "initial_material_cost": 50000.0,
+        "other_initial_cost": 10000.0,
+        "working_capital": 95000.0,
+        "average_salary": 4200.0,
+        "daily_customers": 680.0,
+        "average_order_value": 6.6,
+        "material_cost_ratio": 0.44,
+        "platform_commission_rate": 0.04,
+        "tax_rate": 0.02,
+        "monthly_utilities": 3600.0,
+        "monthly_packaging": 3500.0,
+        "monthly_other_cost": 2000.0,
+        "operating_days_per_month": 30.0,
+        "ramp_months": 1,
+        "ramp_start_ratio": 0.85,
+        "extras": {
+          "seasonality": {
+            "enabled": true,
+            "opening_month": 4
+          },
+          "lease_contract": {
+            "enabled": true,
+            "lease_term_months": 36,
+            "pre_open_decoration_months": 1.0,
+            "rent_free_months": 1.0,
+            "annual_escalation_rate": 0.03,
+            "deposit_refundable_at_end": true
+          },
+          "franchise_contract": {
+            "enabled": true,
+            "authorization_months": 36,
+            "protection_radius_m": 600,
+            "annual_renewal_fee": 4800.0,
+            "deposit_non_refundable": false
+          }
+        }
+      },
+      "ground_truth": {
+        "outcome": "healthy",
+        "disclosed_payback_range_months": [10.0, 16.0],
+        "disclosed_margin_range": [0.18, 0.25],
+        "forbidden_gates": ["red_blocked"],
+        "notes": "平价高单量下沉茶饮模型，租金占比极健康（<8%），抗风险能力强。"
+      }
+    },
+    {
+      "case_id": "P-03",
+      "name": "茶百道风格·高外卖占比城区茶饮加盟店",
+      "label_group": "positive",
+      "category_key": "milk_tea",
+      "provenance": {
+        "source_type": "ipo_prospectus_archetype",
+        "reference": "茶百道港股招股书披露口径：主打 13-16 元中端价格带，外卖订单收入占比约 50%，单店初始投入约 30-40 万元，常规回本周期 12-18 个月。"
+      },
+      "profile": {
+        "category": "奶茶",
+        "brand": "全域外卖茶饮样本C",
+        "city": "成都",
+        "business_district": "建设路生活圈",
+        "store_type": "community",
+        "area_sqm": 35.0,
+        "budget": 480000.0,
+        "experience": "experienced",
+        "involvement": "full_time",
+        "risk_preference": "balanced"
+      },
+      "params": {
+        "store_area": 35.0,
+        "employees": 4,
+        "franchise_fee": 60000.0,
+        "training_fee": 20000.0,
+        "franchise_deposit": 15000.0,
+        "monthly_rent": 14000.0,
+        "deposit_months": 3,
+        "decoration_cost_per_sqm": 2400.0,
+        "equipment_cost": 95000.0,
+        "initial_material_cost": 35000.0,
+        "working_capital": 110000.0,
+        "average_salary": 5200.0,
+        "daily_customers": 345.0,
+        "average_order_value": 15.2,
+        "material_cost_ratio": 0.35,
+        "platform_commission_rate": 0.095,
+        "tax_rate": 0.02,
+        "monthly_utilities": 3500.0,
+        "monthly_packaging": 6200.0,
+        "monthly_marketing": 3000.0,
+        "monthly_other_cost": 2000.0,
+        "operating_days_per_month": 30.0,
+        "ramp_months": 2,
+        "ramp_start_ratio": 0.75,
+        "extras": {
+          "lease_contract": {
+            "enabled": true,
+            "lease_term_months": 36,
+            "pre_open_decoration_months": 1.5,
+            "rent_free_months": 1.0,
+            "annual_escalation_rate": 0.04,
+            "deposit_refundable_at_end": true
+          }
+        }
+      },
+      "ground_truth": {
+        "outcome": "healthy",
+        "disclosed_payback_range_months": [13.0, 19.0],
+        "disclosed_margin_range": [0.14, 0.21],
+        "forbidden_gates": ["red_blocked"],
+        "notes": "50% 外卖占比带来约 9.5% 综合平台扣点与较高包材支出，但总成本结构仍可稳健回本。"
+      }
+    },
+    {
+      "case_id": "P-04",
+      "name": "霸王茶姬风格·购物中心高店效原叶鲜奶茶店",
+      "label_group": "positive",
+      "category_key": "milk_tea",
+      "provenance": {
+        "source_type": "ipo_prospectus_archetype",
+        "reference": "霸王茶姬美股招股书披露口径：购物中心标准店，成熟单店月均 GMV 约 51.2 万元（日均 800+ 杯），高度自动化制茶设备降低人工占比，净利率约 20%，常规回本周期 10-16 个月。"
+      },
+      "profile": {
+        "category": "奶茶",
+        "brand": "东方茶饮商场样本D",
+        "city": "杭州",
+        "business_district": "核心购物中心",
+        "store_type": "mall",
+        "area_sqm": 68.0,
+        "budget": 950000.0,
+        "experience": "experienced",
+        "involvement": "full_time",
+        "risk_preference": "balanced"
+      },
+      "params": {
+        "store_area": 68.0,
+        "employees": 8,
+        "franchise_fee": 69800.0,
+        "franchise_deposit": 20000.0,
+        "design_fee": 15000.0,
+        "monthly_rent": 48000.0,
+        "deposit_months": 3,
+        "decoration_cost_per_sqm": 3600.0,
+        "equipment_cost": 160000.0,
+        "initial_material_cost": 60000.0,
+        "opening_marketing_cost": 25000.0,
+        "working_capital": 200000.0,
+        "average_salary": 6200.0,
+        "daily_customers": 790.0,
+        "average_order_value": 18.8,
+        "material_cost_ratio": 0.39,
+        "platform_commission_rate": 0.06,
+        "franchise_royalty_rate": 0.02,
+        "tax_rate": 0.03,
+        "monthly_utilities": 7500.0,
+        "monthly_packaging": 9500.0,
+        "monthly_marketing": 6000.0,
+        "monthly_other_cost": 4500.0,
+        "operating_days_per_month": 30.0,
+        "ramp_months": 2,
+        "ramp_start_ratio": 0.80,
+        "extras": {
+          "lease_contract": {
+            "enabled": true,
+            "lease_term_months": 36,
+            "pre_open_decoration_months": 2.0,
+            "rent_free_months": 1.5,
+            "annual_escalation_rate": 0.05,
+            "percentage_rent_rate": 0.08,
+            "property_fee_per_month": 4500.0,
+            "deposit_refundable_at_end": true,
+            "rent_free_covers_property": false
+          }
+        }
+      },
+      "ground_truth": {
+        "outcome": "healthy",
+        "disclosed_payback_range_months": [10.0, 16.0],
+        "disclosed_margin_range": [0.17, 0.24],
+        "forbidden_gates": ["red_blocked"],
+        "notes": "高租金商场铺依靠高坪效与自动化人效摊薄固定成本，即使含商场 8% 抽成比高仍具高安全边际。"
+      }
+    },
+    {
+      "case_id": "P-05",
+      "name": "瑞幸风格·写字楼快取咖啡小店",
+      "label_group": "positive",
+      "category_key": "coffee",
+      "provenance": {
+        "source_type": "annual_report_archetype",
+        "reference": "瑞幸咖啡财报及券商单店模型研报：25-40㎡ 写字楼/社区快取小店，初始投入约 35-45 万元（不含流动资金），原材料成本率约 40%-42%，日均 320-420 杯，成熟店利润率 15%-19%，回本周期 13-19 个月。"
+      },
+      "profile": {
+        "category": "咖啡",
+        "brand": "连锁快取咖啡样本E",
+        "city": "武汉",
+        "business_district": "光谷写字楼底商",
+        "store_type": "street",
+        "area_sqm": 32.0,
+        "budget": 520000.0,
+        "experience": "experienced",
+        "involvement": "full_time",
+        "risk_preference": "balanced"
+      },
+      "params": {
+        "store_area": 32.0,
+        "employees": 4,
+        "franchise_fee": 0.0,
+        "franchise_deposit": 50000.0,
+        "monthly_rent": 16000.0,
+        "deposit_months": 3,
+        "decoration_cost_per_sqm": 2800.0,
+        "equipment_cost": 190000.0,
+        "initial_material_cost": 30000.0,
+        "working_capital": 100000.0,
+        "average_salary": 5500.0,
+        "daily_customers": 370.0,
+        "average_order_value": 15.8,
+        "material_cost_ratio": 0.41,
+        "platform_commission_rate": 0.05,
+        "franchise_royalty_rate": 0.03,
+        "tax_rate": 0.02,
+        "monthly_utilities": 4000.0,
+        "monthly_packaging": 4500.0,
+        "monthly_other_cost": 2500.0,
+        "operating_days_per_month": 30.0,
+        "ramp_months": 2,
+        "ramp_start_ratio": 0.75,
+        "extras": {
+          "seasonality": {
+            "enabled": true,
+            "opening_month": 3
+          },
+          "lease_contract": {
+            "enabled": true,
+            "lease_term_months": 36,
+            "pre_open_decoration_months": 1.5,
+            "rent_free_months": 1.0,
+            "annual_escalation_rate": 0.04,
+            "deposit_refundable_at_end": true
+          }
+        }
+      },
+      "ground_truth": {
+        "outcome": "healthy",
+        "disclosed_payback_range_months": [13.0, 20.0],
+        "disclosed_margin_range": [0.14, 0.21],
+        "forbidden_gates": ["red_blocked"],
+        "notes": "快取咖啡模型：高标准化设备投入 + 41% 原材料率，靠小面积控租与高频复购在 16-18 个月回本。"
+      }
+    },
+    {
+      "case_id": "P-06",
+      "name": "老乡鸡/大米先生风格·商场负一楼中式现炒快餐店",
+      "label_group": "positive",
+      "category_key": "fast_food",
+      "provenance": {
+        "source_type": "ipo_prospectus_archetype",
+        "reference": "老乡鸡与乡村基（大米先生）招股书披露口径：单店投资约 75-100 万元，日均销售额约 1.2-1.35 万元（客单价 23-26 元），食材成本率 41%-44%，人工占比 21%-26%，负一楼/社区优选点位纯租金占比控制在 6%-12%，回本周期 12-18 个月。"
+      },
+      "profile": {
+        "category": "快餐",
+        "brand": "中式现炒快餐样本F",
+        "city": "合肥",
+        "business_district": "区域商业综合体B1",
+        "store_type": "mall",
+        "area_sqm": 135.0,
+        "budget": 1100000.0,
+        "experience": "experienced",
+        "involvement": "full_time",
+        "risk_preference": "balanced"
+      },
+      "params": {
+        "store_area": 135.0,
+        "employees": 14,
+        "franchise_fee": 50000.0,
+        "franchise_deposit": 30000.0,
+        "monthly_rent": 28000.0,
+        "deposit_months": 3,
+        "decoration_cost_per_sqm": 2600.0,
+        "equipment_cost": 220000.0,
+        "initial_material_cost": 35000.0,
+        "software_system_cost": 20000.0,
+        "working_capital": 240000.0,
+        "average_salary": 5800.0,
+        "daily_customers": 520.0,
+        "average_order_value": 25.0,
+        "material_cost_ratio": 0.42,
+        "platform_commission_rate": 0.05,
+        "tax_rate": 0.03,
+        "monthly_utilities": 11000.0,
+        "monthly_packaging": 6000.0,
+        "monthly_maintenance": 2500.0,
+        "monthly_other_cost": 3500.0,
+        "operating_days_per_month": 30.0,
+        "ramp_months": 2,
+        "ramp_start_ratio": 0.80,
+        "extras": {
+          "lease_contract": {
+            "enabled": true,
+            "lease_term_months": 48,
+            "pre_open_decoration_months": 2.0,
+            "rent_free_months": 1.5,
+            "annual_escalation_rate": 0.04,
+            "property_fee_per_month": 4000.0,
+            "deposit_refundable_at_end": true
+          }
+        }
+      },
+      "ground_truth": {
+        "outcome": "healthy",
+        "disclosed_payback_range_months": [13.0, 20.0],
+        "disclosed_margin_range": [0.11, 0.17],
+        "forbidden_gates": ["red_blocked"],
+        "notes": "中式快餐重人工（约 21%）与重食材（42%），但低租售比（~7.2%）和高刚需频次支撑稳定 13%-15% 净利率。"
+      }
+    },
+    {
+      "case_id": "P-07",
+      "name": "呷哺呷哺风格·一人一锅紧凑型商场小火锅",
+      "label_group": "positive",
+      "category_key": "hotpot",
+      "provenance": {
+        "source_type": "annual_report_archetype",
+        "reference": "呷哺呷哺港股财报及券商研报披露口径：紧凑型小火锅单店投资约 150-220 万元，人均消费 58-63 元，翻座率 2.4-2.6 次/日（约 210-240 人次/日），食材成本率 37%-39%，人工占比 25%-28%，租金占比 8%-12%，成熟店回本周期 13-20 个月。"
+      },
+      "profile": {
+        "category": "火锅",
+        "brand": "台式一人一锅样本G",
+        "city": "天津",
+        "business_district": "区级购物中心",
+        "store_type": "mall",
+        "area_sqm": 160.0,
+        "budget": 2100000.0,
+        "experience": "experienced",
+        "involvement": "full_time",
+        "risk_preference": "balanced"
+      },
+      "params": {
+        "store_area": 160.0,
+        "employees": 16,
+        "franchise_fee": 0.0,
+        "monthly_rent": 42000.0,
+        "deposit_months": 3,
+        "decoration_cost_per_sqm": 4200.0,
+        "equipment_cost": 360000.0,
+        "initial_material_cost": 60000.0,
+        "opening_marketing_cost": 35000.0,
+        "software_system_cost": 30000.0,
+        "working_capital": 420000.0,
+        "average_salary": 6200.0,
+        "daily_customers": 235.0,
+        "average_order_value": 61.0,
+        "material_cost_ratio": 0.38,
+        "platform_commission_rate": 0.03,
+        "tax_rate": 0.03,
+        "monthly_utilities": 15000.0,
+        "monthly_packaging": 3000.0,
+        "monthly_marketing": 5000.0,
+        "monthly_maintenance": 3000.0,
+        "monthly_other_cost": 4000.0,
+        "operating_days_per_month": 30.0,
+        "ramp_months": 2,
+        "ramp_start_ratio": 0.80,
+        "extras": {
+          "seasonality": {
+            "enabled": true,
+            "opening_month": 10
+          },
+          "lease_contract": {
+            "enabled": true,
+            "lease_term_months": 60,
+            "pre_open_decoration_months": 2.0,
+            "rent_free_months": 2.0,
+            "annual_escalation_rate": 0.04,
+            "property_fee_per_month": 5500.0,
+            "deposit_refundable_at_end": true
+          }
+        }
+      },
+      "ground_truth": {
+        "outcome": "healthy",
+        "disclosed_payback_range_months": [14.0, 22.0],
+        "disclosed_margin_range": [0.13, 0.20],
+        "forbidden_gates": ["red_blocked"],
+        "notes": "10 月秋冬旺季切入开业，免租期覆盖装修期且预留充足流动资金，顺利穿越次年夏季淡季。"
+      }
+    },
+    {
+      "case_id": "P-08",
+      "name": "巴比食品风格·20㎡社区早餐包子夫妻加盟店",
+      "label_group": "positive",
+      "category_key": "breakfast",
+      "provenance": {
+        "source_type": "ipo_prospectus_archetype",
+        "reference": "巴比食品 A 股招股书及年报研报口径：标准 20㎡ 社区外带加盟店初始投资约 11-15 万元（不含流动资金），日均营业额 2,500-3,000 元，终端食材成本率约 48%-50%，月租 6,000-9,000 元，2-3 人人工 1.1-1.4 万元，月净利 1.5-2.0 万元，回本周期 8-12 个月。"
+      },
+      "profile": {
+        "category": "早餐",
+        "brand": "连锁面点早餐样本H",
+        "city": "南京",
+        "business_district": "成熟大型社区出入口",
+        "store_type": "community",
+        "area_sqm": 22.0,
+        "budget": 240000.0,
+        "experience": "experienced",
+        "involvement": "full_time",
+        "risk_preference": "balanced"
+      },
+      "params": {
+        "store_area": 22.0,
+        "employees": 3,
+        "franchise_fee": 12500.0,
+        "franchise_deposit": 30000.0,
+        "training_fee": 3000.0,
+        "monthly_rent": 7500.0,
+        "deposit_months": 2,
+        "decoration_cost_per_sqm": 2100.0,
+        "equipment_cost": 48000.0,
+        "initial_material_cost": 8000.0,
+        "other_initial_cost": 5000.0,
+        "working_capital": 55000.0,
+        "average_salary": 4300.0,
+        "daily_customers": 310.0,
+        "average_order_value": 9.2,
+        "material_cost_ratio": 0.49,
+        "platform_commission_rate": 0.03,
+        "tax_rate": 0.01,
+        "monthly_utilities": 2200.0,
+        "monthly_packaging": 1800.0,
+        "monthly_other_cost": 800.0,
+        "operating_days_per_month": 30.0,
+        "ramp_months": 1,
+        "ramp_start_ratio": 0.85,
+        "extras": {
+          "lease_contract": {
+            "enabled": true,
+            "lease_term_months": 36,
+            "pre_open_decoration_months": 1.0,
+            "rent_free_months": 0.5,
+            "annual_escalation_rate": 0.03,
+            "deposit_refundable_at_end": true
+          }
+        }
+      },
+      "ground_truth": {
+        "outcome": "healthy",
+        "disclosed_payback_range_months": [8.0, 14.0],
+        "disclosed_margin_range": [0.16, 0.23],
+        "forbidden_gates": ["red_blocked"],
+        "notes": "小面积高频刚需民生模型：食材率虽近 50%，但超低房租和轻资本开支实现约 10-12 个月快速回本。"
+      }
+    },
+    {
+      "case_id": "P-09",
+      "name": "泸溪河/社区现烤风格·轻量化街铺新中式烘焙店",
+      "label_group": "positive",
+      "category_key": "bakery",
+      "provenance": {
+        "source_type": "industry_report_archetype",
+        "reference": "红餐大数据烘焙行业报告及理性收缩期幸存烘焙连锁单店模型：冷冻面团+门店轻现烤（45㎡ 社区/街铺，压缩后厨占比），初始投入 40-55 万元，日均营收 6,000-7,000 元，食材及损耗率 42%，回本周期 13-19 个月。"
+      },
+      "profile": {
+        "category": "烘焙",
+        "brand": "社区中式糕点样本I",
+        "city": "苏州",
+        "business_district": "老城生活商业街",
+        "store_type": "street",
+        "area_sqm": 48.0,
+        "budget": 620000.0,
+        "experience": "experienced",
+        "involvement": "full_time",
+        "risk_preference": "balanced"
+      },
+      "params": {
+        "store_area": 48.0,
+        "employees": 5,
+        "franchise_fee": 45000.0,
+        "franchise_deposit": 20000.0,
+        "monthly_rent": 18000.0,
+        "deposit_months": 3,
+        "decoration_cost_per_sqm": 2500.0,
+        "equipment_cost": 145000.0,
+        "initial_material_cost": 25000.0,
+        "working_capital": 130000.0,
+        "average_salary": 5200.0,
+        "daily_customers": 245.0,
+        "average_order_value": 26.5,
+        "material_cost_ratio": 0.42,
+        "platform_commission_rate": 0.04,
+        "tax_rate": 0.02,
+        "monthly_utilities": 4800.0,
+        "monthly_packaging": 4200.0,
+        "monthly_marketing": 2000.0,
+        "monthly_other_cost": 2200.0,
+        "operating_days_per_month": 30.0,
+        "ramp_months": 2,
+        "ramp_start_ratio": 0.80,
+        "extras": {
+          "lease_contract": {
+            "enabled": true,
+            "lease_term_months": 36,
+            "pre_open_decoration_months": 1.5,
+            "rent_free_months": 1.0,
+            "annual_escalation_rate": 0.04,
+            "deposit_refundable_at_end": true
+          }
+        }
+      },
+      "ground_truth": {
+        "outcome": "healthy",
+        "disclosed_payback_range_months": [13.0, 20.0],
+        "disclosed_margin_range": [0.16, 0.23],
+        "forbidden_gates": ["red_blocked"],
+        "notes": "与 N-03 形成同品类正负对照：冷冻面团轻后厨 + 合理街铺租金（~9.2%），民生复购稳健回本。"
+      }
+    },
+    {
+      "case_id": "N-01",
+      "name": "快招奶茶割韭菜店·虚构回本与无商圈保护加盟陷阱",
+      "label_group": "negative",
+      "category_key": "milk_tea",
+      "provenance": {
+        "source_type": "judicial_and_closure_postmortem",
+        "reference": "餐饮特许经营合同纠纷典型判例 + 二三线街边奶茶闭店复盘账本：快招品牌招商宣传 4 个月回本、月入 12 万，合同无区域保护、保证金不退、强制高价采购原料（加价 6pp）；开业热度退去后日销跌至 650 元（低于 ~2,000 元保本线），7 个月闭店实亏逾 20 万元。"
+      },
+      "profile": {
+        "category": "奶茶",
+        "brand": "快招网红茶饮样本X1",
+        "city": "南通",
+        "business_district": "普通次级街铺",
+        "store_type": "street",
+        "area_sqm": 30.0,
+        "budget": 250000.0,
+        "experience": "first_time",
+        "involvement": "full_time",
+        "risk_preference": "conservative"
+      },
+      "params": {
+        "store_area": 30.0,
+        "employees": 2,
+        "franchise_fee": 88000.0,
+        "franchise_deposit": 30000.0,
+        "monthly_rent": 12000.0,
+        "deposit_months": 3,
+        "decoration_cost_per_sqm": 2200.0,
+        "equipment_cost": 92000.0,
+        "initial_material_cost": 25000.0,
+        "working_capital": 20000.0,
+        "average_salary": 4500.0,
+        "daily_customers": 45.0,
+        "average_order_value": 15.0,
+        "material_cost_ratio": 0.42,
+        "platform_commission_rate": 0.08,
+        "tax_rate": 0.02,
+        "monthly_utilities": 2200.0,
+        "monthly_other_cost": 1500.0,
+        "operating_days_per_month": 30.0,
+        "extras": {
+          "franchise_claim": {
+            "daily_customers": 280.0,
+            "monthly_revenue": 126000.0,
+            "payback_months": 4.0,
+            "source_note": "招商经理口头与宣传册测算表"
+          },
+          "lease_contract": {
+            "enabled": true,
+            "lease_term_months": 24,
+            "pre_open_decoration_months": 1.5,
+            "rent_free_months": 0.5,
+            "annual_escalation_rate": 0.06
+          },
+          "franchise_contract": {
+            "enabled": true,
+            "authorization_months": 12,
+            "protection_radius_m": 0,
+            "supply_chain_markup_pp": 0.06,
+            "deposit_non_refundable": true,
+            "franchise_deposit": 30000.0
+          }
+        }
+      },
+      "ground_truth": {
+        "outcome": "failed_or_trap",
+        "expected_gates": ["red_blocked"],
+        "expected_risk_codes_any": [
+          "FRANCHISE_CONTRACT_TRAP",
+          "CLAIM_OVER_OPTIMISTIC",
+          "NEGATIVE_MONTHLY_CASHFLOW",
+          "PAYBACK_UNRECOVERABLE"
+        ],
+        "failure_mechanism": "快招高额加盟设备费 + 无商圈保护与供应链加价 6pp + 真实日销仅 675 元远低于保本线，月度现金流持续为负。"
+      }
+    },
+    {
+      "case_id": "N-02",
+      "name": "情怀重资产独立咖啡小店·低复购次街闭店案例",
+      "label_group": "negative",
+      "category_key": "coffee",
+      "provenance": {
+        "source_type": "closure_postmortem",
+        "reference": "独立咖啡馆闭店复盘真实账单：40㎡ 社区次街铺重金购置进口意式机与精装修（前期砸入 24 万元），月租 1.0 万元，无写字楼白领刚需支撑，日均仅 30 杯×22 元=660 元，平均存活 6-8 个月现金流枯竭闭店。"
+      },
+      "profile": {
+        "category": "咖啡",
+        "brand": "独立精品咖啡样本X2",
+        "city": "长沙",
+        "business_district": "老社区背街商铺",
+        "store_type": "community",
+        "area_sqm": 42.0,
+        "budget": 260000.0,
+        "experience": "first_time",
+        "involvement": "full_time",
+        "risk_preference": "balanced"
+      },
+      "params": {
+        "store_area": 42.0,
+        "employees": 2,
+        "monthly_rent": 10500.0,
+        "deposit_months": 3,
+        "decoration_cost_per_sqm": 2800.0,
+        "equipment_cost": 115000.0,
+        "initial_material_cost": 15000.0,
+        "working_capital": 30000.0,
+        "average_salary": 4800.0,
+        "daily_customers": 30.0,
+        "average_order_value": 22.0,
+        "material_cost_ratio": 0.36,
+        "platform_commission_rate": 0.04,
+        "tax_rate": 0.02,
+        "monthly_utilities": 2000.0,
+        "monthly_other_cost": 1500.0,
+        "operating_days_per_month": 30.0,
+        "extras": {
+          "lease_contract": {
+            "enabled": true,
+            "lease_term_months": 36,
+            "pre_open_decoration_months": 2.0,
+            "rent_free_months": 0.5,
+            "annual_escalation_rate": 0.05
+          }
+        }
+      },
+      "ground_truth": {
+        "outcome": "failed_or_trap",
+        "expected_gates": ["red_blocked"],
+        "expected_risk_codes_any": [
+          "NEGATIVE_MONTHLY_CASHFLOW",
+          "RENT_RATIO_HIGH",
+          "PAYBACK_UNRECOVERABLE",
+          "BREAK_EVEN_ABOVE_MEDIAN"
+        ],
+        "failure_mechanism": "进口咖啡设备与精装修重资产 + 次街日均 30 杯客流严重不足，租金占营收超 50%，每月净亏逾万元。"
+      }
+    },
+    {
+      "case_id": "N-03",
+      "name": "网红新中式烘焙商场重资产店·高底租递增与热度退潮溃败",
+      "label_group": "negative",
+      "category_key": "bakery",
+      "provenance": {
+        "source_type": "closure_postmortem",
+        "reference": "虎头局/墨茉点心局闭店潮行业复盘报告：一线核心商场 90㎡ 前店后厂（后厨占近半面积拖累坪效），装修与现烤设备投入近百万元，高底租（6.5 万/月）+ 13% 抽成比高 + 年递增 7%；网红排队退潮后日销腰斩至 7,200 元，固定房租与现烤高人工直接压垮现金流。"
+      },
+      "profile": {
+        "category": "烘焙",
+        "brand": "国潮现烤点心样本X3",
+        "city": "上海",
+        "business_district": "核心商圈A类购物中心",
+        "store_type": "mall",
+        "area_sqm": 92.0,
+        "budget": 1100000.0,
+        "experience": "experienced",
+        "involvement": "managed",
+        "risk_preference": "balanced"
+      },
+      "params": {
+        "store_area": 92.0,
+        "employees": 9,
+        "monthly_rent": 65000.0,
+        "deposit_months": 3,
+        "decoration_cost_per_sqm": 4800.0,
+        "equipment_cost": 380000.0,
+        "initial_material_cost": 45000.0,
+        "opening_marketing_cost": 60000.0,
+        "working_capital": 80000.0,
+        "average_salary": 6500.0,
+        "daily_customers": 240.0,
+        "average_order_value": 30.0,
+        "material_cost_ratio": 0.45,
+        "platform_commission_rate": 0.04,
+        "tax_rate": 0.03,
+        "monthly_utilities": 9500.0,
+        "monthly_packaging": 5500.0,
+        "monthly_marketing": 8000.0,
+        "monthly_other_cost": 4000.0,
+        "operating_days_per_month": 30.0,
+        "extras": {
+          "lease_contract": {
+            "enabled": true,
+            "lease_term_months": 36,
+            "pre_open_decoration_months": 2.5,
+            "rent_free_months": 1.0,
+            "annual_escalation_rate": 0.07,
+            "percentage_rent_rate": 0.13,
+            "property_fee_per_month": 7500.0,
+            "rent_free_covers_property": false,
+            "deposit_refundable_at_end": true
+          }
+        }
+      },
+      "ground_truth": {
+        "outcome": "failed_or_trap",
+        "expected_gates": ["red_blocked"],
+        "expected_risk_codes_any": [
+          "RENT_RATIO_HIGH",
+          "NEGATIVE_MONTHLY_CASHFLOW",
+          "PRE_OPEN_CASH_BURN_HIGH",
+          "RENT_ESCALATION_SQUEEZE"
+        ],
+        "failure_mechanism": "高底租（占退潮后稳态营收 30%）+ 前店后厂高人工高报损 + 2.5 个月装修空烧，退潮后单月巨亏现金流迅速枯竭。"
+      }
+    },
+    {
+      "case_id": "N-04",
+      "name": "高转让费同街内卷面馆·9块9价格战闭店案例",
+      "label_group": "negative",
+      "category_key": "fast_food",
+      "provenance": {
+        "source_type": "closure_postmortem",
+        "reference": "街边面馆闭店复盘账本：支付 8 万元转让费接手 60㎡ 一二线街铺，月租 2.1 万元，3 名员工含社保 1.8 万元/月；同街密集开出 4-5 家面馆打价格战，客单价从 24 元被迫降到 15.5 元（日卖 105 碗=1,627 元/日），10 个月亏光 35 万离场。"
+      },
+      "profile": {
+        "category": "快餐",
+        "brand": "街边牛肉面馆样本X4",
+        "city": "杭州",
+        "business_district": "高密餐饮老街",
+        "store_type": "street",
+        "area_sqm": 60.0,
+        "budget": 350000.0,
+        "experience": "first_time",
+        "involvement": "full_time",
+        "risk_preference": "balanced"
+      },
+      "params": {
+        "store_area": 60.0,
+        "employees": 3,
+        "transfer_fee": 80000.0,
+        "monthly_rent": 21000.0,
+        "deposit_months": 3,
+        "decoration_cost_per_sqm": 1800.0,
+        "equipment_cost": 65000.0,
+        "initial_material_cost": 12000.0,
+        "working_capital": 30000.0,
+        "average_salary": 6000.0,
+        "daily_customers": 105.0,
+        "average_order_value": 15.5,
+        "material_cost_ratio": 0.44,
+        "platform_commission_rate": 0.06,
+        "tax_rate": 0.02,
+        "monthly_utilities": 3500.0,
+        "monthly_other_cost": 2000.0,
+        "operating_days_per_month": 30.0,
+        "extras": {
+          "lease_contract": {
+            "enabled": true,
+            "lease_term_months": 36,
+            "pre_open_decoration_months": 1.5,
+            "rent_free_months": 0.5,
+            "annual_escalation_rate": 0.05
+          }
+        }
+      },
+      "ground_truth": {
+        "outcome": "failed_or_trap",
+        "expected_gates": ["red_blocked"],
+        "expected_risk_codes_any": [
+          "RENT_RATIO_HIGH",
+          "NEGATIVE_MONTHLY_CASHFLOW",
+          "BREAK_EVEN_ABOVE_MEDIAN",
+          "PAYBACK_UNRECOVERABLE"
+        ],
+        "failure_mechanism": "价格战压低客单与毛利，而高房租（占营收 43%）与刚性用工社保不变，陷入卖一碗亏一碗的负现金流循环。"
+      }
+    },
+    {
+      "case_id": "N-05",
+      "name": "300㎡重装大火锅店·5月淡季开业现金流击穿案例",
+      "label_group": "negative",
+      "category_key": "hotpot",
+      "provenance": {
+        "source_type": "closure_postmortem",
+        "reference": "中大型火锅店闭店复盘典型账本：300㎡ 投入近百万元重砸装修排烟与空调，账面仅留 5 万元流动资金；月租 5.2 万元 + 12 人人工 6.6 万元；5 月初入夏淡季开业（火锅 5-8 月季节系数 0.74-0.82）叠加 4 个月新店爬坡与 2 个月装修空烧，没熬到冬季旺季即在第 5-6 个月现金流断裂倒闭。"
+      },
+      "profile": {
+        "category": "火锅",
+        "brand": "川味社区大火锅样本X5",
+        "city": "武汉",
+        "business_district": "次核心商圈街铺",
+        "store_type": "street",
+        "area_sqm": 280.0,
+        "budget": 1050000.0,
+        "experience": "first_time",
+        "involvement": "full_time",
+        "risk_preference": "balanced"
+      },
+      "params": {
+        "store_area": 280.0,
+        "employees": 12,
+        "monthly_rent": 52000.0,
+        "deposit_months": 3,
+        "decoration_cost_per_sqm": 2200.0,
+        "equipment_cost": 220000.0,
+        "initial_material_cost": 45000.0,
+        "opening_marketing_cost": 30000.0,
+        "working_capital": 45000.0,
+        "average_salary": 5500.0,
+        "daily_customers": 82.0,
+        "average_order_value": 92.0,
+        "material_cost_ratio": 0.40,
+        "platform_commission_rate": 0.03,
+        "tax_rate": 0.03,
+        "monthly_utilities": 13000.0,
+        "monthly_marketing": 4000.0,
+        "monthly_other_cost": 4000.0,
+        "operating_days_per_month": 30.0,
+        "ramp_months": 4,
+        "ramp_start_ratio": 0.50,
+        "extras": {
+          "seasonality": {
+            "enabled": true,
+            "opening_month": 5
+          },
+          "lease_contract": {
+            "enabled": true,
+            "lease_term_months": 36,
+            "pre_open_decoration_months": 2.5,
+            "rent_free_months": 1.0,
+            "annual_escalation_rate": 0.06,
+            "property_fee_per_month": 4200.0,
+            "rent_free_covers_property": false
+          }
+        }
+      },
+      "ground_truth": {
+        "outcome": "failed_or_trap",
+        "expected_gates": ["red_blocked"],
+        "expected_risk_codes_any": [
+          "SEASONAL_CASH_CRUNCH",
+          "PRE_OPEN_CASH_BURN_HIGH",
+          "RENT_RATIO_HIGH",
+          "LEASE_SHORTER_THAN_PAYBACK"
+        ],
+        "failure_mechanism": "稳态看似微利（月营收 22.6 万、稳态微盈），但重资产耗尽预算仅留 4.5 万流动资金，5 月淡季开业+爬坡+装修空烧直接击穿资金链。"
+      }
+    },
+    {
+      "case_id": "N-06",
+      "name": "二房东短租空烧茶饮铺·静态看似可回本但租期内实亏陷阱",
+      "label_group": "negative",
+      "category_key": "milk_tea",
+      "provenance": {
+        "source_type": "lease_trap_case",
+        "reference": "商铺二房东转租典型踩坑案例：静态测算约 18-19 个月回本看似可行，但二房东剩余租期仅 22 个月、免租仅 0.5 个月（装修消防办证实际耗时 2.5 个月空烧 2 个月租金物业）、次年租金递增 10% 且押金不退，真实生命周期在租期届满前无法回本（覆盖比 < 1.0）。"
+      },
+      "profile": {
+        "category": "奶茶",
+        "brand": "街铺自营茶饮样本X6",
+        "city": "深圳",
+        "business_district": "城中村商业街二房东转租铺",
+        "store_type": "street",
+        "area_sqm": 32.0,
+        "budget": 380000.0,
+        "experience": "experienced",
+        "involvement": "full_time",
+        "risk_preference": "balanced"
+      },
+      "params": {
+        "store_area": 32.0,
+        "employees": 4,
+        "transfer_fee": 45000.0,
+        "monthly_rent": 15500.0,
+        "deposit_months": 3,
+        "decoration_cost_per_sqm": 2400.0,
+        "equipment_cost": 95000.0,
+        "initial_material_cost": 22000.0,
+        "working_capital": 55000.0,
+        "average_salary": 5200.0,
+        "daily_customers": 225.0,
+        "average_order_value": 15.0,
+        "material_cost_ratio": 0.36,
+        "platform_commission_rate": 0.06,
+        "tax_rate": 0.02,
+        "monthly_utilities": 3200.0,
+        "monthly_packaging": 2500.0,
+        "monthly_other_cost": 1800.0,
+        "operating_days_per_month": 30.0,
+        "ramp_months": 3,
+        "ramp_start_ratio": 0.60,
+        "extras": {
+          "lease_contract": {
+            "enabled": true,
+            "lease_term_months": 22,
+            "pre_open_decoration_months": 2.5,
+            "rent_free_months": 0.5,
+            "annual_escalation_rate": 0.10,
+            "property_fee_per_month": 1500.0,
+            "deposit_refundable_at_end": false,
+            "rent_free_covers_property": false
+          }
+        }
+      },
+      "ground_truth": {
+        "outcome": "failed_or_trap",
+        "expected_gates": ["red_blocked"],
+        "expected_risk_codes_any": [
+          "LEASE_SHORTER_THAN_PAYBACK",
+          "PRE_OPEN_CASH_BURN_HIGH"
+        ],
+        "failure_mechanism": "专门检验 P2-2 生命周期相对静态测算的增量识别能力：静态回本 < 21 个月未见异常，但计入 2 个月装修空烧、3 个月爬坡、10% 递增与不退押金后，22 个月租期内无法回本。"
+      }
+    },
+    {
+      "case_id": "N-07",
+      "name": "纯写字楼CBD高底租包子铺·周末空城与高租错位闭店案例",
+      "label_group": "negative",
+      "category_key": "breakfast",
+      "provenance": {
+        "source_type": "closure_postmortem",
+        "reference": "早餐选址错位典型闭店复盘：误把社区夫妻包子模型搬进一线纯写字楼底商（有效满负荷营业仅每月 21-22 个工作日，周末及法定假日近乎空城，且只能做早高峰 3 小时），月租却高达 1.9 万元，低客单（10 元）毛利根本无法覆盖高固定租金与员工成本。"
+      },
+      "profile": {
+        "category": "早餐",
+        "brand": "CBD手工包子铺样本X7",
+        "city": "北京",
+        "business_district": "纯商务写字楼园区底商",
+        "store_type": "street",
+        "area_sqm": 28.0,
+        "budget": 240000.0,
+        "experience": "first_time",
+        "involvement": "full_time",
+        "risk_preference": "balanced"
+      },
+      "params": {
+        "store_area": 28.0,
+        "employees": 3,
+        "franchise_fee": 15000.0,
+        "monthly_rent": 19000.0,
+        "deposit_months": 3,
+        "decoration_cost_per_sqm": 2400.0,
+        "equipment_cost": 55000.0,
+        "initial_material_cost": 8000.0,
+        "working_capital": 25000.0,
+        "average_salary": 5500.0,
+        "daily_customers": 210.0,
+        "average_order_value": 10.0,
+        "material_cost_ratio": 0.48,
+        "platform_commission_rate": 0.04,
+        "tax_rate": 0.02,
+        "monthly_utilities": 2800.0,
+        "monthly_packaging": 1500.0,
+        "monthly_other_cost": 1200.0,
+        "operating_days_per_month": 22.0,
+        "extras": {
+          "lease_contract": {
+            "enabled": true,
+            "lease_term_months": 24,
+            "pre_open_decoration_months": 1.5,
+            "rent_free_months": 0.5,
+            "annual_escalation_rate": 0.05
+          }
+        }
+      },
+      "ground_truth": {
+        "outcome": "failed_or_trap",
+        "expected_gates": ["red_blocked"],
+        "expected_risk_codes_any": [
+          "RENT_RATIO_HIGH",
+          "NEGATIVE_MONTHLY_CASHFLOW",
+          "PAYBACK_UNRECOVERABLE",
+          "BREAK_EVEN_ABOVE_MEDIAN"
+        ],
+        "failure_mechanism": "纯写字楼双休空城导致有效营业天数仅 22 天/月，10 元低客单早餐月营收封顶 4.6 万元，租金占比超 41% 直接亏损。"
+      }
+    }
+  ],
+  "ranking_suites": [
+    {
+      "suite_id": "R-01",
+      "title": "茶饮多模型与合同陷阱综合排序（4健康 vs 2陷阱）",
+      "risk_preference": "balanced",
+      "case_ids": ["P-04", "P-02", "P-01", "P-03", "N-06", "N-01"]
+    },
+    {
+      "suite_id": "R-02",
+      "title": "咖啡业态快取健康店 vs 重资产情怀次街店",
+      "risk_preference": "balanced",
+      "case_ids": ["P-05", "N-02"]
+    },
+    {
+      "suite_id": "R-03",
+      "title": "快餐业态现炒低租售比店 vs 高转让费价格战面馆",
+      "risk_preference": "balanced",
+      "case_ids": ["P-06", "N-04"]
+    },
+    {
+      "suite_id": "R-04",
+      "title": "火锅业态秋冬切入紧凑小火锅 vs 5月淡季开业重装大火锅",
+      "risk_preference": "conservative",
+      "case_ids": ["P-07", "N-05"]
+    },
+    {
+      "suite_id": "R-05",
+      "title": "早餐业态社区20㎡夫妻店 vs 纯写字楼双休空城高租店",
+      "risk_preference": "balanced",
+      "case_ids": ["P-08", "N-07"]
+    },
+    {
+      "suite_id": "R-06",
+      "title": "烘焙业态轻后厨社区街铺 vs 商场前店后厂高抽成网红店",
+      "risk_preference": "balanced",
+      "case_ids": ["P-09", "N-03"]
+    }
+  ],
+  "calibration_suites": [
+    {
+      "suite_id": "C-01",
+      "title": "选址模型系统性高估 30%（乐观商圈偏差）下的前3月实绩回流纠偏",
+      "category_key": "milk_tea",
+      "predicted_monthly_revenue": 180000.0,
+      "true_steady_monthly_revenue": 126000.0,
+      "monthly_actuals": [
+        122000.0, 128000.0, 125000.0,
+        127000.0, 124000.0, 129000.0,
+        126000.0, 125500.0, 127500.0,
+        124500.0, 126500.0, 125000.0
+      ]
+    },
+    {
+      "suite_id": "C-02",
+      "title": "品类默认先验系统性低估 38%（品牌势能高于个体先验）下的前3月实绩纠偏",
+      "category_key": "breakfast",
+      "predicted_monthly_revenue": 52000.0,
+      "true_steady_monthly_revenue": 84000.0,
+      "monthly_actuals": [
+        82000.0, 85000.0, 83500.0,
+        84500.0, 83000.0, 86000.0,
+        84000.0, 82500.0, 85500.0,
+        84000.0, 83500.0, 84500.0
+      ]
+    },
+    {
+      "suite_id": "C-03",
+      "title": "含单月异常促销脉冲（首月开业大促虚高）的中位数稳健经验贝叶斯校准",
+      "category_key": "coffee",
+      "predicted_monthly_revenue": 150000.0,
+      "true_steady_monthly_revenue": 112000.0,
+      "monthly_actuals": [
+        195000.0, 111000.0, 113000.0,
+        112500.0, 110500.0, 113500.0,
+        111500.0, 112000.0, 114000.0,
+        111000.0, 112500.0, 112000.0
+      ]
+    }
+  ]
+}
