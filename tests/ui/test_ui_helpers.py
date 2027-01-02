@@ -1,4 +1,4 @@
-"""T7 纯函数/流程辅助测试（不依赖 Streamlit 运行时）。"""
+"""ria.ui.display / ria.ui.flows 纯函数与流程辅助测试（不依赖 Streamlit 运行时）。"""
 from __future__ import annotations
 
 import os
@@ -9,12 +9,10 @@ import pytest
 from ria.agent.dialogue import confirm_fields
 from ria.contracts import (
     CostParams,
-    RangeValue,
     RiaValidationError,
-    TornadoItem,
     UserProfile,
 )
-from ria.ui import charts, display, flows
+from ria.ui import display, flows
 
 
 # ---------------------------------------------------------------------------
@@ -240,7 +238,7 @@ def test_validate_cost_params_chinese_error():
 
 
 # ---------------------------------------------------------------------------
-# 对比表 / 报告下载 / 图表
+# 对比表 / 报告下载
 # ---------------------------------------------------------------------------
 
 
@@ -277,50 +275,6 @@ def test_report_download_payload_chinese_filename(sample_report, sample_calc, sa
     assert fallback_name.startswith("开店投资分析报告_")
     assert "不构成投资建议" in fallback_md
     assert display.sanitize_filename_part("  ", default="未命名点位") == "未命名点位"
-
-
-def test_charts_use_chinese_axis_labels_and_split_tornado_units(
-    sample_snapshot, sample_calc, sample_params
-):
-    hourly = charts.hourly_traffic_figure(sample_snapshot)
-    assert hourly is not None
-    assert hourly.layout.xaxis.title.text == "小时（时）"
-    assert "相对指数" in hourly.layout.yaxis.title.text
-    assert "非人数" in hourly.layout.title.text
-
-    daily = charts.daily_traffic_figure(sample_snapshot)
-    assert daily is not None
-    assert daily.layout.xaxis.title.text == "日型"
-    assert "非人数" in daily.layout.title.text
-
-    age_items = display.distribution_items(display.age_distribution(sample_snapshot))
-    dist_fig = charts.distribution_figure(age_items, "年龄分布")
-    assert dist_fig is not None
-    assert dist_fig.layout.yaxis.title.text == "占比（%）"
-
-    scenario_fig = charts.scenario_profit_figure(sample_calc)
-    assert scenario_fig is not None
-    assert scenario_fig.layout.yaxis.title.text == "月净利（元/月）"
-
-    tornado_items = list(sample_calc.tornado) + [
-        TornadoItem(
-            factor="initial_investment",
-            factor_label="初始投入",
-            low_value=244000.0,
-            high_value=366000.0,
-            base_value=305000.0,
-            target_metric="payback_months",
-            low_target=14.2,
-            high_target=21.3,
-            base_target=17.8,
-            swing=7.1,
-        )
-    ]
-    figures = charts.tornado_figures(tornado_items)
-    titles = [title for title, _ in figures]
-    assert len(figures) == 2, "月净利（元/月）与回本周期（月）应分图展示"
-    assert any("月净利（元/月）" in t for t in titles)
-    assert any("回本周期（月）" in t for t in titles)
 
 
 def test_defaults_used_badge_and_zero_aov_validation(

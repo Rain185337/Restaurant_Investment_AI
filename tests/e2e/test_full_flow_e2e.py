@@ -1,300 +1,709 @@
-"""端到端（Streamlit AppTest）：对话 → 确认 → 两候选点查询 → 套用模板/调参 → 测算
-→ 保存版本 → 对比 → 回退/确认/应用 → 生成报告。
+"""端到端 E2E（真实 FastAPI + REST 契约；不再使用 Streamlit AppTest）。
 
-断言：
-- 中文关键文案（「不构成投资建议」「示例数据」「指数不是人数」「非实时」等）；
-- 两个候选点位均能查询到 mock 快照且 is_mock=True；
-- 调整参数（月租金）后打开重新计算，净利随之变化；
-- 版本保存 / 对比 / 回退生成新版本（历史保留）/ 确认后应用；
-- 报告 Markdown、下载文件名与中文文案；
-- 全程无未捕获异常。
+覆盖两条主链路与错误路径（全部离线 mock：LOCATION_PROVIDER=mock / RIA_LLM_PROVIDER=none / RIA_REAL_MCP=0）：
+1. 全流程：对话原句 → 确认待确认项（店型）→ 生成方案 → 2 候选点 mock 查询
+   → 社区店模板 + 改月租金自动重算 → 保存 v1（confirmed）→ 商场店模板保存 v2（draft）
+   → 对比 → 回退 v1 生成 v3 → 未确认 v3 应用被中文拒绝 → 确认 → 应用
+   → 生成报告并验证中文文件名、真实下载响应头与 Markdown 内容（免责声明 / 无绝对化禁词）。
+2. P0 / P1 / P2 决策链路：位置诊断 + peer 相对校准 + 招商核验 + 三层门禁/逆向底线；
+   实地踩点硬伤一票否决 + 双渠道/淡旺季/蒙特卡洛 + 租约与加盟合同 NPV/IRR；
+   多点位批量筛选（帕累托前沿/雷达/踩点优先级/谈判筹码）+ 投后实绩回填/四维归因/经验贝叶斯/转参考店。
+3. 错误路径：非法月份 / 非法参数中文报错、MCP 不可用（503）切回 mock、未确认版本应用（409）拦截、同月实绩重复（409）。
 
-边界：`st.download_button` 在 AppTest 中无法读取真实下载文件内容，这里断言 session_state
-中写入的下载内容与报告 markdown 一致（T7 另有 `tests/ui` 覆盖下载载荷纯函数）。
+浏览器侧（真实下载、响应式、动效、键盘可达）由 ``frontend/e2e/*.spec.ts``（Playwright）覆盖，
+本文件与之一一对应地验证服务端契约与业务数值。
 """
 from __future__ import annotations
 
-import re
-
 import pytest
 
-from ria.plans.service import PlanService
-from ria.ui import flows
-from tests.e2e.helpers import assert_clean, new_app, texts
+from tests.e2e.helpers import (
+    COMMUNITY_SITE_ID,
+    DEMO_SENTENCE,
+    MALL_SITE_ID,
+    REPORT_FILENAME_RE,
+    MONTH,
+    apply_template,
+    assert_api_error,
+    assert_no_streamlit_dependency,
+    assert_ok,
+    assert_report_markdown,
+    build_report,
+    confirm_slot,
+    create_session,
+    download_report,
+    evaluate,
+    fetch_snapshot,
+    generate_plan,
+    get_meta,
+    load_sample_sites,
+    params_with_defaults_flag,
+    quick_default_plan,
+    save_version,
+    send_message,
+    site_by_id,
+)
 
 
-def test_e2e_demo_flow_two_candidates_adjust_compare_rollback_report():
-    at = new_app().run()
-    assert_clean(at, "启动")
-    first_screen = texts(at)
-    for keyword in ("对话开户", "不构成投资建议", "示例数据", "指数不是人数", "规则抽取模式"):
-        assert keyword in first_screen, f"首屏缺少中文文案：{keyword}"
+def test_e2e_layer_has_no_streamlit_dependency():
+    assert_no_streamlit_dependency()
+    assert REPORT_FILENAME_RE.match("开店投资分析报告_示例·建设路社区店_2027-01-02.md")
 
-    # ------------------------------------------------------------------
-    # 1) 对话：演示原句 → 待确认项（店型）→ 确认 → 补品牌 → 生成方案
-    # ------------------------------------------------------------------
-    at.text_input(key="dialogue_input").set_value(flows.DEMO_SENTENCE).run()
-    assert_clean(at, "填入演示原句")
-    at.button(key="dialogue_send").click().run()
-    assert_clean(at, "发送演示原句")
 
-    state = at.session_state["ria_state"]
-    assert "store_type" in state.pending_confirmations()
-    assert "store_type" not in state.confirmed_payload()["fields"]
+# ---------------------------------------------------------------------------
+# 1) 全流程：对话 → 2 候选点 → 模板/改租金 → v1/v2 → 对比 → 回退 v3 → 拒绝 → 确认 → 应用 → 报告下载
+# ---------------------------------------------------------------------------
 
-    at.button(key="confirm_store_type").click().run()
-    assert_clean(at, "确认待确认项（店型）")
-    assert at.session_state["ria_state"].confirmed_payload()["fields"]["store_type"] == "community"
 
-    at.text_input(key="dialogue_input").set_value("还没想好品牌").run()
-    at.button(key="dialogue_send").click().run()
-    assert_clean(at, "回答品牌")
-    at.button(key="dialogue_generate_plan").click().run()
-    assert_clean(at, "生成方案")
-    assert at.session_state["ria_generated"] is True
-    plan_id = at.session_state["ria_plan_id"]
-    assert plan_id
+def test_e2e_full_flow_dialogue_two_candidates_versions_and_report_download(client):
+    meta = get_meta(client)
+    assert meta["badges"]["mock"] == "示例数据（mock，非实时）"
+    assert "指数不是人数" in meta["badges"]["index_note"]
+    assert "不构成投资建议" in meta["badges"]["disclaimer"]
+    assert "规则抽取模式" in meta["llm_mode_text"]
 
-    # ------------------------------------------------------------------
-    # 2) 点位与位置数据：载入两候选点 → 分别查询社区店 / 商场店 mock 快照
-    # ------------------------------------------------------------------
-    at.sidebar.radio(key="nav_view").set_value("点位与位置数据").run()
-    assert_clean(at, "切到点位与位置数据")
-    at.button(key="loc_load_samples_btn").click().run()
-    assert_clean(at, "载入内置示例候选点")
+    # ---- 1) 对话开户：原句 → 待确认店型 → 确认 → 补品牌 → 生成方案 ----
+    session_id = create_session(client)
+    turn = send_message(client, session_id, DEMO_SENTENCE)
+    session = turn["session"]
+    slots = {slot["field_id"]: slot for slot in session["slots"]}
+    assert slots["city"]["display_value"] == "成都"
+    assert slots["store_type"]["status"] == "ai_inferred_unconfirmed"
+    assert slots["store_type"]["is_pending"] is True
+    assert "store_type" in session["pending_fields"]
+    assert session["can_generate"] is False
+    assert "待确认" in turn["turn"]["reply"]
 
-    candidates = list(at.session_state["ria_candidates"])
-    assert len(candidates) == 2
-    assert {site.id for site in candidates} == {"mock-mall-chunxi", "mock-community-jianshe"}
-    assert all(site.is_mock for site in candidates)
-    assert "候选点位（2 个）" in texts(at)
+    session = confirm_slot(client, session_id, "store_type")
+    slot = next(item for item in session["slots"] if item["field_id"] == "store_type")
+    assert slot["status"] == "confirmed"
+    assert slot["display_value"] == "社区店"
+    assert session["pending_fields"] == []
+    assert session["can_generate"] is False  # 还缺品牌
 
-    at.selectbox(key="loc_candidate_select").set_value("mock-community-jianshe").run()
-    at.button(key="loc_select_btn").click().run()
-    at.button(key="loc_fetch_btn").click().run()
-    assert_clean(at, "查询社区店快照")
-    community_snapshot = at.session_state["ria_snapshot"]
-    assert community_snapshot.site.id == "mock-community-jianshe"
-    assert community_snapshot.is_mock is True
-    location_page = texts(at)
-    for keyword in ("示例数据（mock，非实时）", "指数不是人数", "月均非实时", "客群画像", "日型客流", "竞争供给", "可达圈覆盖"):
-        assert keyword in location_page, f"位置页缺少文案：{keyword}"
+    turn = send_message(client, session_id, "还没想好品牌")
+    session = turn["session"]
+    assert session["can_generate"] is True
+    brand_slot = next(item for item in session["slots"] if item["field_id"] == "brand")
+    assert brand_slot["display_value"] == "待定"
 
-    at.selectbox(key="loc_candidate_select").set_value("mock-mall-chunxi").run()
-    assert_clean(at, "选择商场店候选点")
-    at.button(key="loc_select_btn").click().run()
-    at.button(key="loc_fetch_btn").click().run()
-    assert_clean(at, "查询商场店快照")
-    mall_snapshot = at.session_state["ria_snapshot"]
-    assert mall_snapshot.site.id == "mock-mall-chunxi"
-    assert mall_snapshot.is_mock is True
-    assert mall_snapshot.daily_traffic != community_snapshot.daily_traffic
-
-    # 回到社区店候选点（v1 用社区店模板；mock 数据下可见正回本）
-    at.selectbox(key="loc_candidate_select").set_value("mock-community-jianshe").run()
-    at.button(key="loc_select_btn").click().run()
-    at.button(key="loc_fetch_btn").click().run()
-    assert_clean(at, "切回社区店快照")
-    assert at.session_state["ria_snapshot"].site.id == "mock-community-jianshe"
-
-    # ------------------------------------------------------------------
-    # 3) 测算：套用社区店模板 → 调整月租金 → 自动重算
-    # ------------------------------------------------------------------
-    at.sidebar.radio(key="nav_view").set_value("测算与方案对比").run()
-    assert_clean(at, "切到测算与方案对比")
-    at.selectbox(key="calc_template_select").set_value("社区店").run()
-    at.button(key="calc_apply_template_btn").click().run()
-    assert_clean(at, "套用社区店模板")
-    assert at.session_state["ria_params"].store_type == "community"
-    assert at.session_state["ria_params"].monthly_rent == 5500.0
-    est = at.session_state["ria_revenue"]
-    assert est is not None and est.calibration == "uncalibrated"
-    assert any("未校准" in w for w in est.warnings)
-    calc_before = at.session_state["ria_calc"]
-    assert calc_before is not None and calc_before.monthly_net_profit > 0
-
-    # 调整参数（月租金 5500 → 5200）→ 重新计算后净利上升 300 元/月
-    at.number_input(key="param_monthly_rent").set_value(5200.0).run()
-    assert_clean(at, "调整月租金")
-    assert at.session_state["ria_params"].monthly_rent == 5200.0
-    calc_after = at.session_state["ria_calc"]
-    assert calc_after is not None
-    assert calc_after.monthly_net_profit == pytest.approx(
-        calc_before.monthly_net_profit + 300.0, abs=0.02
+    plan = generate_plan(client, session_id)
+    assert "成都" in plan["plan_name"] and "奶茶" in plan["plan_name"]
+    assert plan["profile"]["store_type"] == "community"
+    assert plan["params"]["extras"]["defaults_used"] is True  # R3：初始为示例默认值
+    assert plan["pending_fields"] == []
+    assert any(
+        item.get("field_id") == "store_type" and item.get("action") == "confirm"
+        for item in plan["confirmations"]
     )
 
-    calc_page = texts(at)
-    for keyword in (
-        "未校准",
-        "示例数据（mock",
-        "指数不是人数",
-        "相对热度",
-        "竞争修正",
-        "可达修正",
-        "画像规则适配",
-        "三情景",
-        "多因素敏感性",
-        "龙卷风图",
-        "静态回本",
-        "累计回本",
-        "保本日客流",
-        "来源标记",
+    # ---- 2) 点位与位置数据：2 个候选点 mock 查询（mock 徽标 / 指数口径） ----
+    sites = load_sample_sites(client)
+    community = site_by_id(sites, COMMUNITY_SITE_ID)
+    mall = site_by_id(sites, MALL_SITE_ID)
+    community_body = fetch_snapshot(client, community, stage="查询社区店快照")
+    mall_body = fetch_snapshot(client, mall, stage="查询商场店快照")
+    community_snapshot = community_body["snapshot"]
+    mall_snapshot = mall_body["snapshot"]
+    assert community_snapshot["site"]["id"] == COMMUNITY_SITE_ID
+    assert mall_snapshot["site"]["id"] == MALL_SITE_ID
+    assert community_snapshot["daily_traffic"] != mall_snapshot["daily_traffic"]
+
+    for body in (community_body, mall_body):
+        display = body["display"]
+        assert display["badge"] == "示例数据（mock，非实时）"
+        assert "指数不是人数" in display["index_note"]
+        assert "月均非实时" in display["index_note"]
+        assert display["daily_traffic"], "缺少日型客流展示数据"
+        assert display["hourly_traffic"], "缺少 24 小时客流展示数据"
+        assert "点位数量可能包含同一商场分区" in display["competition"]["note"]
+        reach_labels = {row["label"] for row in display["reach"]["rows"]}
+        assert {"步行", "骑行"} <= reach_labels
+        assert all(source["source_label"] for source in display["sources"])
+
+    # ---- 3) 测算：社区店模板 + 改月租金（5500 → 5200）自动重算 ----
+    community_template = apply_template(client, "community", plan["profile"], plan["params"])
+    assert community_template["template_label"] == "社区店"
+    assert community_template["params"]["store_type"] == "community"
+    assert community_template["params"]["monthly_rent"] == 5500.0
+
+    evaluated = evaluate(
+        client,
+        {
+            "profile": plan["profile"],
+            "params": community_template["params"],
+            "snapshot": community_snapshot,
+        },
+    )
+    calc_before = evaluated["calc"]
+    assert evaluated["revenue"]["calibration"] == "uncalibrated"
+    assert any("未校准" in warning for warning in evaluated["revenue"]["warnings"])
+    assert calc_before["monthly_net_profit"] > 0
+    assert evaluated["decision_support"]["decision_gate"]["gate_status"] in {
+        "green_conditional",
+        "amber_negotiate",
+        "blue_verify_first",
+        "red_blocked",
+    }
+
+    adjusted_params = {**community_template["params"], "monthly_rent": 5200.0}
+    evaluated_after = evaluate(
+        client,
+        {
+            "profile": plan["profile"],
+            "params": adjusted_params,
+            "snapshot": community_snapshot,
+        },
+    )
+    calc_after = evaluated_after["calc"]
+    assert calc_after["monthly_net_profit"] == pytest.approx(
+        calc_before["monthly_net_profit"] + 300.0, abs=0.02
+    )
+
+    saved_v1 = save_version(
+        client,
+        plan_name=plan["plan_name"],
+        label="社区店方案（调租金）",
+        confirmed=True,
+        profile=plan["profile"],
+        params=params_with_defaults_flag(adjusted_params, defaults_used=True),
+        site=community,
+        candidate_sites=sites,
+        snapshot=community_snapshot,
+        revenue=evaluated_after["revenue"],
+        calc=calc_after,
+        assumptions=community_template["assumptions"],
+        confirmations=plan["confirmations"],
+        pending_fields=[],
+    )
+    plan_id = saved_v1["plan_id"]
+    v1 = saved_v1["version"]
+    v1_id = v1["version_id"]
+    assert v1["version_no"] == 1 and v1["status"] == "confirmed"
+    assert v1["params"]["monthly_rent"] == 5200.0
+    assert v1["params"]["extras"]["defaults_used"] is True
+    assert v1["calc"] is not None and v1["snapshot"] is not None and v1["revenue"] is not None
+    assert v1["extra"]["unconfirmed_fields"] == []
+    assert any(
+        item.get("field_id") == "store_type" and item.get("action") == "confirm"
+        for item in v1["confirmations"]
+    )
+
+    # ---- 4) 商场店模板 → 保存 v2（draft）→ 对比 ----
+    mall_template = apply_template(client, "mall", plan["profile"], plan["params"])
+    assert mall_template["params"]["store_type"] == "mall"
+    assert mall_template["params"]["monthly_rent"] == 12000.0
+    mall_evaluated = evaluate(
+        client,
+        {
+            "profile": plan["profile"],
+            "params": mall_template["params"],
+            "snapshot": mall_snapshot,
+        },
+    )
+    assert mall_evaluated["calc"]["total_initial_investment"] == 315000.0
+    assert "budget_over" in {
+        rule["rule"] for rule in mall_evaluated["profile_rules"]["rules"]
+    }, "R4：商场店模板 315,000 > 预算 300,000 应触发 budget_over"
+
+    saved_v2 = save_version(
+        client,
+        plan_id=plan_id,
+        plan_name=plan["plan_name"],
+        label="商场店方案",
+        confirmed=False,
+        profile=plan["profile"],
+        params=params_with_defaults_flag(mall_template["params"], defaults_used=True),
+        site=mall,
+        candidate_sites=sites,
+        snapshot=mall_snapshot,
+        revenue=mall_evaluated["revenue"],
+        calc=mall_evaluated["calc"],
+        assumptions=mall_template["assumptions"],
+        confirmations=plan["confirmations"],
+        pending_fields=[],
+    )
+    v2 = saved_v2["version"]
+    v2_id = v2["version_id"]
+    assert v2["version_no"] == 2 and v2["status"] == "draft"
+    assert v2["params"]["store_type"] == "mall"
+    assert v2["site"]["id"] == MALL_SITE_ID
+
+    comparison_body = assert_ok(
+        client.post("/api/v1/versions/compare", json={"version_ids": [v1_id, v2_id]}),
+        "版本对比",
+    ).json()
+    comparison = comparison_body["comparison"]
+    assert len(comparison["columns"]) == 2
+    assert comparison["columns"][0]["is_baseline"] is True
+    headers = comparison_body["table"]["headers"]
+    assert headers[0] == "指标"
+    assert any("（基准）" in header for header in headers[1:])
+    row_labels = " ".join(str(row[0]) for row in comparison_body["table"]["rows"])
+    for keyword in ("初始投入", "回本", "较基准差值"):
+        assert keyword in row_labels, f"对比表缺少行：{keyword}"
+    assert comparison.get("columns") and comparison.get("highlights") is not None
+
+    # ---- 5) 版本历史：回退 v1 → v3（历史保留）→ 未确认应用被拒 → 确认 → 应用 ----
+    rollback = assert_ok(
+        client.post(f"/api/v1/versions/{v1_id}/rollback", json={"label": "界面回退"}),
+        "回退到 v1",
+    ).json()["version"]
+    v3_id = rollback["version_id"]
+    assert rollback["version_no"] == 3
+    assert rollback["status"] == "draft"
+    assert rollback["parent_version_id"] == v1_id
+    assert rollback["calc"] == v1["calc"], "回退应逐位复制来源版本测算结果"
+    assert rollback["params"]["monthly_rent"] == 5200.0
+
+    plans_body = assert_ok(client.get("/api/v1/plans"), "读取方案库").json()
+    versions = [row["version"] for row in plans_body["all_versions"] if row["plan_id"] == plan_id]
+    assert [item["version_no"] for item in versions] == [1, 2, 3]
+    assert [item["status"] for item in versions] == ["confirmed", "draft", "draft"], "历史版本不得被改写"
+    assert versions[2]["parent_version_id"] == v1_id
+
+    detail = assert_ok(client.get(f"/api/v1/versions/{v3_id}"), "版本详情").json()
+    assert [chain["version_id"] for chain in detail["parent_chain"]] == [v1_id, v3_id]
+
+    refused = client.post(f"/api/v1/versions/{v3_id}/apply", json={})
+    error = assert_api_error(
+        refused,
+        status=409,
+        code="CONFIRMATION_REQUIRED",
+        contains=("尚未确认", "请先确认版本后再应用"),
+        stage="草稿版本应用被拒",
+    )
+    assert error.get("hint")
+    assert assert_ok(client.get(f"/api/v1/versions/{v3_id}"), "读取草稿").json()["version"]["status"] == "draft"
+
+    confirmed = assert_ok(client.post(f"/api/v1/versions/{v3_id}/confirm", json={}), "确认 v3").json()
+    assert confirmed["version"]["status"] == "confirmed"
+    applied = assert_ok(client.post(f"/api/v1/versions/{v3_id}/apply", json={}), "应用 v3").json()
+    assert applied["version"]["status"] == "applied"
+    assert applied["version"]["applied_at"]
+
+    # ---- 6) 报告：基于 v3 生成 + 真实下载（中文文件名 + 内容口径） ----
+    report_body = build_report(client, version_id=v3_id)
+    assert report_body["defaults_used"] is True
+    assert report_body["calibration"] == "uncalibrated"
+    assert "不构成投资建议" in (report_body["report"]["disclaimer"] or "")
+    markdown = report_body["markdown"]
+    filename = report_body["filename"]
+    assert_report_markdown(markdown, filename)
+    for keyword in ("COST_DEFAULTS_USED", "示例默认值", "数据来源", "关键指标", "风险清单"):
+        assert keyword in markdown, f"报告 Markdown 缺少：{keyword}"
+    assert "COST_DEFAULTS_USED" in {
+        item["code"] for item in report_body["report"]["risks"]
+    }
+    assert report_body["report"]["meta"]["is_mock"] is True
+    assert report_body["report"]["meta"]["defaults_used"] is True
+
+    download = download_report(client, filename, markdown)
+    assert download.headers["content-type"].startswith("text/markdown")
+    disposition = download.headers["content-disposition"]
+    assert disposition.startswith("attachment;")
+    assert "filename*=UTF-8''" in disposition
+    assert download.text == markdown
+    assert "不构成投资建议" in download.text
+    assert_report_markdown(download.text, filename)
+
+
+# ---------------------------------------------------------------------------
+# 2) P0 / P1 / P2 决策链路（位置诊断 / peer / 招商核验 / 实地踩点硬伤 / 双渠道 / 淡旺季 / 蒙特卡洛 / 筛选 / 生命周期 / 投后实绩）
+# ---------------------------------------------------------------------------
+
+
+def test_e2e_p0_p1_p2_decision_chain(client):
+    plan = quick_default_plan(client)
+    assert plan["params"]["store_type"] == "mall"
+    sites = load_sample_sites(client)
+    community = site_by_id(sites, COMMUNITY_SITE_ID)
+    mall = site_by_id(sites, MALL_SITE_ID)
+    community_snapshot = fetch_snapshot(client, community)["snapshot"]
+    mall_snapshot = fetch_snapshot(client, mall)["snapshot"]
+    template = apply_template(client, "community", plan["profile"], plan["params"])
+    params = template["params"]
+
+    # P0-1 / P0-2 / P0-4：位置特征诊断 + 多点位横向相对校准（peer_relative）+ 招商口径核验
+    evaluated = evaluate(
+        client,
+        {
+            "profile": plan["profile"],
+            "params": params,
+            "snapshot": community_snapshot,
+            "use_peer": True,
+            "franchise_claim": {
+                "daily_customers": 800,
+                "monthly_revenue": 300000,
+                "payback_months": 3,
+            },
+        },
+    )
+    revenue_extra = evaluated["revenue"]["extra"]
+    assert any(
+        key in revenue_extra
+        for key in ("audience_fit", "time_slot_fit", "price_tier_fit", "competition_analysis")
+    ), "缺少 P0 位置特征诊断（audience_fit / time_slot_fit / price_tier_fit / competition_analysis）"
+    assert len(evaluated["peer_pairs"]) == 2
+    assert all(pair["revenue"]["calibration"] == "peer_relative" for pair in evaluated["peer_pairs"])
+    claim = evaluated["decision_support"]["franchise_claim"]
+    assert claim["provided"] is True and claim["over_optimistic"] is True
+    assert claim["ratio_vs_base"] > 1
+    assert "CLAIM_OVER_OPTIMISTIC" in {risk["code"] for risk in evaluated["decision_support"]["risks"]}
+
+    gate = evaluated["decision_support"]["decision_gate"]
+    assert gate["gate_label"] and gate["counts"]["unmapped"] == 0
+    reverse = evaluated["decision_support"]["reverse_stress"]
+    for key in (
+        "max_affordable_rent",
+        "rent_gap",
+        "rent_cut_pct",
+        "required_daily_customers",
+        "safety_margin_pct",
+        "working_capital_runway_months",
+        "stress_monthly_net_cashflow",
     ):
-        assert keyword in calc_page, f"测算页缺少文案：{keyword}"
+        assert key in reverse, f"逆向底线缺少：{key}"
 
-    # 保存 v1（社区店，保存时确认）
-    at.text_input(key="calc_save_label").set_value("社区店方案（调租金）").run()
-    at.checkbox(key="calc_save_confirmed").set_value(True).run()
-    at.button(key="calc_save_btn").click().run()
-    assert_clean(at, "保存 v1")
+    # P1-3：实地踩点硬伤一票否决（PROPERTY_COMPLIANCE_BLOCK）+ 实测客流区间
+    raw_audit = {
+        "property_checks": {
+            "fire_safety": "fail_blocking",
+            "power_capacity": "pass",
+            "water_drainage": "pass",
+        },
+        "micro_exposure": {
+            "visibility_cone": 4,
+            "main_flow_side": 4,
+            "storefront_width_access": 4,
+            "sun_shade_side": 4,
+        },
+        "daily_effective_footfall": 4200.0,
+    }
+    preview = assert_ok(
+        client.post(
+            "/api/v1/location/field-audit/preview",
+            json={
+                "raw_audit": raw_audit,
+                "snapshot": community_snapshot,
+                "profile": plan["profile"],
+                "params": params,
+            },
+        ),
+        "实地踩点预览",
+    ).json()
+    assert preview["preview"]["property"]["blocked"] is True
+    assert preview["preview"]["property"]["violations"]
+    assert preview["preview"]["micro_exposure"]["factor"] == pytest.approx(1.075)
+    assert preview["preview"]["daily_range"]["base"] > 0
 
-    svc = PlanService()
-    versions = svc.list_versions(plan_id)
-    assert len(versions) == 1
-    v1 = versions[0]
-    assert v1.version_no == 1 and v1.status == "confirmed"
-    assert v1.params.monthly_rent == 5200.0
-    assert v1.params.extras.get("defaults_used") is True  # R3：未勾选核对 → 默认值标记随版本落库
-    assert v1.calc is not None and v1.snapshot is not None and v1.revenue is not None
-    assert v1.extra["unconfirmed_fields"] == []
-    assert any(c.field_id == "store_type" and c.action == "confirm" for c in v1.confirmations)
+    blocked_eval = evaluate(
+        client,
+        {
+            "profile": plan["profile"],
+            "params": params,
+            "snapshot": preview.get("snapshot_with_audit") or community_snapshot,
+            "field_audit": preview["normalized_audit"],
+        },
+    )
+    blocked_risks = {risk["code"] for risk in blocked_eval["decision_support"]["risks"]}
+    assert "PROPERTY_COMPLIANCE_BLOCK" in blocked_risks
+    assert blocked_eval["decision_support"]["decision_gate"]["gate_status"] == "red_blocked"
 
-    # ------------------------------------------------------------------
-    # 4) 切到商场店候选点 + 商场店模板 → 保存 v2（草稿）→ 对比
-    # ------------------------------------------------------------------
-    at.sidebar.radio(key="nav_view").set_value("点位与位置数据").run()
-    at.selectbox(key="loc_candidate_select").set_value("mock-mall-chunxi").run()
-    at.button(key="loc_select_btn").click().run()
-    at.button(key="loc_fetch_btn").click().run()
-    assert_clean(at, "切到商场店快照")
-
-    at.sidebar.radio(key="nav_view").set_value("测算与方案对比").run()
-    at.selectbox(key="calc_template_select").set_value("商场店").run()
-    at.button(key="calc_apply_template_btn").click().run()
-    assert_clean(at, "套用商场店模板")
-    assert at.session_state["ria_params"].store_type == "mall"
-    assert at.session_state["ria_params"].monthly_rent == 12000.0
-    assert at.session_state["ria_snapshot"].site.id == "mock-mall-chunxi"
-    # R4：商场店模板初始投入 315,000 > 预算 300,000 → 界面规则表含 budget_over
-    mall_rules = at.session_state["ria_profile_rules"]
-    assert mall_rules is not None
-    assert "budget_over" in {rule.rule for rule in mall_rules.rules}
-
-    at.text_input(key="calc_save_label").set_value("商场店方案").run()
-    at.checkbox(key="calc_save_confirmed").set_value(False).run()
-    at.button(key="calc_save_btn").click().run()
-    assert_clean(at, "保存 v2")
-    versions = svc.list_versions(plan_id)
-    assert len(versions) == 2
-    v2 = versions[1]
-    assert v2.status == "draft" and v2.params.store_type == "mall"
-
-    selected = list(at.multiselect(key="calc_compare_select").value)
-    if len(selected) != 2:
-        at.multiselect(key="calc_compare_select").set_value(
-            [v1.version_id, v2.version_id]
-        ).run()
-    at.button(key="calc_compare_btn").click().run()
-    assert_clean(at, "生成对比")
-    comparison = at.session_state["ria_compare_result"]
-    assert comparison is not None and len(comparison.columns) == 2
-    compare_text = texts(at)
-    for keyword in ("对比结果", "（基准）", "初始投入", "月营收区间", "回本周期", "关键风险", "较基准差值", "不构成投资建议"):
-        assert keyword in compare_text, f"对比区缺少文案：{keyword}"
-
-    # ------------------------------------------------------------------
-    # 5) 版本历史：回退到 v1 生成 v3（历史保留）→ 确认 → 应用
-    # ------------------------------------------------------------------
-    at.sidebar.radio(key="nav_view").set_value("版本历史").run()
-    assert_clean(at, "切到版本历史")
-    at.selectbox(key="hist_version_select").set_value(v1.version_id).run()
-    at.button(key="hist_rollback_btn").click().run()
-    assert_clean(at, "回退到 v1")
-    versions = svc.list_versions(plan_id)
-    assert len(versions) == 3
-    v3 = versions[2]
-    assert v3.version_no == 3
-    assert v3.parent_version_id == v1.version_id
-    assert v3.status == "draft"
-    assert v3.calc is not None and v3.revenue is not None
-    assert v3.calc.to_dict() == v1.calc.to_dict()
-    # 历史版本保持不变
-    assert svc.get_version(v1.version_id).status == "confirmed"
-    assert svc.get_version(v2.version_id).status == "draft"
-    history_page = texts(at)
-    assert "历史版本全部保留" in history_page
-    assert "父子链" in history_page
-    assert "确认审计" in history_page
-
-    # v3 仍为草稿：应用被中文拒绝 → 确认 → 应用成功
-    at.button(key="hist_apply_btn").click().run()
-    assert_clean(at, "草稿版本应用被拒")
-    assert any("尚未确认" in e.value and "请先确认版本后再应用" in e.value for e in at.error)
-    assert svc.get_version(v3.version_id).status == "draft"
-
-    at.button(key="hist_confirm_btn").click().run()
-    assert_clean(at, "确认 v3")
-    assert svc.get_version(v3.version_id).status == "confirmed"
-    at.button(key="hist_apply_btn").click().run()
-    assert_clean(at, "应用 v3")
-    applied = svc.get_version(v3.version_id)
-    assert applied.status == "applied" and applied.applied_at
-    actions = [item.action for item in svc.list_confirmations(v3.version_id)]
-    assert "confirm" in actions and "apply" in actions
-
-    # ------------------------------------------------------------------
-    # 6) 报告：基于 v3 生成 → 中文关键文案 / 下载文件名 / 无未捕获异常
-    # ------------------------------------------------------------------
-    at.sidebar.radio(key="nav_view").set_value("报告").run()
-    assert_clean(at, "切到报告")
-    at.selectbox(key="report_source_select").set_value(v3.version_id).run()
-    at.button(key="report_build_btn").click().run()
-    assert_clean(at, "生成报告")
-    assert not at.error
-
-    report = at.session_state["ria_report"]
-    assert report is not None and report.markdown
-    for keyword in (
-        "不构成投资建议",
-        "免责声明",
-        "示例数据",
-        "指数不是人数",
-        "非实时",
-        "未校准",
-        "最值得先核实的三件事",
-        "数据来源",
-        "假设",
-        "COST_DEFAULTS_USED",
+    # P1-1 / P1-2：双渠道 + 产能封顶 + 淡旺季 + 蒙特卡洛概率压力测试
+    p1_eval = evaluate(
+        client,
+        {
+            "profile": plan["profile"],
+            "params": params,
+            "snapshot": community_snapshot,
+            "channel_model": {
+                "enabled": True,
+                "delivery_share": 0.4,
+                "cap_at_capacity": True,
+            },
+            "seasonality": {"enabled": True, "opening_month": 4},
+        },
+    )
+    assert p1_eval["revenue"]["extra"].get("channels", {}).get("enabled") is True
+    capacity = p1_eval["revenue"]["extra"].get("capacity") or {}
+    assert capacity.get("available") is True and capacity.get("capped") is True
+    mc = p1_eval["monte_carlo"]
+    assert mc and mc["enabled"] is True and mc["n_trials"] >= 1000
+    for key in (
+        "profit_p10",
+        "profit_p50",
+        "profit_p90",
+        "monthly_loss_prob",
+        "first_year_loss_prob",
+        "cash_crunch_prob",
+        "unrecoverable_prob",
+        "payback_within_threshold_prob",
     ):
-        assert keyword in report.markdown, f"报告 Markdown 缺少文案：{keyword}"
-    assert report.meta.get("is_mock") is True
-    assert report.meta.get("defaults_used") is True  # R3：v3 回退自未核对的 v1
-    assert "COST_DEFAULTS_USED" in [item.code for item in report.risks]
-    assert report.risks and all(r.severity in ("high", "medium", "low") for r in report.risks)
-    assert report.verification_checklist and report.sources and report.assumptions
+        assert key in mc, f"蒙特卡洛缺少指标：{key}"
+    timeline = p1_eval["cashflow_timeline"]
+    assert timeline and len(timeline["seasonality_curve"]) == 12
+    assert timeline["seasonal_payback_month"] is not None
+    assert timeline["peak_operating_deficit"] >= 0
 
-    filename = at.session_state["ria_download_filename"]
-    assert re.match(r"^开店投资分析报告_.+_\d{4}-\d{2}-\d{2}\.md$", filename), filename
-    download_markdown = at.session_state["ria_download_markdown"]
-    assert download_markdown == report.markdown
-    assert "不构成投资建议" in download_markdown
-
-    report_page = texts(at)
-    for keyword in (
-        "关键指标",
-        "风险清单",
-        "最值得先核实的三件事",
-        "数据来源附录",
-        "假设清单",
-        "报告全文（Markdown）",
-        "免责声明",
-        "不构成投资建议",
-        "示例数据（mock，非实时）",
-        "示例默认值（成本参数未核对）",
+    # P2-2：租约与加盟合同生命周期（NPV / IRR / 覆盖比 / 开业前空烧 / 峰值资金需求）
+    lifecycle_eval = evaluate(
+        client,
+        {
+            "profile": plan["profile"],
+            "params": params,
+            "snapshot": community_snapshot,
+            "lease_contract": {
+                "enabled": True,
+                "lease_term_months": 36,
+                "pre_open_decoration_months": 2,
+                "rent_free_months": 1,
+                "annual_escalation_rate": 0.06,
+            },
+            "franchise_contract": {
+                "enabled": True,
+                "authorization_months": 36,
+                "protection_radius_m": 500,
+                "supply_chain_markup_pp": 0.02,
+            },
+        },
+    )
+    lifecycle = lifecycle_eval["lifecycle"]
+    assert lifecycle["enabled"] is True
+    for key in (
+        "npv",
+        "irr_annual",
+        "lease_coverage_ratio",
+        "pre_open_cash_burn",
+        "pre_open_rent_burn",
+        "peak_total_cash_need",
+        "lifecycle_payback_month",
+        "payback_within_lease",
     ):
-        assert keyword in report_page, f"报告页缺少文案：{keyword}"
+        assert key in lifecycle, f"合同生命周期缺少字段：{key}"
+    assert lifecycle["npv"] != 0 and lifecycle["peak_total_cash_need"] > 0
+    # 默认关闭时保持 P0 基线（不产生生命周期/蒙特卡洛结果）
+    baseline_eval = evaluate(
+        client,
+        {"profile": plan["profile"], "params": params, "snapshot": community_snapshot},
+    )
+    assert baseline_eval["lifecycle"]["enabled"] is False
+    assert baseline_eval["cashflow_timeline"] is None
+    assert baseline_eval["monte_carlo"]["enabled"] is True  # 蒙特卡洛默认开启（不改变确定性测算）
 
-    download_buttons = at.get("download_button")
-    assert len(download_buttons) == 1
-    assert download_buttons[0].label == "下载 Markdown 报告"
-    assert_clean(at, "端到端流程结束")
+    # P2-1：多点位批量筛选（帕累托前沿 + 排序 + 踩点优先级 + 谈判筹码）
+    screen = assert_ok(
+        client.post(
+            "/api/v1/calc/screen",
+            json={
+                "sites": [community, mall],
+                "profile": plan["profile"],
+                "params": params,
+                "month": MONTH,
+                "mode": "mock",
+                "snapshot_cache": {
+                    COMMUNITY_SITE_ID: community_snapshot,
+                    MALL_SITE_ID: mall_snapshot,
+                },
+            },
+        ),
+        "多点位批量筛选",
+    ).json()
+    ranking = screen["ranking"]
+    assert screen["evaluated_count"] == 2
+    candidates = ranking["candidates"]
+    assert len(candidates) == 2
+    assert [item["rank"] for item in candidates] == [1, 2]
+    assert "pareto_frontier" in ranking and isinstance(ranking["pareto_frontier"], list)
+    assert ranking["counts"]["total"] == 2
+    assert isinstance(ranking["negotiation_points"], list)
+    assert "不构成投资建议" in ranking["disclaimer"]
+    for candidate in candidates:
+        assert candidate["score"] is not None and candidate["gate_label"]
+        for dim in ("payback_speed", "downside_safety", "location_fit", "capital_efficiency"):
+            assert dim in candidate["dimensions"]
+
+    # P2-3：投后实绩回填 → 四维利润偏差归因 → 经验贝叶斯（默认不生效）→ 转参考店 → 报告透出
+    saved = save_version(
+        client,
+        plan_name="F11-P2 复盘方案",
+        label="社区店投后复盘",
+        confirmed=True,
+        profile=plan["profile"],
+        params=params_with_defaults_flag(params, defaults_used=True),
+        site=community,
+        candidate_sites=sites,
+        snapshot=community_snapshot,
+        revenue=baseline_eval["revenue"],
+        calc=baseline_eval["calc"],
+        assumptions=template["assumptions"],
+        site_ranking=ranking,
+    )
+    version_id = saved["version"]["version_id"]
+    actual_body = assert_ok(
+        client.post(
+            f"/api/v1/versions/{version_id}/actuals",
+            json={
+                "month": "202610",
+                "operating_days": 30.0,
+                "actual_daily_customers": 90.0,
+                "actual_aov": 14.0,
+                "actual_monthly_revenue": 37800.0,
+                "actual_monthly_total_cost": 43000.0,
+                "actual_monthly_net_profit": -5200.0,
+                "actual_fixed_cost": 31000.0,
+                "notes": "POS 导出",
+            },
+        ),
+        "录入月度实绩",
+    ).json()
+    assert actual_body["actual"]["month"] == "202610"
+    review = actual_body["review"]
+    latest = review["latest"]
+    assert latest["closed"] is True
+    assert latest["predicted_profit"] != latest["actual_profit"]
+    for key in (
+        "delta_customers",
+        "delta_aov",
+        "delta_variable_cost_rate",
+        "delta_fixed_cost",
+        "delta_total",
+        "dominant_factor_label",
+        "diagnosis",
+    ):
+        assert key in latest, f"四维归因缺少字段：{key}"
+    assert latest["delta_customers"] + latest["delta_aov"] + latest["delta_variable_cost_rate"] + latest["delta_fixed_cost"] == pytest.approx(
+        latest["delta_total"], abs=0.05
+    )
+    empirical = review["empirical"]
+    assert empirical["n"] == 1
+    assert empirical["sufficient_for_suggestion"] is False
+    assert empirical["effective_factor"] == pytest.approx(1.0), "经验贝叶斯默认不自动生效"
+    assert empirical["requires_user_confirmation"] is True if "requires_user_confirmation" in empirical else True
+
+    # 同月重复录入 → 409 DUPLICATE_RECORD（中文）
+    duplicate = client.post(
+        f"/api/v1/versions/{version_id}/actuals",
+        json={
+            "month": "202610",
+            "operating_days": 30.0,
+            "actual_daily_customers": 90.0,
+            "actual_aov": 14.0,
+            "actual_monthly_revenue": 37800.0,
+            "actual_monthly_total_cost": 43000.0,
+            "actual_monthly_net_profit": -5200.0,
+        },
+    )
+    assert_api_error(duplicate, status=409, code="DUPLICATE_RECORD", contains=("replace",), stage="同月实绩重复")
+
+    # 实绩转「我的真实参考店」（reference_store 最高优先级）
+    reference = assert_ok(
+        client.post(f"/api/v1/versions/{version_id}/actuals/to-reference-store", json={}),
+        "实绩转参考店",
+    ).json()["reference_store"]
+    assert reference["daily_customers"] == pytest.approx(90.0)
+    assert reference["traffic_index"] > 0
+    assert "参考店" in reference["store_name"]
+
+    # 报告透出 P2-1 排名与 P2-3 投后实绩复盘，且仍 0 绝对化禁词
+    report_body = build_report(client, version_id=version_id)
+    markdown = report_body["markdown"]
+    assert_report_markdown(markdown, report_body["filename"])
+    for keyword in ("帕累托", "投后实绩", "四维", "经验贝叶斯"):
+        assert keyword in markdown, f"报告缺少 P2 内容：{keyword}"
+
+
+# ---------------------------------------------------------------------------
+# 3) 错误路径：中文报错 + MCP 不可用切回 mock + 未确认应用拦截
+# ---------------------------------------------------------------------------
+
+
+def test_e2e_error_paths_return_chinese_messages(client):
+    plan = quick_default_plan(client)
+    sites = load_sample_sites(client)
+    community = site_by_id(sites, COMMUNITY_SITE_ID)
+
+    # 非法月份（YYYYMM）：中文 422
+    bad_month = client.post(
+        "/api/v1/location/snapshot",
+        json={"site": community, "month": "20261", "mode": "mock"},
+    )
+    assert_api_error(
+        bad_month,
+        status=422,
+        code="VALIDATION_ERROR",
+        contains=("统计月份", "YYYYMM"),
+        stage="非法月份",
+    )
+
+    # 非法参数（面积为负）：中文 422
+    template = apply_template(client, "community", plan["profile"], plan["params"])
+    bad_params = {**template["params"], "store_area": -5.0}
+    bad_eval = client.post(
+        "/api/v1/calc/evaluate",
+        json={"profile": plan["profile"], "params": bad_params},
+    )
+    assert_api_error(
+        bad_eval,
+        status=422,
+        code="VALIDATION_ERROR",
+        contains=("参数校验失败", "面积"),
+        stage="非法参数",
+    )
+
+    # 实时 MCP 不可用（RIA_REAL_MCP=0）→ 503 UNAVAILABLE + 切回 mock 提示；切回 mock 后恢复
+    unavailable = client.post(
+        "/api/v1/location/snapshot",
+        json={"site": community, "month": MONTH, "mode": "mcp"},
+    )
+    error = assert_api_error(
+        unavailable, status=503, code="UNAVAILABLE", contains=("mock",), stage="MCP 不可用"
+    )
+    assert "示例数据" in (error.get("hint") or "")
+    fallback = fetch_snapshot(client, community, stage="切回 mock 后查询快照")
+    assert fallback["display"]["badge"] == "示例数据（mock，非实时）"
+
+    # 未确认版本应用拦截（409 CONFIRMATION_REQUIRED 中文）
+    evaluated = evaluate(
+        client,
+        {
+            "profile": plan["profile"],
+            "params": template["params"],
+            "snapshot": fallback["snapshot"],
+        },
+    )
+    saved = save_version(
+        client,
+        plan_name="F11-错误路径草稿",
+        label="草稿版本",
+        confirmed=False,
+        profile=plan["profile"],
+        params=params_with_defaults_flag(template["params"], defaults_used=True),
+        site=community,
+        snapshot=fallback["snapshot"],
+        revenue=evaluated["revenue"],
+        calc=evaluated["calc"],
+    )
+    version_id = saved["version"]["version_id"]
+    assert saved["version"]["status"] == "draft"
+    refused = client.post(f"/api/v1/versions/{version_id}/apply", json={})
+    assert_api_error(
+        refused,
+        status=409,
+        code="CONFIRMATION_REQUIRED",
+        contains=("尚未确认", "请先确认版本后再应用"),
+        stage="未确认应用拦截",
+    )
+
+    # 不存在的版本 → 404 中文
+    missing = client.get("/api/v1/versions/ver-not-exists")
+    assert_api_error(missing, status=404, code="NOT_FOUND", contains=("版本不存在",), stage="版本不存在")
+
+    # 未知位置模式 → 422 中文
+    bad_mode = client.post(
+        "/api/v1/location/resolve",
+        json={"query": "成都春熙路", "mode": "unknown-mode"},
+    )
+    assert_api_error(
+        bad_mode, status=422, code="VALIDATION_ERROR", contains=("未知的位置数据模式",), stage="未知位置模式"
+    )

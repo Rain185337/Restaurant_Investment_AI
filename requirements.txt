@@ -10,11 +10,13 @@
 # 说明：
 # - 标准的纯 Python/CLI 路径（main.py、scripts/demo.py、ria.calc/revenue/plans/agent/report/location mock）
 #   只依赖标准库 + PyYAML（可选）/ python-dotenv（可选，读取 .env 时）；
-#   streamlit / pandas / plotly 供中文界面（app.py、ria/ui）使用；
+#   fastapi / uvicorn / pydantic 供 REST API（ria/api）与单命令入口 app.py（托管 frontend/dist）使用；
 #   requests 供真实 MCP（T2）与高德 REST 兜底使用。
-streamlit==1.69.0
-pandas==3.1.2
-plotly==7.3.0
+# - 旧界面框架与数据分析依赖已于 W3（F10）彻底移除；
+#   前端构建期依赖（Node/npm）见 frontend/package.json，运行期不需要 Node。
+fastapi==0.170.10
+uvicorn[standard]==0.41.0
+pydantic==2.14.4
 requests==2.34.2
 python-dotenv==1.2.5
 PyYAML==6.0.5

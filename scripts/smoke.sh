@@ -4,8 +4,9 @@
 # 用法： bash scripts/smoke.sh
 # 行为： 默认离线（LOCATION_PROVIDER=mock / RIA_LLM_PROVIDER=none / RIA_REAL_MCP=0），
 #        不访问真实 MCP / LLM / 外网；临时数据库与缓存写入 mktemp 目录并在退出时清理。
-# 步骤： 1) 环境检查 2) 全量 pytest 3) 旧基线 python3 main.py 4) 离线演示 demo.py
-#        5) Streamlit 应用冒烟（AppTest） 6) 密钥与 .env 安全检查
+# 步骤： 1) 环境检查（FastAPI 栈 / 旧栈已移除） 2) 全量 pytest 3) 旧基线 python3 main.py
+#        4) 离线演示 demo.py 5) 前端构建 + FastAPI/SPA 启动 + Playwright 无头冒烟
+#        6) 密钥与 .env 安全检查
 # 退出码：0 = 全部通过；非 0 = 存在失败步骤（同时输出中文分节与 PASS/FAIL 汇总）。
 
 set -euo pipefail
@@ -72,10 +73,22 @@ step_env() {
   fi
   echo "项目 Python：$("$PY" --version 2>&1)"
   echo "系统 Python：$(python3 --version 2>&1)"
-  "$PY" -c "import pytest, streamlit, pandas, plotly, yaml, dotenv, requests" || {
-    echo "缺少运行/测试依赖（pytest/streamlit/pandas/plotly/PyYAML/python-dotenv/requests）"
+  "$PY" -c "import pytest, fastapi, uvicorn, pydantic, httpx, yaml, dotenv, requests" || {
+    echo "缺少运行/测试依赖（pytest/fastapi/uvicorn/pydantic/httpx/PyYAML/python-dotenv/requests）"
     return 1
   }
+  if "$PY" -c "import streamlit" >/dev/null 2>&1; then
+    echo "已退役的旧界面依赖仍可导入（streamlit 应已移除）"
+    return 1
+  fi
+  if ! command -v npm >/dev/null 2>&1; then
+    echo "缺少 npm（构建与 Playwright 冒烟需要 Node/npm；请先安装 Node 20+）"
+    return 1
+  fi
+  if [ ! -d frontend/node_modules ]; then
+    echo "缺少 frontend/node_modules：请先执行 cd frontend && npm ci"
+    return 1
+  fi
   echo "离线默认：LOCATION_PROVIDER=$LOCATION_PROVIDER ｜ RIA_LLM_PROVIDER=$RIA_LLM_PROVIDER ｜ RIA_REAL_MCP=$RIA_REAL_MCP ｜ RIA_DATA_MONTH=$RIA_DATA_MONTH"
   return 0
 }
@@ -125,34 +138,87 @@ step_demo() {
   return 0
 }
 
-step_streamlit_smoke() {
-  RIA_DB_PATH="$TMP_DIR/streamlit_smoke.db" \
-  RIA_LOCATION_CACHE_PATH="$TMP_DIR/streamlit_cache.json" \
-  "$PY" - <<'PY'
-from streamlit.testing.v1 import AppTest
+step_web_smoke() {
+  # 1) 前端生产构建校验（frontend/dist 必须存在且可被 FastAPI 托管）
+  if ! (cd frontend && npm run build > "$TMP_DIR/frontend_build.log" 2>&1); then
+    echo "前端构建失败，日志末尾："
+    tail -30 "$TMP_DIR/frontend_build.log"
+    return 1
+  fi
+  if [ ! -f frontend/dist/index.html ]; then
+    echo "缺少 frontend/dist/index.html（前端构建产物不完整）"
+    return 1
+  fi
+  echo "前端构建通过：frontend/dist/index.html 已生成"
 
-at = AppTest.from_file("app.py", default_timeout=60).run()
-assert not at.exception, f"AppTest 启动出现未捕获异常：{[str(e.value) for e in at.exception]}"
-parts = []
-for attr in ("title", "header", "subheader", "markdown", "caption", "info", "warning", "error", "success", "text"):
-    for element in getattr(at, attr, []):
-        value = getattr(element, "value", getattr(element, "label", ""))
-        if value:
-            parts.append(str(value))
-page = "\n".join(parts)
-for keyword in (
-    "对话开户",
-    "点位与位置数据",
-    "测算与方案对比",
-    "报告",
-    "版本历史",
-    "不构成投资建议",
-    "示例数据",
-    "指数不是人数",
-):
-    assert keyword in page, f"首屏缺少中文文案：{keyword}"
-print("Streamlit AppTest 冒烟通过：5 个中文视图与关键文案齐全，无未捕获异常")
-PY
+  # 2) 短时启动真实 FastAPI + 静态 SPA（离线、临时 DB/缓存）
+  local port="${RIA_SMOKE_PORT:-8021}"
+  local pid=""
+  local log="$TMP_DIR/web_smoke.log"
+  RIA_HOST=127.0.0.1 RIA_PORT="$port" \
+  RIA_DB_PATH="$TMP_DIR/web_smoke.db" \
+  RIA_LOCATION_CACHE_PATH="$TMP_DIR/web_smoke_cache.json" \
+  LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none RIA_REAL_MCP=0 RIA_DATA_MONTH=202609 \
+  "$PY" app.py > "$log" 2>&1 &
+  pid=$!
+
+  cleanup_web() {
+    if [ -n "${pid:-}" ] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  }
+  trap 'cleanup_web' RETURN
+
+  local ready=0
+  for _ in $(seq 1 60); do
+    if curl -fsS --noproxy '*' "http://127.0.0.1:${port}/api/v1/health" > "$TMP_DIR/health.json" 2>/dev/null; then
+      ready=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ "$ready" -ne 1 ]; then
+    echo "FastAPI 启动超时；服务日志："
+    tail -30 "$log"
+    cleanup_web
+    return 1
+  fi
+
+  local health_code root_code
+  health_code="$(curl -sS --noproxy '*' -o "$TMP_DIR/health.json" -w '%{http_code}' "http://127.0.0.1:${port}/api/v1/health")"
+  root_code="$(curl -sS --noproxy '*' -o "$TMP_DIR/index.html" -w '%{http_code}' "http://127.0.0.1:${port}/")"
+  if [ "$health_code" != "200" ] || [ "$root_code" != "200" ]; then
+    echo "HTTP 探测失败：/api/v1/health=$health_code /=$root_code"
+    tail -20 "$log"
+    cleanup_web
+    return 1
+  fi
+  if ! grep -q '"status"' "$TMP_DIR/health.json"; then
+    echo "/api/v1/health 返回缺少 status 字段"
+    cleanup_web
+    return 1
+  fi
+  if ! grep -q '<div id="root"></div>' "$TMP_DIR/index.html"; then
+    echo "/ 未返回 SPA index.html（缺少 #root 挂载点）"
+    cleanup_web
+    return 1
+  fi
+  echo "FastAPI/SPA 探测通过：GET /api/v1/health = 200，GET / = 200（#root 挂载点存在）"
+
+  # 3) Playwright 无头核心冒烟（复用上面已启动的 FastAPI+SPA，离线）
+  if ! (cd frontend && RIA_E2E_PORT="$port" RIA_E2E_BASE_URL="http://127.0.0.1:${port}" \
+      npx playwright test e2e/full-flow.spec.ts --reporter=line > "$TMP_DIR/playwright_smoke.log" 2>&1); then
+    echo "Playwright 无头冒烟失败，日志末尾："
+    tail -40 "$TMP_DIR/playwright_smoke.log"
+    cleanup_web
+    return 1
+  fi
+  echo "Playwright 无头核心冒烟通过：full-flow.spec.ts（对话→点位→测算→版本→报告下载，0 console error）"
+
+  cleanup_web
+  trap - RETURN
+  return 0
 }
 
 step_security() {
@@ -193,7 +259,7 @@ if env_path.is_file():
         value = value.strip().strip('"').strip("'")
         if value and any(tag in key.upper() for tag in ("TOKEN", "KEY", "URL")):
             secrets.append(value)
-    skip_dirs = {".git", ".venv", "__pycache__", ".pytest_cache", "data", ".pi", "htmlcov", ".ruff_cache"}
+    skip_dirs = {".git", ".venv", "__pycache__", ".pytest_cache", "data", ".pi", "htmlcov", ".ruff_cache", "node_modules", "test-results", "playwright-report", "dist"}
     hits = []
     for path in root.rglob("*"):
         if not path.is_file():
@@ -225,7 +291,7 @@ run_step "1/6 环境检查（.venv / 依赖 / 离线开关）" step_env
 run_step "2/6 全量测试 pytest -q" step_pytest
 run_step "3/6 旧基线回归 python3 main.py" step_main_baseline
 run_step "4/6 离线演示 scripts/demo.py --no-report" step_demo
-run_step "5/6 Streamlit 应用冒烟（AppTest，离线）" step_streamlit_smoke
+run_step "5/6 前端构建 + FastAPI/SPA + Playwright 无头冒烟（离线）" step_web_smoke
 run_step "6/6 密钥与 .env 安全检查" step_security
 
 section "冒烟汇总"

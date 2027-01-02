@@ -1,0 +1,187 @@
+/* ============================================================
+   UI 套件增量样式（只补齐 global.css 未覆盖的组件细节）
+   基准：frontend/prototype/index.html；所有动效在
+   prefers-reduced-motion: reduce 下由 global.css 统一关闭。
+   ============================================================ */
+
+/* ---------- 药丸按钮：白底按钮的 loading spinner 反色 ---------- */
+.pill:not(.primary) .spinner {
+  border-color: rgba(10, 10, 11, 0.18);
+  border-top-color: var(--ink);
+}
+.pill[aria-busy="true"] {
+  pointer-events: none;
+}
+
+/* ---------- 标签补充档位（蓝色=前置核实） ---------- */
+.tag.info {
+  background: #eef3ff;
+  color: #1e3a8a;
+}
+.tag.neutral {
+  background: var(--surface-muted);
+  color: var(--muted);
+}
+
+/* ---------- 折叠抽屉（平滑展开，键盘可达） ---------- */
+.collapsible-head.ui-collapsible-toggle {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  color: var(--ink);
+  min-height: 44px;
+}
+.collapsible-head.ui-collapsible-toggle:hover {
+  background: var(--surface-subtle);
+}
+.ui-collapsible-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ui-collapsible-aside {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.ui-collapsible-chevron {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  transform: rotate(-45deg);
+  transition: transform 0.35s var(--ease-out);
+  margin-left: 2px;
+}
+.ui-collapsible-toggle[aria-expanded="true"] .ui-collapsible-chevron {
+  transform: rotate(45deg);
+}
+.ui-collapse-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.42s var(--ease-out);
+}
+.ui-collapse-panel[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+.ui-collapse-panel > div {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* ---------- MetricCard ---------- */
+.metric-card {
+  min-width: 0;
+}
+.metric-card .kpi-value-tail {
+  font-family: var(--font-body);
+}
+.metric-card .kpi-note {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+/* ---------- ProgressRing ---------- */
+.ring.ui-ring {
+  flex: none;
+}
+.ring.ui-ring b {
+  letter-spacing: -0.04em;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- DataTable ---------- */
+.data-table tbody tr:hover {
+  background: var(--surface-subtle);
+}
+.data-table tbody tr.ui-row-highlight {
+  background: var(--ok-bg);
+}
+.data-table td.empty-cell {
+  text-align: center;
+  color: var(--muted);
+  padding: 22px 12px;
+}
+.data-table td.nowrap,
+.data-table th.nowrap {
+  white-space: nowrap;
+}
+.table-wrap.ui-table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* ---------- Toast 语义色圆点（黑药丸主体不变） ---------- */
+.toast {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.toast .toast-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #fff;
+  flex: none;
+}
+.toast[data-tone="ok"] .toast-dot {
+  background: #4ade80;
+}
+.toast[data-tone="warn"] .toast-dot {
+  background: #fbbf24;
+}
+.toast[data-tone="bad"] .toast-dot {
+  background: #fb923c;
+}
+
+/* ---------- Tabs 键盘焦点 ---------- */
+.tabs button:focus-visible {
+  outline-offset: -2px;
+}
+
+/* ---------- Banner ---------- */
+.banner-title {
+  display: block;
+  font-weight: 700;
+  color: inherit;
+}
+.banner-body {
+  margin-top: 2px;
+}
+.banner-actions {
+  flex: none;
+  align-self: center;
+}
+
+/* ---------- EmptyState ---------- */
+.empty-state-marker {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  font-family: var(--font-num);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.empty-state p {
+  max-width: 46ch;
+}
+
+/* ---------- 移动端触控目标 ---------- */
+@media (pointer: coarse), (max-width: 560px) {
+  .chip {
+    min-height: 36px;
+  }
+}

@@ -4,7 +4,7 @@
 # 本文件是同一份依赖的固定版本镜像，供非 uv 环境或 `uv pip` 使用；改依赖时请三处同步。
 #
 # 标准安装（uv，推荐）：  uv sync --frozen          # 按 uv.lock 创建 .venv 并安装运行 + dev 依赖
-# 运行命令（uv）：        uv run python -m pytest -q / uv run python scripts/demo.py / uv run python -m streamlit run app.py
+# 运行命令（uv）：        uv run python -m pytest -q / uv run python scripts/demo.py / uv run python app.py
 # 备选（uv pip）：        uv venv .venv --python 3.12 && uv pip install --python .venv/bin/python -r requirements-dev.txt
 # 备选（有 pip 的环境）： python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 #
@@ -12,3 +12,4 @@
 -r requirements.txt
 pytest==9.2.0
 pytest-cov==7.1.0
+httpx==0.29.0

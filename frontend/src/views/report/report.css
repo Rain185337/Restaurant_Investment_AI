@@ -1,0 +1,447 @@
+/* ============================================================
+   04 报告视图样式：生成控制条 + 报告头 + 双栏阅读布局
+   基准：frontend/src/styles/tokens.css（亮底 / 黑药丸 / 克制留白）
+   ============================================================ */
+
+.report-page {
+  padding-top: 24px;
+}
+
+/* ---------- 顶部报告生成控制条 ---------- */
+.report-controls {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.report-controls-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.report-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 260px;
+  flex: 1 1 300px;
+}
+
+.report-field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.report-source-select {
+  max-width: 100%;
+}
+
+.report-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  font-size: 14px;
+  color: var(--ink-2);
+  cursor: pointer;
+  user-select: none;
+}
+
+.report-toggle input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--ink);
+}
+
+.report-controls-note {
+  font-size: 12px;
+  margin: 0;
+}
+
+.report-controls-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex: 0 0 auto;
+}
+
+/* ---------- 报告头部与动作栏 ---------- */
+.report-hero {
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.report-hero-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.report-hero-title {
+  margin: 6px 0 0;
+  font-size: clamp(22px, 2.6vw, 32px);
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+}
+
+.report-hero-subtitle {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.report-hero-meta {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.report-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.report-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.report-filename-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.report-filename {
+  font-family: var(--font-num);
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--surface-muted);
+  color: var(--ink);
+  word-break: break-all;
+}
+
+/* ---------- 双栏阅读布局：左侧 Sticky 目录 ---------- */
+.report-layout {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+  margin-top: 16px;
+}
+
+.report-toc {
+  position: sticky;
+  top: calc(var(--nav-h) + 16px);
+  max-height: calc(100vh - var(--nav-h) - 32px);
+  overflow-y: auto;
+  padding: 14px 10px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--line);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+}
+
+.report-toc-title {
+  padding: 0 10px 8px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.report-toc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.report-toc-link {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background 0.24s var(--ease-out),
+    color 0.24s var(--ease-out);
+}
+
+.report-toc-link:hover {
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+}
+
+.report-toc-link.active {
+  background: var(--surface-muted);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--ink);
+}
+
+.report-toc-index {
+  flex: none;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.report-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ---------- 章节卡片 ---------- */
+.report-section {
+  padding: 20px 24px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  scroll-margin-top: calc(var(--nav-h) + 16px);
+}
+
+.report-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.report-section-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.report-section-hint {
+  font-size: 12px;
+}
+
+.report-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.report-section-bare {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  scroll-margin-top: calc(var(--nav-h) + 16px);
+}
+
+.report-notes {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--ink-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.report-lead {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--ink-2);
+}
+
+.report-table-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.report-table-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.report-table-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+/* ---------- 关键指标 KPI ---------- */
+.report-kpis {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+/* ---------- 图表区 ---------- */
+.report-chart-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.report-chart-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+/* ---------- 核实清单 ---------- */
+.report-checklist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.report-checklist li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.report-checklist-num {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--ink);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* ---------- 附录折叠区 ---------- */
+.report-appendix {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.report-markdown {
+  margin: 0;
+  max-height: 460px;
+  overflow: auto;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  font-family: var(--font-num);
+  font-size: 12px;
+  line-height: 1.75;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ---------- 底部跳转 ---------- */
+.report-footer-actions {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 4px;
+}
+
+/* ---------- 占位与错误 ---------- */
+.report-placeholder {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+/* ---------- 响应式：≤960px 折叠为顶部跳转栏 ---------- */
+@media (max-width: 960px) {
+  .report-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .report-toc {
+    position: sticky;
+    top: calc(var(--nav-h) + 8px);
+    z-index: 6;
+    max-height: none;
+    padding: 8px;
+    border-radius: var(--radius-pill);
+    overflow-x: auto;
+  }
+
+  .report-toc-title {
+    display: none;
+  }
+
+  .report-toc-list {
+    flex-direction: row;
+    gap: 6px;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+
+  .report-toc-link {
+    width: auto;
+    padding: 6px 12px;
+    border-radius: var(--radius-pill);
+    white-space: nowrap;
+  }
+
+  .report-toc-link.active {
+    box-shadow: none;
+  }
+
+  .report-toc-index {
+    display: none;
+  }
+
+  .report-chart-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .report-section,
+  .report-hero {
+    padding: 16px 16px 18px;
+  }
+
+  .report-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

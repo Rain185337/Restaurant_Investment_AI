@@ -1,0 +1,330 @@
+/* ============================================================
+   05 版本历史视图增量样式（基准 tokens.css / prototype）
+   动效主角：版本谱系时间轴连线生长 + P2-3 四维归因瀑布图。
+   prefers-reduced-motion 下由 global.css 统一降级为静态终态。
+   ============================================================ */
+
+.hist-view {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-top: 28px;
+  padding-bottom: 12px;
+}
+
+.hist-header {
+  margin-bottom: 0;
+}
+
+.hist-body {
+  display: grid;
+  grid-template-columns: minmax(0, 360px) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.hist-col {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+/* ---------- 从当前测算保存新版本 ---------- */
+.hist-save-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.hist-save-summary {
+  font-size: 13px;
+  color: var(--muted);
+}
+.hist-save-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: end;
+}
+.hist-save-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.hist-save-note {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.7;
+}
+
+/* ---------- 方案筛选 + 版本谱系时间轴 ---------- */
+.hist-plan-filter {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.hist-timeline {
+  position: relative;
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.hist-timeline::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  bottom: 12px;
+  width: 2px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--ink), rgba(10, 10, 11, 0.12));
+  transform-origin: top;
+  animation: histLineGrow 900ms var(--ease-out) both;
+}
+@keyframes histLineGrow {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+.hist-timeline > li {
+  position: relative;
+  min-width: 0;
+}
+
+.hist-node {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: #fff;
+  text-align: left;
+  color: var(--ink);
+  transition:
+    border-color 0.25s var(--ease-out),
+    box-shadow 0.35s var(--ease-out),
+    transform 0.35s var(--ease-out);
+}
+.hist-node:hover {
+  border-color: var(--line-2);
+  transform: translateY(-1px);
+}
+.hist-node.is-selected {
+  border-color: var(--ink);
+  box-shadow: 0 12px 34px rgba(10, 10, 11, 0.09);
+}
+.hist-node-dot {
+  position: absolute;
+  left: -24px;
+  top: 16px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid var(--line-2);
+  transition:
+    border-color 0.3s var(--ease-out),
+    background 0.3s var(--ease-out),
+    box-shadow 0.3s var(--ease-out);
+}
+.hist-node.is-selected .hist-node-dot {
+  background: var(--ink);
+  border-color: var(--ink);
+  box-shadow: 0 0 0 4px rgba(10, 10, 11, 0.08);
+}
+.hist-node-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.hist-node-no {
+  font-family: var(--font-num);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.hist-node-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+.hist-node-meta,
+.hist-node-parent {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.hist-node-metrics {
+  font-size: 12px;
+  color: var(--ink-2);
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+}
+.hist-node-tags {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+/* ---------- 版本操作与详情 ---------- */
+.hist-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.hist-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.hist-actions-note {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.7;
+  margin: 0;
+}
+.hist-chain {
+  font-size: 13px;
+  color: var(--ink-2);
+  margin: 0;
+}
+.hist-sub {
+  margin: 18px 0 8px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.hist-sub:first-child {
+  margin-top: 0;
+}
+.hist-detail-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.hist-empty-note {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 0;
+}
+
+/* ---------- 表单（P2-3 月度实绩） ---------- */
+.hist-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(172px, 1fr));
+  gap: 12px;
+}
+.hist-form-grid .field {
+  min-width: 0;
+}
+.hist-form-grid .field .input {
+  font-family: var(--font-num);
+}
+.hist-check-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.hist-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.hist-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--ink);
+}
+.hist-form-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.hist-form-note {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.7;
+  margin: 0;
+}
+
+/* ---------- 复盘 / 自校准 / 参考店 ---------- */
+.hist-review {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.hist-chart-wrap {
+  margin-top: 4px;
+}
+.hist-diagnosis {
+  font-size: 13px;
+  line-height: 1.7;
+}
+.hist-ref-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* ---------- 跨版本对比 ---------- */
+.hist-compare-picker {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.hist-compare-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.hist-compare-hint {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 0;
+}
+.hist-compare-result {
+  margin-top: 14px;
+}
+
+@media (max-width: 960px) {
+  .hist-body {
+    grid-template-columns: 1fr;
+  }
+  .hist-save-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .hist-view {
+    padding-top: 16px;
+  }
+  .hist-timeline {
+    padding-left: 20px;
+  }
+  .hist-node-dot {
+    left: -20px;
+  }
+}

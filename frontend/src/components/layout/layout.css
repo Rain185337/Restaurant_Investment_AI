@@ -1,0 +1,79 @@
+/* ============================================================
+   布局壳层增量样式（TopNav / Footer / PageHeader）
+   基准：frontend/prototype/index.html
+   ============================================================ */
+
+/* ---------- TopNav：模式状态点 ---------- */
+.nav .brand {
+  min-height: 44px;
+}
+.mode .dot {
+  color: var(--muted);
+  box-shadow: none;
+}
+.mode.live .dot {
+  color: var(--ok);
+  box-shadow: 0 0 0 3px rgba(21, 128, 61, 0.15);
+}
+
+/* 移动端：5 步导航单行横向可滚，触控目标 ≥ 44px */
+@media (max-width: 960px) {
+  .nav .wrap {
+    row-gap: 10px;
+  }
+  .steps {
+    flex-wrap: nowrap;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity;
+    padding: 4px 6px;
+  }
+  .steps button {
+    height: 44px;
+    min-height: 44px;
+    padding: 0 16px;
+    scroll-snap-align: center;
+  }
+  .nav-right .pill.sm {
+    height: 40px;
+    min-width: 44px;
+  }
+}
+
+@media (max-width: 560px) {
+  .nav .wrap {
+    gap: 12px;
+  }
+  .steps button {
+    font-size: 13px;
+  }
+}
+
+/* ---------- PageHeader ---------- */
+.page-header {
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.page-header .page-header-title {
+  font-size: var(--fs-h2);
+  letter-spacing: -0.03em;
+  margin: 6px 0 0;
+  line-height: 1.2;
+}
+.page-header-desc {
+  margin: 8px 0 0;
+  font-size: 14px;
+  max-width: 62ch;
+}
+.page-header-actions {
+  flex: none;
+}
+
+/* ---------- Footer ---------- */
+footer .footer-compliance {
+  max-width: 78ch;
+  line-height: 1.7;
+}
+footer .footer-version {
+  white-space: nowrap;
+}

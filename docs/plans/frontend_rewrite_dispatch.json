@@ -1,0 +1,271 @@
+{
+  "project": "餐饮开店选址与投资测算 Agent — 独立 Web 前端 + Python API 重写",
+  "working_directory": "/home/behd/projects/Restaurant_Investment_AI/Restaurant_Investment_AI",
+  "plan_file": "docs/plans/FRONTEND_REWRITE_PLAN.md",
+  "skill_file": "SKILL.md",
+  "reference_prototype": "frontend/prototype/index.html",
+  "contracts_file": "ria/contracts.py",
+  "concurrency_limit": 5,
+  "common_rules": "你是「餐饮开店选址与投资测算 Agent」前端彻底换栈重写（React + TypeScript + Vite + FastAPI）项目的并行开发子 Agent。工作目录：/home/behd/projects/Restaurant_Investment_AI/Restaurant_Investment_AI。开始前必读：docs/plans/FRONTEND_REWRITE_PLAN.md（重点第 0、2、3、4、5 节）、SKILL.md、frontend/prototype/index.html、ria/contracts.py（只读）与前置波次 docs/notes/F*.md。严格规则：1) 只允许修改你任务卡 owns 中列出的文件/目录；严禁修改 ria/contracts.py、ria/calc/**、ria/revenue/**、ria/report/**、ria/plans/**、ria/location/**、ria/agent/**、ria/scenarios/**、config/**、main.py、.env、frontend/prototype/index.html 以及其他任务的独占目录。2) 严禁在 API 层或前端重写任何财务公式、直连 SQLite（sqlite3.connect）或绕过 ria.location 发网络请求；Python API 必须统一编排 ria.ui.flows / ria.ui.display / ria.* 服务层。3) 严禁执行 git commit/checkout/reset 等破坏性 git 操作。4) 测试一律在离线 mock 模式下运行（LOCATION_PROVIDER=mock、RIA_LLM_PROVIDER=none、RIA_REAL_MCP=0），SQLite 一律使用 tmp_path，严禁污染 data/ 或调用真实外网 API。5) 前端必须严格遵循 tokens.css 与 frontend/prototype/index.html 视觉规范（亮底、黑药丸、大留白、克制动效、prefers-reduced-motion 降级、零外部 CDN）。6) 若冻结契约（ria/api/schemas.py 或 frontend/src/types/api.ts）字段不足，不得擅自改动，请把「接口变更申请」写入交接笔记并汇报 Lead。7) 完成后必须实际运行对应验证命令并全部通过，写 docs/notes/F#.md，用中文汇报：完成项、改动文件、验证命令与结果、遗留问题/接口变更申请。",
+  "dispatch_usage": "按 waves 顺序派发：先完成 W0（F0）并通过 G0，再并发派发 W1（F1–F4）并通过 G1，再并发派发 W2（F5–F9）并通过 G2，然后依次执行 W3（F10）并通过 G3、W4（F11）并通过 G4。每次调用子 Agent 时，prompt = common_rules + \"\\n\\n【你的任务】\\n\" + tasks[].prompt。",
+  "waves": [
+    {
+      "id": "W0",
+      "name": "契约、工程骨架与过渡期依赖",
+      "owner": "Lead",
+      "tasks": ["F0"],
+      "max_parallel": 1,
+      "exit_gate": "G0：uv sync + npm ci 成功；tsc --noEmit 与 vite build 全绿；GET /api/v1/health 返回 200；既有 pytest 全绿；ria/contracts.py 0 改动；W1/W2 路由与视图桩文件已就位"
+    },
+    {
+      "id": "W1",
+      "name": "后端 API 路由与前端设计系统/图表套件并发",
+      "tasks": ["F1", "F2", "F3", "F4"],
+      "max_parallel": 4,
+      "exit_gate": "G1：pytest tests/api 全绿；frontend typecheck + Vitest(ui + charts) + build 全绿；无跨任务文件冲突"
+    },
+    {
+      "id": "W2",
+      "name": "5 个业务视图并发落地",
+      "tasks": ["F5", "F6", "F7", "F8", "F9"],
+      "max_parallel": 5,
+      "exit_gate": "G2：5 个视图全部接入真实 API，frontend typecheck + Vitest(views) + build 全绿；离线 mock 下 5 视图完整可跑"
+    },
+    {
+      "id": "W3",
+      "name": "入口切换与 Streamlit 退役清理",
+      "tasks": ["F10"],
+      "max_parallel": 1,
+      "exit_gate": "G3：app.py 切换为 FastAPI+SPA 入口；streamlit/pandas/plotly 与旧视图/旧 AppTest 已彻底移除；uv lock/requirements 同步；pytest(unit+integration+api+test_ui_helpers) 全绿；main.py 基线 0 漂移；demo.py 退出码 0"
+    },
+    {
+      "id": "W4",
+      "name": "Playwright E2E、SKILL.md 视觉动效门禁、冒烟与文档同步",
+      "tasks": ["F11"],
+      "max_parallel": 1,
+      "exit_gate": "G4：bash scripts/smoke.sh 全步骤 PASS；全量 pytest 全绿；Playwright E2E + SKILL.md §9 验收门（桌面/移动截图、reduced-motion、0 溢出、0 console error、0 外网请求、首屏 JS < 200KB gz）全绿；文档与验收矩阵同步；密钥扫描 0 命中"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "F0",
+      "agent_name": "foundation-contracts",
+      "description": "后端 API 骨架/冻结契约 + 前端工程/Tokens/Workspace/桩文件 + 过渡期依赖",
+      "wave": "W0",
+      "depends_on": [],
+      "owns": [
+        "pyproject.toml",
+        "requirements.txt",
+        "requirements-dev.txt",
+        "uv.lock",
+        "ria/api/**",
+        "tests/api/__init__.py",
+        "tests/api/conftest.py",
+        "frontend/package.json",
+        "frontend/package-lock.json",
+        "frontend/vite.config.ts",
+        "frontend/tsconfig.json",
+        "frontend/tsconfig.app.json",
+        "frontend/vitest.config.ts",
+        "frontend/index.html",
+        "frontend/src/main.tsx",
+        "frontend/src/App.tsx",
+        "frontend/src/styles/**",
+        "frontend/src/types/**",
+        "frontend/src/api/**",
+        "frontend/src/store/**",
+        "frontend/src/components/layout/TopNav.tsx",
+        "frontend/src/components/layout/Footer.tsx",
+        "frontend/src/components/ui/ToastProvider.tsx",
+        "frontend/src/views/dialogue/index.tsx",
+        "frontend/src/views/location/index.tsx",
+        "frontend/src/views/calc/index.tsx",
+        "frontend/src/views/report/index.tsx",
+        "frontend/src/views/history/index.tsx",
+        "docs/notes/F0.md"
+      ],
+      "prompt": "你是 F0（foundation-contracts，W0）架构基线与冻结契约负责人。请先完整阅读 docs/plans/FRONTEND_REWRITE_PLAN.md（尤其 §1–§5）和 frontend/prototype/index.html。目标：搭好零冲突的后端 API + 前端 React/TS/Vite 基线骨架，让后续 W1（4 并发）与 W2（5 并发）彻底无共享文件冲突。具体工作：1) 过渡期依赖：在 pyproject.toml 运行依赖增加 fastapi、uvicorn[standard]、pydantic，dev 组增加 httpx（暂保留 streamlit/pandas/plotly 以确保 W0–W2 期间既有 pytest 仍 100% 通过，严禁引入 numpy/scipy/statsmodels）；运行 uv lock && uv sync --frozen，并同步固定版本到 requirements.txt 与 requirements-dev.txt。2) 后端 ria/api/：实现 app.py（FastAPI 实例、dev CORS、全局异常处理器、挂载 6 个 router、当 frontend/dist 存在时托管静态文件与 SPA fallback）、errors.py（RiaValidationError→422、RiaNotFoundError→404、RiaUnavailableError→503、ConfirmationRequiredError→409、DuplicateRecordError→409，统一 {error:{code,message,hint,field}} 结构）、deps.py、session_store.py（线程安全内存会话存储，存 ConversationState/messages/last_turn，含 reset 与 TTL）、schemas.py（冻结 §3.2 全部请求/响应 Pydantic 模型与 ContractBase 序列化辅助），以及 routers/{meta,dialogue,location,calc,plans,reports}.py 桩文件（meta.py 先提供可工作的 GET /api/v1/health）；创建 tests/api/conftest.py（隔离 RIA_DB_PATH 与 RIA_LOCATION_CACHE_PATH 到 tmp_path，提供 FastAPI TestClient fixture）。3) 前端 frontend/：初始化 React 19 + TypeScript 5 + Vite 6 + Vitest + @testing-library/react（vite.config.ts 配置 /api 代理到 127.0.0.1:8000）；把 frontend/prototype/index.html 的设计 token 与基础样式无损沉淀到 src/styles/tokens.css 与 global.css；按 §3 冻结 src/types/api.ts；实现 src/api/client.ts（类型安全 fetch + 中文错误解析 + Blob 下载）与 src/store/workspace.tsx（§4.1 跨视图状态 Context + reducer）；在 src/App.tsx 接入 TopNav/Footer/ToastProvider 与 5 个 views/*/index.tsx 桩文件（导出固定签名，供 F3 与 F5–F9 直接覆写实现而不碰 App.tsx）。4) 验证：uv sync --frozen；cd frontend && npm ci && npm run typecheck && npm run build；pytest -q 既有全量测试通过；验证 TestClient GET /api/v1/health == 200；确认 ria/contracts.py 无修改。写 docs/notes/F0.md 记录冻结契约与桩文件签名。"
+    },
+    {
+      "id": "F1",
+      "agent_name": "api-dialogue-location",
+      "description": "实现后端 meta / dialogue / location 路由与完整 API 单测",
+      "wave": "W1",
+      "depends_on": ["F0"],
+      "owns": [
+        "ria/api/routers/meta.py",
+        "ria/api/routers/dialogue.py",
+        "ria/api/routers/location.py",
+        "tests/api/test_api_meta.py",
+        "tests/api/test_api_dialogue.py",
+        "tests/api/test_api_location.py",
+        "docs/notes/F1.md"
+      ],
+      "prompt": "你是 F1（api-dialogue-location，W1）后端路由负责人。先读 docs/plans/FRONTEND_REWRITE_PLAN.md §3.2（A/B/C）、docs/notes/F0.md、ria/api/schemas.py、ria/ui/flows.py、ria/ui/display.py、ria/ui/views_dialogue.py 与 ria/ui/views_location.py（只读参考，确保功能零遗漏）。只改 owns 列出的文件。目标：1) routers/meta.py：完善 GET /api/v1/health 与 GET /api/v1/meta，从 ria.ui.flows / ria.ui.display / ria.contracts / ria.scenarios 读取并返回所有前端元数据（默认模式、月份、LLM 模式文案、DEMO_SENTENCE、固定合规徽标/免责/指数口径文案、COST_PARAM_GROUPS 与字段中文标签/类型/单位、店型与可折旧资产选项、模板清单、field_audit_rules、contract_defaults、contract_rules），让前端零硬编码。2) routers/dialogue.py：实现 POST/GET /api/v1/sessions、POST /messages、POST /slots/{field_id}/confirm（支持 new_value 并用 display.parse_slot_edit_value 校验，非法返回 422 中文错误）、POST /slots/{field_id}/reject、POST /suggest-defaults、POST /reset、POST /generate-plan（严格走 flows.generate_plan_payload 确认门禁）、POST /sessions/quick-default。3) routers/location.py：实现 GET /api/v1/location/samples、POST /resolve（MCP 不可用返回 503 + 中文切回 mock 提示）、POST /snapshot（除原始 SiteSnapshot 外，附带结构化 display：徽标、指数口径、客群年龄/性别/消费/餐饮消费/餐饮偏好/TGI、日型/小时客流、竞争供给含商场分区口径、可达圈覆盖、来源列表，并支持透传 field_audit）、POST /field-audit/preview（复用 flows.build_field_audit_raw / apply_field_audit_to_snapshot / apply_field_audit_to_params / field_audit_preview，准确返回不可整改硬伤 blocked 标志）。4) 编写 tests/api/test_api_meta.py、test_api_dialogue.py、test_api_location.py 覆盖全量正常流、确认门禁、编辑校验 422、无效 session 404、非法月份 422、MCP 不可用 503、实地踩点硬伤预览。运行 uv run python -m pytest tests/api/test_api_meta.py tests/api/test_api_dialogue.py tests/api/test_api_location.py -q 全绿后写 docs/notes/F1.md。"
+    },
+    {
+      "id": "F2",
+      "agent_name": "api-calc-plans-reports",
+      "description": "实现后端 calc / plans / reports 路由与完整 API 单测",
+      "wave": "W1",
+      "depends_on": ["F0"],
+      "owns": [
+        "ria/api/routers/calc.py",
+        "ria/api/routers/plans.py",
+        "ria/api/routers/reports.py",
+        "tests/api/test_api_calc.py",
+        "tests/api/test_api_plans.py",
+        "tests/api/test_api_reports.py",
+        "docs/notes/F2.md"
+      ],
+      "prompt": "你是 F2（api-calc-plans-reports，W1）后端测算/版本/报告路由负责人。先读 docs/plans/FRONTEND_REWRITE_PLAN.md §3.2（D/E/F）、docs/notes/F0.md、ria/api/schemas.py、ria/ui/flows.py、ria/ui/display.py，以及只读参考 ria/ui/views_calc.py、views_report.py、views_history.py 确保全部 P0/P1/P2 行为 100% 等价。只改 owns 列出的文件。目标：1) routers/calc.py：实现 GET /api/v1/calc/templates、POST /apply-template、POST /channel-defaults、POST /evaluate（完整复用 flows 编排：defaults_used 标记、franchise_claim、channel_model、seasonality、lease_contract、franchise_contract、field_audit、reference_store/peer_batch_estimates、R4 规则双口径 apply_rules 计算 + apply_rules_with_calc 展示、compute、P0 decision_support_for、P1 monte_carlo_for & cashflow_timeline_for、P2-2 lifecycle_for；未开 P1/P2 开关时保持与 P0 基线一致；非法参数返回 422 中文错误）、POST /screen（调用 flows.screen_sites，支持 2–10 候选点批量筛选与帕累托排序，复用缓存 snapshot_cache）。2) routers/plans.py：通过 flows.plan_service() 实现 GET /api/v1/plans、GET /plans/{plan_id}/versions、GET /versions/{version_id}（含 parent_chain、actuals 与 actuals_review）、POST /versions（保存新版本，支持 confirmed 标记）、POST /versions/{id}/confirm、POST /versions/{id}/apply（未确认版本返回 409 中文拒绝提示）、POST /versions/{id}/rollback（生成新版本保留历史）、POST /versions/compare（2–3 版本并排表 + highlights + warnings）、GET/POST/DELETE /versions/{id}/actuals（同月未勾选 replace 返回 409；返回四维归因与经验贝叶斯建议，默认 confirmed_empirical=False）、POST /versions/{id}/actuals/to-reference-store。3) routers/reports.py：实现 POST /api/v1/reports/build（支持 version_id 或 current_payload + 可选 comparison/site_ranking/confirmed_empirical，复用 flows.build_report_for_version 与 display.report_download_payload / key_metrics_rows）与 POST /api/v1/reports/download（返回 text/markdown; charset=utf-8 与 RFC 5987 中文文件名响应头）。4) 编写 tests/api/test_api_calc.py、test_api_plans.py、test_api_reports.py（全用 tmp_path），覆盖 P0/P1/P2 全路径、未确认应用 409、重复实绩 409 与 replace=True、回退链、报告下载中文文件名与 FORBIDDEN_ABSOLUTE_WORDS 0 命中。运行 pytest 全绿后写 docs/notes/F2.md。"
+    },
+    {
+      "id": "F3",
+      "agent_name": "fe-design-system",
+      "description": "实现 Luminous Motion 前端设计系统、布局壳层、共享业务组件与 Hooks/格式化工具",
+      "wave": "W1",
+      "depends_on": ["F0"],
+      "owns": [
+        "frontend/src/components/layout/**",
+        "frontend/src/components/ui/**",
+        "frontend/src/components/shared/**",
+        "frontend/src/hooks/**",
+        "frontend/src/utils/**",
+        "frontend/src/__tests__/ui/**",
+        "docs/notes/F3.md"
+      ],
+      "prompt": "你是 F3（fe-design-system，W1）前端设计系统与通用组件负责人。先读 docs/plans/FRONTEND_REWRITE_PLAN.md §2、SKILL.md、frontend/prototype/index.html、docs/notes/F0.md 与 frontend/src/styles/tokens.css。只改 owns 列出的文件。目标：1) 布局组件（components/layout/）：实现 TopNav（毛玻璃滚动吸顶、品牌标、5 步药丸导航含 01–05 序号与 aria-current、mock/live 状态点、快捷生成报告黑药丸、移动端单行横向可滚且触控 ≥44px）、Footer（固定合规提示：示例数据/指数不是人数/非实时/不构成投资建议 + 版本号）、PageHeader（眉题 + 标题 + 右侧操作槽）。保持 F0 在 App.tsx 中约定的导出与 Props 签名兼容。2) 基础 UI 套件（components/ui/）：PillButton（primary 黑药丸 / secondary 白底描边 / sm / loading spinner）、Chip、Tag（user/ok/warn/bad）、Card、Collapsible（平滑展开折叠抽屉，带数量/状态角标）、MetricCard（进入视口 count-up + tabular-nums，支持 warn/ok 语义色）、ProgressRing（SVG 环形进度，适配 10/10 排版不挤）、RotatorPill（2.6s 轮换 + document.hidden 暂停 + sr-only 兜底）、GlowBackdrop（首屏低对比慢飘三光团）、DataTable（简洁横向可滚表格、等宽数值右对齐）、Banner（info/warn/bad/ok 提示条）、ToastProvider（底部黑药丸提示）、EmptyState、Tabs（药丸分段切换）。3) 共享业务展示组件（components/shared/）：ComparisonPanel（渲染 ComparisonResult 并排表 + 较基准差值 + 口径说明 + 差异小结 + 提示）、ProfileRulesTable（AppliedRule 规则表）、DecisionGateBanner（三层决策门禁 🔴/🟡/🔵 分层展示）、SourceList（SourceRef 表格，突出 mock/tool/month）。4) Hooks 与格式化工具（hooks/ & utils/）：useReveal（IO 只触发一次 + stagger + reduced-motion 即显）、useCountUp（1.4s ease-out quart）、useDebounce、useReducedMotion、useScrollSpy、format.ts（¥千分位、区间低/中/高、人数、月数、百分比、指数、来源与状态中文映射）。5) 编写 Vitest + RTL 单测（src/__tests__/ui/），验证交互、无障碍属性与 reduced-motion 降级。运行 cd frontend && npm run typecheck && npm run test -- src/__tests__/ui && npm run build 全绿后写 docs/notes/F3.md。"
+    },
+    {
+      "id": "F4",
+      "agent_name": "fe-charts-kit",
+      "description": "实现 11 个纯 SVG 动效中文图表组件与单元测试",
+      "wave": "W1",
+      "depends_on": ["F0"],
+      "owns": [
+        "frontend/src/components/charts/**",
+        "frontend/src/__tests__/charts/**",
+        "docs/notes/F4.md"
+      ],
+      "prompt": "你是 F4（fe-charts-kit，W1）前端可视化图表套件负责人。先读 docs/plans/FRONTEND_REWRITE_PLAN.md §2 与 §5.2（F4）、frontend/prototype/index.html（参考现金流折线与三情景条形的审美）、docs/notes/F0.md 与 ria/ui/charts.py（只读参考，确保数据口径与中文标注一致）。只改 owns 列出的文件。目标：在 frontend/src/components/charts/ 实现并从 index.ts 统一导出 11 个零外部重库依赖、纯 SVG + TypeScript + 中文交互 Tooltip 的动效图表组件：1) CashflowTimelineChart（累计净现金流折线，支持中性/乐观或逐月淡旺季序列、阈值虚线 #ff6a3d、回正点圆环标注、谷底缺口标注、stroke-dashoffset 绘制动效）；2) ScenarioBarChart（悲观/中性/乐观双向零轴条形，scaleX 生长）；3) HourlyTrafficChart（24 小时月均客流指数折线 + 峰值标注）；4) DailyTrafficChart（工作日/周末/节假日柱状对比）；5) DistributionBarChart（通用横向占比条：年龄/性别/消费水平/餐饮消费/餐饮偏好）；6) TgiChart（以 TGI=100 为中轴的双向偏离条）；7) TornadoChart（多因素敏感性龙卷风图：支持月净利/回本周期双模式，标注基准值与上下浮动）；8) MonteCarloHistChart（分布直方图 + P10/P50/P90 标记 + 0/阈值参考线，覆盖 steady_profit / first_year_profit / payback）；9) ParetoScatterChart（P2-1 多候选点帕累托散点图，标注 ★ 帕累托前沿与门禁语义色）；10) RankingRadarChart（P2-1 TOP3 候选点四维雷达图：回本速度/下行安全/位置契合/资金效率）；11) WaterfallChart（P2-3 投后实绩四维利润偏差归因瀑布图：预测→客流→客单→变动率→固定费→结构/闭合→实绩）。统一要求：遵循 tokens.css 黑白亮底 + #ff6a3d 标点风格；所有数字 tabular-nums；每个图表有 role='img' 和中文 aria-label；支持鼠标悬停/键盘聚焦展示中文 Tooltip；空数据或全零/负值时优雅渲染不 NaN/不崩溃；prefers-reduced-motion: reduce 下立即可见无动画。编写 Vitest 测试（src/__tests__/charts/）覆盖全部 11 个图表及边界条件，运行 cd frontend && npm run typecheck && npm run test -- src/__tests__/charts && npm run build 全绿后写 docs/notes/F4.md。"
+    },
+    {
+      "id": "F5",
+      "agent_name": "fe-view-dialogue",
+      "description": "实现 01 对话开户视图（复刻已验收原型体验并接入真实 API）",
+      "wave": "W2",
+      "depends_on": ["F0", "F1", "F3"],
+      "owns": [
+        "frontend/src/views/dialogue/**",
+        "frontend/src/__tests__/views/dialogue.test.tsx",
+        "docs/notes/F5.md"
+      ],
+      "prompt": "你是 F5（fe-view-dialogue，W2）01 对话开户视图负责人。先读 docs/plans/FRONTEND_REWRITE_PLAN.md §2、§4.2、frontend/prototype/index.html（视觉与动效金标准）、docs/notes/F0.md、F1.md、F3.md 与 ria/ui/views_dialogue.py（只读参考，确保全功能覆盖）。只改 owns 列出的文件。目标：在 frontend/src/views/dialogue/ 实现完整的生产级「对话开户」视图：1) 初始态严格延续原型的光感与留白：GlowBackdrop 呼吸光场 + RotatorPill（「能不能开 / 多久回本 / 风险在哪」）+ 命令 Dock 输入框（支持 `/` 快捷聚焦、`Enter` 发送、`Ctrl/⌘+Enter` 生成方案）+ 3 个示例原句芯片（首个为后端 meta.demo_sentence）+ 5 步流程预览 + 「跳过对话，直接体验示例方案」次级文字链。2) 首次发送或已有会话时平滑收拢 Hero 进入左右双栏工作台：左侧对话区展示当前抽取模式（「规则抽取模式」/「LLM 增强模式」+ 说明 + llm_note）、消息气泡、AI 思考三点动效、下一问提示与快捷回复芯片（含「采用默认建议」与「清空对话」）；右侧需求画像卡展示 10 项关键信息 ProgressRing + 分组槽位卡片（含「已确认/用户填写」「AI 推断待确认」「待补充」标签与来源）+ 附加槽位折叠区。3) 待确认假设卡片（ai_inferred_unconfirmed）采用琥珀色高亮，支持「确认」、「修改后确认」（行内输入校验，非法展示后端 422 中文报错）、「拒绝」，明确提示未经确认不进入方案与测算。4) 确认门禁条：关键信息齐全后点亮绿底并脉冲提示「生成方案」黑药丸，调用 POST /api/v1/sessions/{id}/generate-plan 写入 workspace（含 profile/params/assumptions/sites/confirmations/pending_fields），并在下方展示精简快览或直接引导前往「02 点位数据」与「03 测算对比」。5) 编写 Vitest + RTL 测试（mock client）覆盖发送、待确认卡片确认/修改/拒绝、采用默认建议、生成方案与快速体验。运行 cd frontend && npm run typecheck && npm run test -- src/__tests__/views/dialogue.test.tsx && npm run build 全绿后写 docs/notes/F5.md。"
+    },
+    {
+      "id": "F6",
+      "agent_name": "fe-view-location",
+      "description": "实现 02 点位与位置数据视图（含客群/客流/竞争/可达圈与 P1-3 实地踩点闭环）",
+      "wave": "W2",
+      "depends_on": ["F0", "F1", "F3", "F4"],
+      "owns": [
+        "frontend/src/views/location/**",
+        "frontend/src/__tests__/views/location.test.tsx",
+        "docs/notes/F6.md"
+      ],
+      "prompt": "你是 F6（fe-view-location，W2）02 点位与位置数据视图负责人。先读 docs/plans/FRONTEND_REWRITE_PLAN.md §2、§4.2、docs/notes/F0.md、F1.md、F3.md、F4.md 与 ria/ui/views_location.py（只读参考，确保中文关键词、口径与功能零遗漏）。只改 owns 列出的文件。目标：在 frontend/src/views/location/ 实现「点位与位置数据」视图：1) 顶部查询控制台卡片：位置数据源选择（示例数据（mock，离线） / 实时 MCP（需凭证））、统计月份（YYYYMM）、关键词/城市/店型筛选、「解析候选点位」黑药丸按钮、「载入内置示例候选点」白药丸按钮；MCP 不可用（503）时展示醒目中文错误卡并提供「重试」与「一键切回示例数据（mock）」按钮。2) 候选点位卡片列表：支持「设为当前点位」、「加入候选列表（供多点位筛选）」；已选当前点位高亮并展示「查询位置数据」主操作，同时支持查看/移除已保存候选列表。3) 位置数据快照展示（遵循克制动效与清晰分区）：顶部强制透出数据性质徽标（示例数据（mock，非实时） / 实时 MCP 数据）、统计月份与「指数不是人数 / 月均非实时」固定提示条；用分段 Tabs 组织 4 个清晰视图避免纵向信息墙：①「客群画像」（年龄分布、性别分布、消费水平、餐饮消费水平、餐饮偏好 DistributionBarChart + TGI 双向图 TgiChart）；②「日型与小时客流」（DailyTrafficChart 工作日/周末/节假日 + HourlyTrafficChart 24h 折线绘制）；③「竞争供给与可达圈」（同类点位数/密度/半径 + 必含「点位数量可能包含同一商场分区」口径提示 + 步行/骑行/驾车可达圈覆盖表）；④「数据来源」（SourceList，标注 tool/month/mock）。4) P1-3 实地踩点回填可折叠抽屉（Collapsible）：依据 meta.field_audit_rules 动态渲染物业硬件核查（必检硬伤不可整改触发 🔴 红线拦截 PROPERTY_COMPLIANCE_BLOCK 实时预览）、4 项微观曝光 1–5 评分、过路客流漏斗/竞品小票对标实测客流，支持「保存实地踩点回填并应用到当前快照」与「清空实地踩点回填」，同步写入 workspace 并清空依赖缓存，底部提供「下一步：前往测算与方案对比」。5) 编写 Vitest 测试覆盖示例载入、查询快照、MCP 503 切回 mock、实地踩点保存与硬伤提示。运行 cd frontend && npm run typecheck && npm run test -- src/__tests__/views/location.test.tsx && npm run build 全绿后写 docs/notes/F6.md。"
+    },
+    {
+      "id": "F7",
+      "agent_name": "fe-view-calc",
+      "description": "实现 03 测算与方案对比视图（渐进式披露、Sticky KPI、P0/P1/P2 全部能力、批量筛选与版本对比）",
+      "wave": "W2",
+      "depends_on": ["F0", "F2", "F3", "F4"],
+      "owns": [
+        "frontend/src/views/calc/**",
+        "frontend/src/__tests__/views/calc.test.tsx",
+        "docs/notes/F7.md"
+      ],
+      "prompt": "你是 F7（fe-view-calc，W2）03 测算与方案对比视图负责人。先读 docs/plans/FRONTEND_REWRITE_PLAN.md §2、§4.2、docs/notes/F0.md、F2.md、F3.md、F4.md 与 ria/ui/views_calc.py（只读参考，确保 100% 覆盖 P0/P1/P2 与基线全部功能，同时大幅提升简洁与操作效率）。只改 owns 列出的文件。目标：在 frontend/src/views/calc/ 实现「测算与方案对比」视图：1) 无方案空态：清晰 EmptyState，提供「前往对话开户」与「使用示例默认方案（快速体验）」（调用 quick-default）。2) 顶部 Sticky Live KPI 摘要条：固定展示初始投入、月净利（中性）、静态/累计回本、保本日客流、三层门禁状态标签与微弱防抖重算状态点；任何参数修改经 300ms useDebounce 自动调用 POST /api/v1/calc/evaluate 无闪烁刷新，422 校验错误行内清晰提示中文原因。3) 采用 4 个清爽分段 Tab 避免 1800 行超长滚屏：Tab 1「核心参数与测算」— 场景模板（商场店/社区店一键套用 + 要点折叠）、成本参数来源核对开关（defaults_used 警告/确认）、按 meta.cost_param_groups 分组折叠的参数表单（仅基础信息默认展开）、位置驱动营收区间 + P0 位置特征诊断 + 参考店校准折叠抽屉 + 多点位横向相对校准（estimate_batch）开关、P0-4 招商口径核验折叠抽屉、DecisionGateBanner 三层门禁 + 逆向底线安全边际表、核心 P&L/成本明细表、ScenarioBarChart、CashflowTimelineChart、TornadoChart 与多因素敏感性表、ProfileRulesTable、SourceList 折叠区；Tab 2「概率压力与合同（P1 / P2-2）」— 双渠道堂食外卖/产能上限/淡旺季开关与表单、蒙特卡洛概率指标表 + 3 张 MonteCarloHistChart、淡旺季现金流时间轴指标与图、租约与加盟合同生命周期开关与表单 + NPV/IRR/租期覆盖比/空烧/峰值资金需求卡片；Tab 3「多点位批量筛选（P2-1）」— 勾选 2–10 个候选点一键调用 POST /api/v1/calc/screen，展示门禁优先排名表 + ParetoScatterChart + RankingRadarChart + 实地踩点优先级清单 + 谈判筹码；Tab 4「保存与多方案对比」— 保存为新版本（可编辑标签 + 保存即确认选项）+ 勾选 2–3 个已保存版本调用 compare 并用 ComparisonPanel 渲染，底部提供「下一步：前往报告」。4) 编写 Vitest 测试覆盖空态、防抖重算、模板套用、P0/P1/P2 开关、批量筛选与版本保存对比。运行 cd frontend && npm run typecheck && npm run test -- src/__tests__/views/calc.test.tsx && npm run build 全绿后写 docs/notes/F7.md。"
+    },
+    {
+      "id": "F8",
+      "agent_name": "fe-view-report",
+      "description": "实现 04 报告视图（悬浮目录 Scroll-Spy、全章节渲染、合规徽标与中文 Markdown 下载）",
+      "wave": "W2",
+      "depends_on": ["F0", "F2", "F3", "F4"],
+      "owns": [
+        "frontend/src/views/report/**",
+        "frontend/src/__tests__/views/report.test.tsx",
+        "docs/notes/F8.md"
+      ],
+      "prompt": "你是 F8（fe-view-report，W2）04 报告视图负责人。先读 docs/plans/FRONTEND_REWRITE_PLAN.md §2、§4.2、docs/notes/F0.md、F2.md、F3.md、F4.md 与 ria/ui/views_report.py（只读参考，确保报告章节与合规提示零遗漏）。只改 owns 列出的文件。目标：在 frontend/src/views/report/ 实现「报告」视图：1) 顶部报告生成控制条：选择报告来源（「当前测算（未保存）」或下拉任意已保存版本）、开关「附带当前多方案对比结果」、「生成报告」黑药丸主 CTA（调用 POST /api/v1/reports/build）。无测算也无已保存版本时给出 EmptyState 引导至测算或对话页。2) 报告头部与动作栏：展示报告标题、副标题、生成时间、完整徽标（mock/live、校准状态、示例默认值/已核对），固定醒目展示免责声明（DISCLAIMER_BANNER）与口径提示（INDEX_NOTE）；提供「下载 Markdown 报告」（使用后端返回的中文文件名开店投资分析报告_<点位>_YYYY-MM-DD.md 触发真实下载，并在界面标出文件名）与「复制 Markdown 全文」（成功弹 Toast）。3) 双栏阅读布局（移动端自动折叠为顶部跳转栏）：左侧 Sticky 章节目录由 useScrollSpy 驱动高亮；右侧按条件渲染全部章节：关键指标（首屏 KPI 卡片 + 完整来源表）、风险清单（含高/中/低标签与统计）、决策门禁（三层）、逆向底线与安全边际、招商口径核验、概率压力测试（蒙特卡洛 + 图表）、双渠道营收与成本联动、实地踩点回填、淡旺季与爬坡期现金流（含时间轴图）、租约与加盟合同生命周期、多候选点位综合筛选与帕累托前沿（含帕累托图）、投后实绩复盘与四维偏差归因（含瀑布图）、最值得先核实的三件事（编号卡片）、可折叠附录（数据来源附录、假设清单、画像规则适配记录、Markdown 全文预览）、免责声明，以及底部跳转「版本历史」入口。4) 编写 Vitest 测试覆盖报告生成、中文下载文件名、全部核心章节与免责声明展示。运行 cd frontend && npm run typecheck && npm run test -- src/__tests__/views/report.test.tsx && npm run build 全绿后写 docs/notes/F8.md。"
+    },
+    {
+      "id": "F9",
+      "agent_name": "fe-view-history",
+      "description": "实现 05 版本历史视图（版本谱系时间轴、确认/应用/回退门禁、P2-3 投后实绩与四维瀑布图）",
+      "wave": "W2",
+      "depends_on": ["F0", "F2", "F3", "F4"],
+      "owns": [
+        "frontend/src/views/history/**",
+        "frontend/src/__tests__/views/history.test.tsx",
+        "docs/notes/F9.md"
+      ],
+      "prompt": "你是 F9（fe-view-history，W2）05 版本历史视图负责人。先读 docs/plans/FRONTEND_REWRITE_PLAN.md §2、§4.2、docs/notes/F0.md、F2.md、F3.md、F4.md 与 ria/ui/views_history.py（只读参考，确保版本状态机、回退链与 P2-3 投后实绩全功能覆盖）。只改 owns 列出的文件。目标：在 frontend/src/views/history/ 实现「版本历史」视图：1) 顶部可折叠抽屉：若当前工作区已有测算，可一键「从当前测算保存为新版本」（标签 + 保存即确认）；无版本时展示 EmptyState 引导至测算/对话页。2) 方案与版本谱系面板：支持按方案筛选，版本列表以清晰时间轴卡片展示版本号（v1/v2…）、标签、状态徽章（草稿/已确认/已应用）、创建时间、回退来源（parent_version_id 谱系标签）与投入/净利/回本摘要。3) 选中版本的操作与详情卡：「确认该版本」、「确认后应用该版本」（未确认草稿调用 apply 收到后端 409 时，醒目展示中文拒绝拦截提示，绝不静默跳过）、「回退到该版本（生成新版本）」（保留全部历史版本），以及可折叠版本详情（画像摘要、点位快照、参数、测算、规则与确认记录）。4) P2-3 投后实绩回填与预测复盘专区：可折叠月度实绩录入表单（月份 YYYYMM、营业天数、实际日客流、实际客单价、实际月营收、实际月总成本、实际月净利、可选固定成本/食材成本/外卖占比/备注、同月覆盖开关 replace=True）；已录实绩表 + 删除操作；预测 vs 实绩四维利润偏差归因表（含恒等式残差与闭合状态）+ WaterfallChart 四维归因瀑布图；积累 ≥3 条实绩时的经验贝叶斯校准建议卡片（含显式确认复选框，默认关闭绝不自动生效）；一键「实绩转『我的真实参考店』」按钮（调用 to-reference-store 写入 workspace.calcOptions.referenceStore 并提示跳转测算页校准）。5) 底部跨版本对比区：选择 2–3 个版本生成对比（复用 ComparisonPanel）并支持一键携带选中版本前往「04 报告」。6) 编写 Vitest 测试覆盖确认/未确认应用 409 拦截/回退、实绩录入与删除、四维归因与转参考店。运行 cd frontend && npm run typecheck && npm run test -- src/__tests__/views/history.test.tsx && npm run build 全绿后写 docs/notes/F9.md。"
+    },
+    {
+      "id": "F10",
+      "agent_name": "cutover-retire-streamlit",
+      "description": "切换 app.py 为 FastAPI+SPA 入口，彻底退役 Streamlit/Pandas/Plotly 与旧视图/旧 AppTest",
+      "wave": "W3",
+      "depends_on": ["F5", "F6", "F7", "F8", "F9"],
+      "owns": [
+        "app.py",
+        "ria/ui/__init__.py",
+        "ria/ui/main.py",
+        "ria/ui/sections.py",
+        "ria/ui/widgets.py",
+        "ria/ui/views_dialogue.py",
+        "ria/ui/views_location.py",
+        "ria/ui/views_calc.py",
+        "ria/ui/views_report.py",
+        "ria/ui/views_history.py",
+        "ria/ui/charts.py",
+        "pyproject.toml",
+        "requirements.txt",
+        "requirements-dev.txt",
+        "uv.lock",
+        ".gitignore",
+        "tests/ui/**",
+        "docs/notes/F10.md"
+      ],
+      "prompt": "你是 F10（cutover-retire-streamlit，W3）切流与退役负责人。先读 docs/plans/FRONTEND_REWRITE_PLAN.md §6–§7 与 docs/notes/F0.md–F9.md。只改 owns 列出的文件。目标：彻底退役 Streamlit 栈并完成生产入口切换，同时 100% 保护 ria/ui/flows.py、ria/ui/display.py 与所有核心业务测试。具体工作：1) 改写 app.py：作为单命令启动入口，调用 uvicorn.run('ria.api.app:app', host=os.getenv('RIA_HOST','127.0.0.1'), port=int(os.getenv('RIA_PORT','8000')))；启动前检查 frontend/dist/index.html 是否存在，不存在时输出清晰中文构建指引（cd frontend && npm ci && npm run build）。2) 精简 ria/ui/：删除 main.py、sections.py、widgets.py、views_dialogue.py、views_location.py、views_calc.py、views_report.py、views_history.py、charts.py；更新 ria/ui/__init__.py 仅导出 flows 与 display（绝对保留 flows.py 与 display.py 不动，确保 scripts/eval_strategy_benchmark.py 与 unit tests 正常）。3) 依赖退役：从 pyproject.toml 移除 streamlit、pandas、plotly，保留 fastapi、uvicorn[standard]、pydantic、requests、python-dotenv、PyYAML 及 dev 组 pytest、pytest-cov、httpx（严禁引入 numpy/scipy/statsmodels）；执行 uv lock && uv sync --frozen；将精确锁定版本同步写入 requirements.txt 与 requirements-dev.txt。4) 更新 .gitignore：忽略 frontend/node_modules/、frontend/dist/、frontend/playwright-report/、frontend/test-results/。5) 清理旧 AppTest：删除 tests/ui/{helpers,test_app_views,test_app_dialogue,test_app_errors,test_app_flow,test_app_p0,test_app_p1,test_app_p2}.py；更新 tests/ui/test_ui_helpers.py 移除已删 charts 断言，完整保留 display 与 flows 单测。6) 验证：确认 python -c 'import streamlit' 报 ModuleNotFoundError；运行 cd frontend && npm run build；运行 uv run python -m pytest tests/unit tests/integration tests/api tests/ui/test_ui_helpers.py -q 全绿；运行 uv run python main.py 校验旧基线 0 漂移；运行 LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none RIA_REAL_MCP=0 uv run python scripts/demo.py --no-report 退出码 0；短时启动 uv run python app.py 用 curl --noproxy '*' 校验 /api/v1/health 与 / 均返回 200 后关闭进程。写 docs/notes/F10.md。"
+    },
+    {
+      "id": "F11",
+      "agent_name": "qa-e2e-visual-docs",
+      "description": "Playwright E2E + SKILL.md §9 视觉/动效/无障碍门禁 + 验收测试、smoke.sh 与全套文档同步",
+      "wave": "W4",
+      "depends_on": ["F10"],
+      "owns": [
+        "frontend/playwright.config.ts",
+        "frontend/e2e/**",
+        "tests/e2e/**",
+        "tests/acceptance/test_acceptance_ui.py",
+        "tests/acceptance/test_acceptance_docs.py",
+        "tests/acceptance/test_acceptance_p1_decision.py",
+        "tests/acceptance/test_acceptance_p2_decision.py",
+        "scripts/smoke.sh",
+        "README.md",
+        "docs/ARCHITECTURE.md",
+        "docs/TESTING.md",
+        "docs/DEMO.md",
+        "docs/ACCEPTANCE.md",
+        "docs/notes/F11.md"
+      ],
+      "prompt": "你是 F11（qa-e2e-visual-docs，W4）最终 QA、E2E、视觉动效门禁与文档交付负责人。先读 docs/plans/FRONTEND_REWRITE_PLAN.md §5.2（F11）、§7、SKILL.md §9（验收门 A–F）与 docs/notes/F10.md。只改 owns 列出的文件（严禁改动核心业务代码与 ria/contracts.py）。目标：1) 在 frontend/ 配置 Playwright（playwright.config.ts 启动本地 FastAPI + 静态 frontend/dist，使用临时 DB/缓存、LOCATION_PROVIDER=mock、RIA_LLM_PROVIDER=none、RIA_REAL_MCP=0）并在 frontend/e2e/ 编写 4 组 E2E 规范：① full-flow.spec.ts（对话原句 → 确认待确认项 → 2 候选点查询含 mock 徽标 → 社区店模板 + 改租金自动重算 → 保存 v1 confirmed → 商场店保存 v2 draft → 对比 → 回退 v1→v3 → 未确认 v3 应用被中文拒绝 → 确认 → 应用 → 生成报告并断言真实下载文件名与 Markdown 内容含免责声明/无绝对化禁词）；② p0-p1-p2.spec.ts（P0 位置诊断/peer/招商核验；P1 实地踩点硬伤拦截/双渠道/淡旺季/蒙特卡洛；P2 多点位批量筛选帕累托与雷达/租约生命周期 NPV·IRR/投后实绩录入与四维瀑布图/转参考店）；③ errors.spec.ts（非法参数/非法月份/未确认应用中文提示）；④ visual-motion-gates.spec.ts（按 SKILL.md §9 验证桌面 1440×900 与移动 390×844 全 5 视图无横向溢出、0 console error、0 pageerror、0 外部网络请求、prefers-reduced-motion: reduce 下所有 [data-reveal] opacity==1、全键盘导航可达、构建产物首屏 JS gzip < 200KB）。2) 同步 Python 测试层：更新 tests/e2e/（通过 httpx + 真实 FastAPI 跑通完整业务 E2E）与 tests/acceptance/test_acceptance_ui.py（验证 Web API + 前端产物中文文案与真实 E2E 覆盖）；更新 tests/acceptance/test_acceptance_docs.py（校验 FastAPI/Uvicorn/Pydantic 依赖固定与文档命令一致）；仅在 test_acceptance_p1_decision.py 的 test_p1_ac8 与 test_acceptance_p2_decision.py 的 test_p2_ac8 中将对已删 Streamlit 视图/charts.py 的源码检查迁移为对 ria/api/routers/* 与 frontend/src/views/*、frontend/src/components/charts/* 的检查（保留全部业务数值断言不动）。3) 升级 scripts/smoke.sh：将步骤 5 从 Streamlit AppTest 升级为「前端构建校验 + 短时启动 FastAPI/SPA + /api/v1/health 与 / HTTP 200 + Playwright 无头核心冒烟 + 清理临时进程」，保持 6 步汇总与退出码规范。4) 同步更新 README.md、docs/ARCHITECTURE.md、docs/TESTING.md、docs/DEMO.md、docs/ACCEPTANCE.md（新增前端换栈验收章节与截图/门禁实测记录）。5) 最终全量验收：运行 bash scripts/smoke.sh（必须 6/6 PASS）、uv run python -m pytest -q 全绿、cd frontend && npx playwright test 全绿、git diff HEAD -- ria/contracts.py 为空、密钥扫描 0 命中。写 docs/notes/F11.md 汇总最终交付报告。"
+    }
+  ]
+}

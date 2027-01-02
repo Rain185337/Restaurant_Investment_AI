@@ -1,1 +1,1 @@
-"""tests/ui — T7 中文界面测试（AppTest + 纯函数辅助）。"""
+"""tests/ui — ria.ui.display / ria.ui.flows 纯函数与流程辅助测试（不依赖 Streamlit/FastAPI 运行时）。"""

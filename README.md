@@ -22,15 +22,15 @@
 | 多方案对比 | 同方案多版本 / 跨方案对比：初始投入、月营收区间、月净利区间、回本、保本、关键风险、与基准差值、差异小结 | `ria/plans/compare.py`、`PlanService.compare` |
 | 版本保存 / 回退 / 确认后应用 | SQLite 方案库（plans / versions / confirmations / **store_actuals**）；版本号自增；回退=复制成新版本（不改写历史）；`apply_version` 仅接受已确认版本并写审计；**P2-3 投后实绩录入/查询/删除**（同版本同月默认拒绝重复，`replace=True` 受控更新，随方案/版本级联删除；`ria/plans/` 不 import revenue/report/calc） | `ria/plans/`（`PlanService`、`schema.py`） |
 | 中文报告 | 核心 12 章节 Markdown + P2 可选章节（P1 起含蒙特卡洛/双渠道/淡旺季/实地踩点表；P2 含租约合同生命周期表/年度汇总、多点位排序与帕累托/实地踩点优先级/谈判筹码、投后实绩复盘与归因瀑布、经验贝叶斯建议）（执行摘要、关键指标、位置依据、成本拆分、回本与保本、三情景、敏感性、画像适配、方案对比、风险与核实清单、来源/假设附录、免责声明）；每个数字带 `[S#]` 来源编号；`defaults_used` 时附「参数来源声明」；品牌为占位词（如「待定」）时标题回退品类（如「奶茶 开店投资分析报告」）；`build_report` 冻结签名保持不变，P2 排序/复盘通过 `PlanVersion.extra` 传入 | `ria/report/`（`builder.py`、`ranking.py`、`lifecycle` 消费） |
-| 中文界面（5 视图） | 对话开户 / 点位与位置数据 / 测算与方案对比 / 报告 / 版本历史（Streamlit，只调服务层、不写公式、不直连 SQLite/网络）；含「成本参数来源核对」勾选（`defaults_used`）、版本/报告徽标；**P2：租约/加盟合同折叠面板、2–10 点位一键批量筛选（帕累托散点/雷达/踩点优先级/谈判筹码）、投后实绩回填/归因瀑布/贝叶斯确认/一键转参考店** | `app.py` → `ria/ui/main.py::run_app()`；`ria/ui/`（11 个模块：`main / charts / display / flows / sections / widgets / views_dialogue / views_location / views_calc / views_report / views_history`） |
+| 独立 Web 界面（5 视图） | React 19 + TypeScript + Vite 独立 SPA + FastAPI/Uvicorn REST API（`/api/v1/*`，由 `app.py` 单命令托管 `frontend/dist`）；5 视图：对话开户 / 点位与位置数据 / 测算与方案对比 / 报告 / 版本历史；自研 11 个纯 SVG 中文动效图表；含「成本参数来源核对」`defaults_used`、版本/报告徽标；**P2：租约/加盟合同面板、2–10 点位批量筛选（帕累托散点/雷达/踩点优先级/谈判筹码）、投后实绩回填/归因瀑布/贝叶斯确认/一键转参考店**；`prefers-reduced-motion` 完整降级 | `app.py` → `ria/api/app.py:app`；`ria/api/`（routers: meta/dialogue/location/calc/plans/reports）；`frontend/src/`（views/components/charts） |
 | 离线演示与基线 | `scripts/demo.py` 纯命令行全流程（12 步，含 P0/P1/P2 三大能力演示）；`python3 main.py` 旧基线数值不变；`scripts/smoke.sh` 一键离线冒烟（6 步） | `scripts/demo.py`、`main.py`、`scripts/smoke.sh` |
-| 自动化测试与验收 | 单元 / UI（AppTest）/ 集成 / E2E / 验收矩阵 / 冒烟：全量 **1208 passed**（unit 1050 · ui 43 · integration 20 · e2e 1 · acceptance 94）；23 项未完成清单全部 PASS、7 项基线回归通过；P0（AC-1~AC-14）、**P1（P1-AC-1~P1-AC-13）** 与 **P2（P2-AC-1~P2-AC-13）** 决策链路升级验收通过（`docs/ACCEPTANCE.md` §9/§10/§11）；核心新模块覆盖率：P2 `lifecycle.py` 91% / `ranking.py` 95% / `calibration_feedback.py` 96%，P1 channels 99% / field_audit 99% / cashflow 92% / montecarlo 97%，TOTAL 89% | `tests/**`、`docs/ACCEPTANCE.md`、`scripts/smoke.sh` |
+| 自动化测试与验收 | pytest（单元 / API / UI 纯函数 / 集成 / E2E / 验收矩阵）+ Vitest（前端组件/图表/视图）+ Playwright（真实浏览器 E2E 与视觉/动效/无障碍门禁）+ 冒烟：全量 pytest 与前端测试、Playwright 均全绿；23 项未完成清单全部 PASS、7 项基线回归通过；P0（AC-1~AC-14）、**P1（P1-AC-1~P1-AC-13）** 与 **P2（P2-AC-1~P2-AC-13）** 决策链路升级验收通过（`docs/ACCEPTANCE.md` §9/§10/§11）；核心新模块覆盖率：P2 `lifecycle.py` 91% / `ranking.py` 95% / `calibration_feedback.py` 96%，P1 channels 99% / field_audit 99% / cashflow 92% / montecarlo 97%，TOTAL 89% | `tests/**`、`docs/ACCEPTANCE.md`、`scripts/smoke.sh` |
 
 **目录结构概览**
 
 ```text
 Restaurant_Investment_AI/
-├── app.py                     # Streamlit 入口（调用 ria.ui.main.run_app，5 视图）
+├── app.py                     # 单命令入口：Uvicorn 启动 FastAPI + 托管 frontend/dist SPA
 ├── main.py                    # 旧命令行基线示例（输出数值与改造前一致）
 ├── investment_calculator.py   # 旧 API 兼容壳（委托 ria.calc）
 ├── amap_service.py            # 高德 REST 兜底（地理编码 / 分页周边 POI）
@@ -43,7 +43,8 @@ Restaurant_Investment_AI/
 │   ├── agent/                 # T4 中文对话状态机与槽位抽取（规则 + 可选 LLM）
 │   ├── plans/                 # T5 SQLite 方案库 / 对比 / 回退 / 应用
 │   ├── report/                # T6 画像规则 / 风险 / 建议 / 中文报告
-│   └── ui/                    # T7 中文 5 视图（main / charts / display / flows / sections / widgets / views_*）
+│   ├── api/                   # FastAPI REST API（app / schemas / errors / session_store / routers/*）
+│   └── ui/                    # 仅保留纯 Python 编排与展示：flows.py / display.py
 ├── config/
 │   ├── cost_defaults.yaml     # 成本项参考区间与默认值（示例，需核实）
 │   ├── scenarios.yaml         # 商场店 / 社区店模板（模型假设）
@@ -52,11 +53,12 @@ Restaurant_Investment_AI/
 │   ├── category_profiles.yaml # P0/P1 品类画像、渠道/产能/季节系数
 │   ├── field_audit_rules.yaml # P1 实地踩点规则
 │   └── location_codes.yaml    # 餐饮/购物分类代码子集与别名
+├── frontend/                  # React 19 + TypeScript 5 + Vite 6 独立前端（src / e2e / prototype）
 ├── scripts/
-│   ├── demo.py                # 离线全流程演示（12 步，含 P2 三大能力，不依赖 Streamlit）
+│   ├── demo.py                # 离线全流程演示（12 步，含 P2 三大能力，不依赖旧前端）
 │   ├── record_fixtures.py     # 可选：真实 MCP 取数写夹具（默认拒绝联网）
-│   └── smoke.sh               # 一键离线冒烟（6 步：环境 → pytest → main 基线 → demo → AppTest → 密钥扫描）
-├── tests/                     # unit 1050 · ui 43 · integration 20 · e2e 1 · acceptance 94（共 1208）
+│   └── smoke.sh               # 一键离线冒烟（6 步：环境 → pytest → main 基线 → demo → 前端构建+FastAPI/SPA+Playwright → 密钥扫描）
+├── tests/                     # unit / api / ui(纯函数) / integration / e2e / acceptance
 ├── docs/                      # MODEL / DEMO / TESTING / SECURITY / FIXTURES / ARCHITECTURE / ACCEPTANCE + notes/T0–T9、P0–P2、plans
 ├── data/                      # 运行数据（SQLite / 缓存 / 演示输出）——已 gitignore
 ├── pyproject.toml             # 依赖声明（uv）+ pytest / coverage 配置
@@ -80,7 +82,7 @@ Restaurant_Investment_AI/
   - `uv sync --frozen` 按锁文件准备仓库内 `.venv/` 并安装运行 + 开发依赖。
 - ⚠️ **本机环境说明**：系统 Python 没有 `pip` / `ensurepip`（也无写权限），**不要往系统 Python 装包**；项目依赖一律装在 `.venv/`。
   `main.py`、`ria.contracts`、`ria.calc`、`ria.agent` 等纯标准库路径也可直接用 `python3` 跑。
-- 不需要 Node、数据库服务或任何系统级依赖；SQLite 用标准库。
+- 前端构建与 Playwright E2E 需要 Node 20+ 与 npm（仅构建/测试期；运行期由 FastAPI 直接托管 `frontend/dist`，不需要 Node）。数据库用标准库 SQLite。
 
 ### 标准方式：uv（推荐，本机已验证）
 
@@ -94,7 +96,7 @@ uv sync --frozen          # 按 uv.lock 创建 .venv，并安装运行依赖 + d
 ```bash
 uv run python -m pytest -q
 uv run python scripts/demo.py --no-report
-LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none uv run python -m streamlit run app.py
+LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none uv run python app.py
 ```
 
 > 等价写法：直接调用 `.venv/bin/python ...`（`uv sync` 生成的虚拟环境）；本文档与 `scripts/smoke.sh` 中的 `.venv/bin/python`
@@ -116,8 +118,8 @@ python3 -m venv .venv
 ```
 
 依赖清单（`pyproject.toml` / `uv.lock` / `requirements.txt` / `requirements-dev.txt` 保持一致，固定版本）：
-`streamlit==1.69.0`、`pandas==3.1.2`、`plotly==7.3.0`、`requests==2.34.2`、`python-dotenv==1.2.5`、`PyYAML==6.0.5`；
-开发依赖：`pytest==9.2.0`、`pytest-cov==7.1.0`。
+`fastapi==0.170.10`、`uvicorn[standard]==0.41.0`、`pydantic==2.14.4`、`requests==2.34.2`、`python-dotenv==1.2.5`、`PyYAML==6.0.5`；
+开发依赖：`pytest==9.2.0`、`pytest-cov==7.1.0`、`httpx==0.29.0`。旧 Streamlit / pandas / plotly 已于 W3（F10）彻底移除。
 
 > 无需安装任何新依赖即可完成离线演示与全部测试；真实 MCP / LLM 才需要 `requests`（已装）与对应凭证（见下）。
 
@@ -160,18 +162,20 @@ cp .env.example .env
 
 ## 4. 快速开始
 
-### 4.1 离线 mock 模式（默认，一条命令启动中文界面）
+### 4.1 离线 mock 模式（默认，一条命令启动独立 Web 前端 + FastAPI）
 
 ```bash
 cd /home/behd/projects/Restaurant_Investment_AI/Restaurant_Investment_AI
-# 方式 1（uv run，自动使用项目 .venv；需先 uv sync --frozen）
-LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none uv run python -m streamlit run app.py
-# 方式 2（等价：直接调用 .venv 里的解释器）
-LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none .venv/bin/python -m streamlit run app.py
+uv sync --frozen
+# 构建独立前端（React + TypeScript + Vite → frontend/dist，由 FastAPI StaticFiles 托管）
+cd frontend && npm ci && npm run build && cd ..
+# 单命令启动 FastAPI + Uvicorn + 静态 SPA（默认 http://127.0.0.1:8000；可用 RIA_HOST / RIA_PORT 覆盖）
+LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none uv run python app.py
 ```
 
-浏览器打开提示的地址（默认 <http://localhost:8501>）。无头环境可加 `--server.headless true --server.port 8599`。
-界面为中文 5 视图（侧边栏导航）：**对话开户 / 点位与位置数据 / 测算与方案对比 / 报告 / 版本历史**；顶部与侧边栏固定显示
+浏览器打开 <http://127.0.0.1:8000>（健康检查 `GET /api/v1/health`；API 文档 `/docs`）。
+开发期可双终端热更新：终端 1 `uv run uvicorn ria.api.app:app --reload --port 8000`；终端 2 `cd frontend && npm run dev`（Vite `:5173` 代理 `/api` 到 `:8000`）。
+界面为中文 5 视图（顶部 5 步药丸导航）：**01 对话开户 / 02 点位与位置数据 / 03 测算与方案对比 / 04 报告 / 05 版本历史**；顶部与页脚固定显示
 「示例数据（mock，非实时）」「指数不是人数 / 月均非实时」「不构成投资建议」。
 
 - **无 LLM key**：`RIA_LLM_PROVIDER=none`（默认）→ 使用「**规则抽取模式**」，不访问任何 LLM 接口；界面显示当前抽取模式。
@@ -182,7 +186,7 @@ LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none .venv/bin/python -m streamlit run a
 - **客单价 / 日客流口径**：界面默认 `daily_customers = average_order_value = 0`（不把示例数字冒充用户锚点），由位置营收区间
   （T3 品类基准 × 消费画像 / 参考店校准）提供；无快照且未手工填写时会给中文校验提示（先查点位快照或手工填日客流/客单价）。
 
-### 4.2 纯命令行离线演示（不依赖 Streamlit）
+### 4.2 纯命令行离线演示（命令行路径）
 
 ```bash
 uv run python scripts/demo.py                      # 或：.venv/bin/python scripts/demo.py
@@ -204,7 +208,7 @@ uv run python scripts/demo.py                      # 或：.venv/bin/python scri
    RIA_REAL_MCP=1 .venv/bin/python -m ria.location.mcp_probe
    ```
 
-3. 切换运行模式：`LOCATION_PROVIDER=mcp .venv/bin/python -m streamlit run app.py`（或其它服务调用里设 `LOCATION_PROVIDER=mcp`）。
+3. 切换运行模式：`LOCATION_PROVIDER=mcp uv run python app.py`（或其它服务调用里设 `LOCATION_PROVIDER=mcp`）。
    页面/报告会显示「实时 MCP · 统计月份」；若凭证缺失/失效/额度用尽，或进程环境设置了 `RIA_REAL_MCP=0`（硬关闭），
    会给出中文 `RiaUnavailableError` 提示，可随时切回 `LOCATION_PROVIDER=mock`。
 4. 受控取数写夹具（默认拒绝联网，先 `--dry-run`）：见 `docs/FIXTURES.md` 第 4 节。
@@ -218,14 +222,17 @@ uv run python scripts/demo.py                      # 或：.venv/bin/python scri
 
 | 目的 | 命令 | 期望（2026-12-29 最终实测） |
 |---|---|---|
-| 一键离线冒烟 | `bash scripts/smoke.sh` | **6/6 PASS**，退出码 0（环境 → 全量 pytest → `main.py` 基线 → `demo.py --no-report` → Streamlit AppTest → 密钥扫描） |
-| 全量测试（离线） | `.venv/bin/python -m pytest -q` | **1208 passed**（unit 1050 / ui 43 / integration 20 / e2e 1 / acceptance 94），0 failed / 0 xfailed，约 34s |
+| 一键离线冒烟 | `bash scripts/smoke.sh` | **6/6 PASS**，退出码 0（环境 → 全量 pytest → `main.py` 基线 → `demo.py --no-report` → 前端构建 + FastAPI/SPA + Playwright 无头冒烟 → 密钥扫描） |
+| 全量测试（离线） | `uv run python -m pytest -q` | 全量 pytest 全绿（unit / api / ui 纯函数 / integration / e2e / acceptance） |
+| 前端类型与单测 | `cd frontend && npm run typecheck && npm run test` | Vitest（UI 组件 / 11 个 SVG 图表 / 5 个业务视图）全绿 |
+| 前端生产构建 | `cd frontend && npm run build` | 输出 `frontend/dist/`；首屏 JS gzip < 200KB（约 166KB） |
+| 浏览器 E2E + 视觉/动效门禁 | `cd frontend && npx playwright test` | Playwright 全绿：full-flow / p0-p1-p2 / errors / visual-motion-gates（1440×900 与 390×844、reduced-motion、0 溢出、0 console error、0 外网请求） |
 | 覆盖率 | `.venv/bin/python -m pytest -q --cov=ria --cov-report=term-missing` | 目标：calc / revenue / plans ≥85%，agent / report ≥80%，P1/P2 新核心模块 ≥90%；当前 **TOTAL 89%**（P2：`ranking.py` 95% · `calibration_feedback.py` 96% · `lifecycle.py` 91%；P1：`channels.py` 99% · `field_audit.py` 99% · `montecarlo.py` 97% · `cashflow.py` 92%；`model.py` 90% · `risks.py` 88% · `builder.py` 87%；明细见 `docs/ACCEPTANCE.md` §11） |
 | 旧 API 基线 | `.venv/bin/python -m pytest tests/unit/test_calc_legacy.py -q` | 19 passed（305000 / 81000 / 63850 / 17150 / 17.7842566 等） |
 | 旧命令行基线 | `python3 main.py` | 退出码 0；数值与改造前一致（含三情景、保本 101.14→102、预算超支 5000、ROI 5.62%/67.48%） |
 | 离线完整演示 | `.venv/bin/python scripts/demo.py`（或加 `--no-report`） | 退出码 0；12 步输出（含 P2 多点位排序/合同生命周期/投后实绩闭环）；报告标题「奶茶 开店投资分析报告」，含 `COST_DEFAULTS_USED` 与参数来源声明 |
-| UI 测试（AppTest） | `.venv/bin/python -m pytest tests/ui -q` | **43 passed**（5 视图、mock 全流程、参考店校准、`defaults_used` 勾选、规则表与报告一致、错误路径、P0/P1/P2 面板与报告透出） |
-| 集成 / E2E / 验收 | `.venv/bin/python -m pytest tests/integration tests/e2e tests/acceptance -q` | 115 passed（20 + 1 + 94，含 P0/P1/P2 补充验收） |
+| API 测试 | `uv run python -m pytest tests/api -q` | 覆盖 `/api/v1/*` 全部端点、确认门禁 409、重复实绩 409、503 切回 mock、报告中文文件名 |
+| 集成 / E2E / 验收 | `uv run python -m pytest tests/integration tests/e2e tests/acceptance -q` | 全绿（HTTP E2E + 验收矩阵 + 依赖/文档自检） |
 | 真实 MCP 冒烟（默认跳过） | `RIA_REAL_MCP=1 .venv/bin/python -m ria.location.mcp_probe` | 显式开关才联网；≤5 次只读请求；不打印凭证 |
 | 23 项验收证据 | 见 `docs/ACCEPTANCE.md` | 清单 7、8、10–30 全部 **PASS**（无 N/A）；7 项基线（1–6、9）回归通过 |
 
@@ -278,9 +285,9 @@ bash scripts/smoke.sh
 核对积分消耗（`data/location_cache.json` 的 `quota` 或控制台用量）→ 记录事故但不写凭证值 → 用第 4 节的密钥扫描方法复核。
 `AMAP_MCP_TOKEN` 与 `AMAP_MCP_URL` 只存在于本地 `.env`（已忽略）；代码、夹具、日志、报告、异常信息均不打印凭证（T2 已实现脱敏）。
 
-**Q8：Streamlit 页面打不开或命令报错？**
-确认用 `.venv/bin/python -m streamlit run app.py`（系统 Python 无依赖）；端口占用时加 `--server.port 8599`；
-无头环境加 `--server.headless true`。本机若有 `HTTP(S)_PROXY`，健康检查请用 `curl --noproxy '*' http://127.0.0.1:8599/_stcore/health`。
+**Q8：Web 页面打不开或命令报错？**
+先确认已构建前端 `cd frontend && npm ci && npm run build`，再用 `uv run python app.py` 启动 FastAPI + Uvicorn（默认 `127.0.0.1:8000`；端口占用可设 `RIA_PORT=8001`）；
+开发期可用 `uv run uvicorn ria.api.app:app --reload` + `cd frontend && npm run dev`。本机若有 `HTTP(S)_PROXY`，健康检查请用 `curl --noproxy '*' http://127.0.0.1:8000/api/v1/health`。
 若页面提示参数校验失败（如未接位置营收且日客流/客单价为 0），请先在「点位与位置数据」查询点位快照，或在「月度经营」手工填写日客流/客单价；
 也可用 `scripts/demo.py` 在命令行复现全流程。
 
@@ -296,18 +303,29 @@ bash scripts/smoke.sh
 - **全部工作包已交付**：
   - **T0**：冻结契约 `ria/contracts.py`、仓库基线与公共样例；
   - **T1–T6**：计算引擎、位置数据层、营收模型与场景模板、对话抽取与确认门禁、方案库/对比/版本、画像规则/风险/报告；
-  - **T7**：中文 5 视图界面（`app.py` → `ria/ui/` 11 个模块；`tests/ui` 43 条 AppTest 含 P0/P1/P2；含「成本参数来源核对」`defaults_used`、参考店校准输入、规则表与报告一致）；
+  - **F0–F11（前端换栈重写）**：退役 Streamlit/pandas/plotly，改为 React 19 + TypeScript 5 + Vite 6 独立 SPA + FastAPI/Uvicorn REST API；保留纯 Python 编排 `ria/ui/flows.py` 与 `ria/ui/display.py`；5 视图、11 个自研 SVG 图表、Playwright E2E 与 SKILL.md §9 视觉/动效/无障碍门禁；
   - **T8**：文档（README / MODEL / DEMO / TESTING / SECURITY / FIXTURES / ARCHITECTURE）、`scripts/demo.py` 离线演示、依赖与环境/安全基线；
-  - **T9**：`tests/integration`（20）、`tests/e2e`（1）、`tests/acceptance`（94）、`scripts/smoke.sh`、`docs/ACCEPTANCE.md`；
+  - **T9**：`tests/integration`、`tests/e2e`、`tests/acceptance`、`scripts/smoke.sh`、`docs/ACCEPTANCE.md`；
   - **P0 / P1 / P2 决策链路升级**（`docs/plans/P0/P1/P2_*`、`docs/notes/P0/P1/P2.md`）：相对校准/位置特征/三层门禁/逆向底线/招商核验 → 双渠道/产能/淡旺季/蒙特卡洛/实地踩点 → **多候选点位排序与帕累托 + 租约/加盟合同生命周期 NPV/IRR + 投后实绩四维归因/经验贝叶斯/参考店回流**。
 - **验收结论**：`docs/ACCEPTANCE.md` 23 项未完成清单（7、8、10–30）**全部 PASS**、无 N/A（清单 16 的真实 MCP 在线冒烟为可选、本轮不执行，W1 已完成 5 次只读探测并记录于 `docs/notes/T2.md`）；7 项基线（1–6、9）回归通过。
-- **最终实测**：`.venv/bin/python -m pytest -q` → **1208 passed**（0 xfailed）；覆盖率 **TOTAL 89%**（`ranking.py` 95%、`calibration_feedback.py` 96%、`lifecycle.py` 91%、`channels.py` 99%、`field_audit.py` 99%、`montecarlo.py` 97%、`cashflow.py` 92%）；`bash scripts/smoke.sh` → **6/6 PASS**；
-  `python3 main.py` 基线不变；`scripts/demo.py` 退出码 0；Streamlit headless 启动健康检查 HTTP 200。
+- **最终实测**：`uv run python -m pytest -q` 全量全绿；`cd frontend && npm run typecheck && npm run test && npm run build` 全绿（首屏 JS gzip 约 166KB）；`cd frontend && npx playwright test` 全绿；`bash scripts/smoke.sh` → **6/6 PASS**；`python3 main.py` 基线 0 漂移；`scripts/demo.py` 退出码 0；`GET /api/v1/health` 与 `GET /` 均 200。
 - **已修复缺陷/需求（W1–W3，记录于各 `docs/notes/T*.md`）**：
   D1（T3 锚点尺度 → 默认未校准、相对热度 1.0 + 警告）、D2（T4 自然表达）、D3（T1/T3：`compute` 在提供有效 `revenue_inputs` 时允许 `params.average_order_value == 0`，
   `validate_params(..., allow_zero_order_value=...)` 同步支持；界面/CLI 默认 0/0 走品类基准）、D4/D5（D5：报告标题在品牌为占位词「待定」时回退品类/「餐饮项目」）、
   D6（T6：含方案对比的报告对比表文本统一软化，禁用词 0 命中）、R3（成本参数示例默认值来源标注 + `COST_DEFAULTS_USED` + 报告参数来源声明 + 界面核对勾选）、
   R4（界面画像规则表含 `budget_over`，与报告一致）。
-- **残余观察项**：真实 MCP / 真实 LLM 在线冒烟为可选、默认不执行；AppTest 不执行浏览器端下载/Plotly 交互（已用 session_state 载荷 + 纯函数单测补强）；
+- **残余观察项**：真实 MCP / 真实 LLM 在线冒烟为可选、默认不执行（默认 mock + 规则抽取 0 外网请求）；真实浏览器下载、响应式与 reduced-motion 已由 Playwright 门禁覆盖；
   历史文档（`docs/notes/T0.md`、`T2.md` 与 `项目完成度评估.md` 的早期记录）中仍提到已删除的根目录遗留脚本 `test_amap.py`（W3 已删除，原因见 `docs/notes/T8.md` 第 11 节）。
 - 安全与合规基线见 `docs/SECURITY.md`；数据来源与 mock 声明见 `docs/FIXTURES.md`；口径与公式见 `docs/MODEL.md`；验收证据见 `docs/ACCEPTANCE.md`。
+
+
+---
+
+## 8. 前端换栈与验证入口（F0–F11）
+
+- **独立前端**：`frontend/`（React 19 + TypeScript 5 + Vite 6 + Vitest + Playwright），冻结 Design Tokens 位于 `frontend/src/styles/tokens.css`；视觉基准原型保留在 `frontend/prototype/index.html`。
+- **Python API**：`ria/api/`（FastAPI + Uvicorn + Pydantic v2），统一复用 `ria/ui/flows.py` / `ria/ui/display.py` 与领域服务；错误体统一为 `{error:{code,message,hint,field}}`；`app.py` 为唯一启动入口并由 FastAPI `StaticFiles` / SPA fallback 托管 `frontend/dist`。
+- **构建产物与性能**：`cd frontend && npm run build` 生成单页产物，首屏 JS gzip 约 166KB（< 200KB 预算），无 CDN / 无外链字体 / 0 外网请求。
+- **E2E 与视觉门禁**：`cd frontend && npx playwright test` 运行 full-flow、p0-p1-p2、errors、visual-motion-gates（桌面 1440×900 与移动 390×844、0 横向溢出、0 console error、`prefers-reduced-motion` 全部可见、全键盘可达）。
+- **一键冒烟**：`bash scripts/smoke.sh`（6 步，含前端构建校验、真实 FastAPI+SPA 探测与 Playwright 无头核心冒烟）。
+- **接口与交接**：各任务细节见 `docs/notes/F0.md` … `docs/notes/F11.md`，验收记录见 `docs/ACCEPTANCE.md`。

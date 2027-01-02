@@ -1,0 +1,380 @@
+/* ============================================================
+   01 对话开户视图增量样式（基准：frontend/prototype/index.html）
+   只补充 global.css 未覆盖的细节；色板与动效曲线全部取 tokens.css。
+   ============================================================ */
+
+.dialogue-view {
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- Hero：次级文字链（跳过对话）与紧凑态收起 ---------- */
+.hero-skip {
+  display: flex;
+  justify-content: center;
+  margin-top: 22px;
+}
+
+.text-link {
+  border: 0;
+  background: none;
+  padding: 8px 10px;
+  min-height: 40px;
+  font-size: 13px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line-2);
+  border-radius: 0;
+  transition:
+    color 0.2s,
+    border-color 0.2s;
+}
+.text-link:hover {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+.text-link[disabled] {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.hero-extras {
+  transition:
+    opacity 0.4s,
+    max-height 0.6s var(--ease-out);
+  max-height: 200px;
+  overflow: hidden;
+}
+.hero.compact .hero-extras {
+  opacity: 0;
+  max-height: 0;
+  margin: 0;
+  pointer-events: none;
+}
+
+.dialogue-alert {
+  margin-bottom: 18px;
+}
+
+/* ---------- 双栏工作台 ---------- */
+.dialogue-work {
+  margin-top: 20px;
+  align-items: stretch;
+}
+
+.chat-panel .card-body,
+.profile-panel .card-body {
+  padding: 0;
+}
+
+.mode-note {
+  margin: 10px 24px 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.mode-note b {
+  color: var(--ink-2);
+  font-weight: 600;
+}
+.mode-llm-note {
+  margin: 8px 24px 0;
+  font-size: 12px;
+  color: var(--warn);
+}
+
+.chat-panel .msgs {
+  flex: 1 1 auto;
+  max-height: 520px;
+  min-height: 240px;
+}
+.msg + .msg {
+  margin-top: 0;
+}
+
+.chat-foot {
+  margin-top: auto;
+  border-top: 1px solid var(--line);
+}
+
+.next-q {
+  padding: 14px 24px 4px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.next-q-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.next-q p {
+  margin: 0;
+  line-height: 1.7;
+}
+.next-q-default {
+  margin-top: 4px !important;
+  font-size: 12px;
+}
+.next-q.done {
+  color: var(--ok);
+  font-weight: 600;
+  padding-bottom: 14px;
+}
+
+.quick .chip[disabled] {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.quick {
+  padding-top: 10px;
+}
+
+/* ---------- 需求画像：槽位卡片 ---------- */
+.slot .v {
+  overflow-wrap: anywhere;
+}
+.slot-src {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--faint);
+}
+
+/* ---------- 待确认假设卡片（琥珀色高亮） ---------- */
+.pending-zone {
+  margin: 14px 24px 0;
+  padding: 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid #f3d19e;
+  background: var(--warn-bg);
+}
+.pending-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pending-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--warn);
+}
+.pending-head p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--warn);
+}
+.pending-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+.pending-card {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid #f3d19e;
+  background: #fffdf8;
+}
+.pending-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.pending-value {
+  margin-top: 4px;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.pending-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.pending-card .acts {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+.pending-edit {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pending-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line-2);
+  background: #fff;
+  font-size: 14px;
+}
+.pending-input:focus {
+  outline: 0;
+  border-color: var(--ink);
+  box-shadow: 0 0 0 3px rgba(10, 10, 11, 0.06);
+}
+.pending-input[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+.pending-error {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--bad);
+}
+
+/* ---------- 附加槽位折叠区 ---------- */
+.profile-extra {
+  margin: 0 24px 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.extra-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 0 8px;
+}
+.extra-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.extra-row:last-child {
+  border-bottom: 0;
+}
+.extra-row .l {
+  color: var(--muted);
+  font-size: 12px;
+  min-width: 92px;
+}
+.extra-row .v {
+  font-weight: 600;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.extra-row.pending .v {
+  color: var(--warn);
+}
+.extra-row.empty .v {
+  color: var(--faint);
+  font-weight: 500;
+}
+
+/* ---------- 确认门禁 ---------- */
+.gate .generate-cta {
+  flex: none;
+}
+
+/* ---------- 精简测算快览 ---------- */
+.dialogue-result {
+  margin-top: 48px;
+}
+.dialogue-verdict {
+  margin-bottom: 20px;
+}
+.dialogue-verdict .badge {
+  background: var(--surface-muted);
+  color: var(--ink-2);
+}
+.dialogue-verdict[data-tone="bad"] .badge {
+  background: var(--bad-bg);
+  color: var(--bad);
+}
+.dialogue-verdict[data-tone="warn"] .badge {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.dialogue-verdict[data-tone="info"] .badge {
+  background: #eef3ff;
+  color: #1e3a8a;
+}
+.dialogue-verdict[data-tone="ok"] .badge {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+.verdict-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px !important;
+  font-size: 12px;
+  color: var(--muted) !important;
+}
+.preview-compliance {
+  margin-top: 14px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+.plan-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.dialogue-preview-banner {
+  margin-bottom: 16px;
+}
+.dialogue-preview-banner ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.dialogue-preview-skeleton {
+  padding: 22px 24px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.dialogue-next {
+  margin-top: 28px;
+}
+
+@media (max-width: 960px) {
+  .dialogue-work {
+    grid-template-columns: 1fr;
+  }
+  .chat-panel .msgs {
+    max-height: 420px;
+  }
+}
+
+@media (max-width: 560px) {
+  .mode-note,
+  .mode-llm-note,
+  .next-q,
+  .pending-zone,
+  .profile-extra {
+    margin-left: 16px;
+    margin-right: 16px;
+  }
+  .quick {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+  .pending-card .acts .pill {
+    height: 36px;
+    min-height: 36px;
+  }
+}

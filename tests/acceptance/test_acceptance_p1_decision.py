@@ -384,28 +384,72 @@ def test_p1_ac7_all_26_risk_codes_mapped_and_implemented():
 
 
 def test_p1_ac8_ui_demo_artifacts_and_charts_present():
-    assert (ROOT / "tests/ui/test_app_p1.py").is_file()
+    """P1-AC-8：UI（React+FastAPI 新栈）与 Demo 端到端闭环。
+
+    旧 Streamlit 视图（`ria/ui/views_location.py` / `views_calc.py` / `charts.py`）已于 W3 退役，
+    本用例迁移为检查新栈对应产物，业务数值断言保持不变：
+    - 后端路由：`ria/api/routers/location.py`（实地踩点预览）、`calc.py`（双渠道/淡旺季/蒙特卡洛）；
+    - 前端视图：`frontend/src/views/location/FieldAuditForm.tsx`、`frontend/src/views/calc/{CoreTab,AdvancedTab}.tsx`；
+    - 图表组件：`frontend/src/components/charts/{MonteCarloHistChart,CashflowTimelineChart}.tsx`；
+    - Playwright E2E：`frontend/e2e/p0-p1-p2.spec.ts`（浏览器侧踩点硬伤拦截 / 双渠道 / 淡旺季 / 蒙特卡洛）。
+    """
+    assert (ROOT / "frontend/e2e/p0-p1-p2.spec.ts").is_file(), "缺少 P1/P2 Playwright E2E 规格"
+    assert (ROOT / "frontend/playwright.config.ts").is_file()
+    assert (ROOT / "frontend/e2e/visual-motion-gates.spec.ts").is_file()
+
     demo_src = (ROOT / "scripts/demo.py").read_text(encoding="utf-8")
     for token in ("print_p1_features", "print_field_audit_compare", "channel_model", "field_audit", "seasonality"):
         assert token in demo_src, f"demo.py 缺少 P1 展示：{token}"
-    ui_src = (ROOT / "ria/ui/views_location.py").read_text(encoding="utf-8")
-    assert "实地踩点回填" in ui_src and "loc_fa_save_btn" in ui_src
-    calc_src = (ROOT / "ria/ui/views_calc.py").read_text(encoding="utf-8")
-    for token in ("calc_channel_enabled", "calc_season_enabled", "概率压力测试与淡旺季现金流", "monte_carlo_figure"):
-        assert token in calc_src
-    charts_src = (ROOT / "ria/ui/charts.py").read_text(encoding="utf-8")
-    assert "def monte_carlo_figure" in charts_src
-    # 图表函数可基于真实结果生成
+
+    # 后端路由：实地踩点预览 / 双渠道・淡旺季・蒙特卡洛评估编排
+    location_router = (ROOT / "ria/api/routers/location.py").read_text(encoding="utf-8")
+    for token in ("field-audit/preview", "field_audit_preview", "property", "preview"):
+        assert token in location_router, f"ria/api/routers/location.py 缺少实地踩点：{token}"
+    calc_router = (ROOT / "ria/api/routers/calc.py").read_text(encoding="utf-8")
+    for token in ("apply_channel_model", "apply_seasonality", "monte_carlo_for", "cashflow_timeline_for"):
+        assert token in calc_router, f"ria/api/routers/calc.py 缺少 P1 编排：{token}"
+
+    # 前端视图：实地踩点回填 + 双渠道 / 淡旺季 / 蒙特卡洛
+    location_form = (ROOT / "frontend/src/views/location/FieldAuditForm.tsx").read_text(encoding="utf-8")
+    for token in ("实地踩点回填", "保存实地踩点回填并应用到当前快照", "PROPERTY_COMPLIANCE_BLOCK"):
+        assert token in location_form, f"FieldAuditForm.tsx 缺少实地踩点：{token}"
+    advanced = (ROOT / "frontend/src/views/calc/AdvancedTab.tsx").read_text(encoding="utf-8")
+    for token in (
+        "启用双渠道营收与成本联动",
+        "启用淡旺季 12 个月季节系数与爬坡期逐月现金流时间轴",
+        "蒙特卡洛概率压力测试（P1-2）",
+        "淡旺季与爬坡期现金流时间轴（P1-1）",
+    ):
+        assert token in advanced, f"AdvancedTab.tsx 缺少 P1 模块：{token}"
+
+    # 11 个纯 SVG 图表套件（F4）中的 P1 图表
+    montecarlo_chart = (ROOT / "frontend/src/components/charts/MonteCarloHistChart.tsx").read_text(encoding="utf-8")
+    assert "稳态月净利分布" in montecarlo_chart
+    cashflow_chart = (ROOT / "frontend/src/components/charts/CashflowTimelineChart.tsx").read_text(encoding="utf-8")
+    for token in ("累计净现金流", "淡旺季"):
+        assert token in cashflow_chart, f"CashflowTimelineChart.tsx 缺少：{token}"
+    charts_index = (ROOT / "frontend/src/components/charts/index.ts").read_text(encoding="utf-8")
+    for token in ("MonteCarloHistChart", "CashflowTimelineChart", "WaterfallChart", "ParetoScatterChart", "RankingRadarChart"):
+        assert token in charts_index, f"charts/index.ts 缺少图表导出：{token}"
+
+    # 业务数值：蒙特卡洛与淡旺季时间轴可基于真实引擎结果生成
     profile = UserProfile(category="奶茶", store_type="community")
     legacy = make_legacy_params()
     mc = run_monte_carlo(compute(legacy), None, legacy, profile, n_trials=500)
-    from ria.ui import charts
-    fig = charts.monte_carlo_figure(mc, "steady_profit")
-    assert fig is not None
+    assert isinstance(mc, dict) and mc.get("enabled") is True and mc.get("n_trials") == 500
+    assert mc["profit_p10"] <= mc["profit_p50"] <= mc["profit_p90"]
+    for ratio in (
+        mc["monthly_loss_prob"],
+        mc["first_year_loss_prob"],
+        mc["cash_crunch_prob"],
+        mc["unrecoverable_prob"],
+    ):
+        assert 0.0 <= ratio <= 1.0
     tl = simulate_cashflow_timeline(
         compute(make_legacy_params()), make_legacy_params(), opening_month=4, category_key="milk_tea"
     )
-    assert charts.cashflow_timeline_figure(tl) is not None
+    assert isinstance(tl, dict) and len(tl["seasonality_curve"]) == 12
+    assert tl["seasonal_payback_month"] is not None and tl["peak_operating_deficit"] >= 0
 
 
 # ---------------------------------------------------------------------------

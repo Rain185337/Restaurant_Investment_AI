@@ -1,0 +1,214 @@
+/* ============================================================
+   共享业务展示组件样式（ComparisonPanel / ProfileRulesTable /
+   DecisionGateBanner / SourceList）
+   ============================================================ */
+
+.shared-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.shared-section-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+/* ---------- ComparisonPanel ---------- */
+.comparison-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 24px 22px;
+}
+.comparison-note {
+  font-size: 12px;
+  line-height: 1.7;
+}
+.comparison-subtitle {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.comparison-highlights ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--ink-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.comparison-table th[scope="row"] {
+  font-weight: 600;
+  color: var(--ink);
+  white-space: normal;
+  min-width: 128px;
+}
+.comparison-delta-row th,
+.comparison-delta-row td {
+  background: var(--surface-subtle);
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 500;
+  border-bottom: 1px solid var(--line);
+}
+.comparison-delta-row td.delta {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+.comparison-delta-row td.delta.baseline {
+  color: var(--faint);
+}
+.comparison-foot {
+  font-size: 12px;
+}
+
+/* ---------- DecisionGateBanner ---------- */
+.decision-gate {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.decision-gate-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface-muted);
+}
+.decision-gate-summary.gate-bad {
+  background: var(--bad-bg);
+  border-color: #f4c7b4;
+}
+.decision-gate-summary.gate-warn {
+  background: var(--warn-bg);
+  border-color: #f3d19e;
+}
+.decision-gate-summary.gate-info {
+  background: #eef3ff;
+  border-color: #dbe6ff;
+}
+.decision-gate-summary.gate-ok {
+  background: var(--ok-bg);
+  border-color: #c7ebd3;
+}
+.decision-gate-summary-text {
+  flex: 1;
+  min-width: 200px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.decision-gate-count {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.decision-gate-tiers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.decision-tier {
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.decision-tier.tier-bad {
+  background: var(--bad-bg);
+  border-color: #f4c7b4;
+}
+.decision-tier.tier-warn {
+  background: var(--warn-bg);
+  border-color: #f3d19e;
+}
+.decision-tier.tier-info {
+  background: #eef3ff;
+  border-color: #dbe6ff;
+}
+.decision-tier-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.decision-tier-head h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  flex: 1;
+  min-width: 0;
+}
+.decision-tier-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.decision-tier-empty {
+  margin: 0;
+  font-size: 12px;
+}
+.decision-tier-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.decision-tier-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+.decision-tier-item-title {
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.5;
+  word-break: break-word;
+}
+.decision-tier-item-code {
+  font-size: 11px;
+}
+.decision-gate-unmapped ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* ---------- SourceList ---------- */
+.source-note {
+  font-size: 12px;
+  word-break: break-word;
+}
+
+@media (max-width: 960px) {
+  .decision-gate-tiers {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .comparison-body {
+    padding: 14px 16px 18px;
+  }
+}

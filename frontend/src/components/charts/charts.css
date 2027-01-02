@@ -1,0 +1,273 @@
+/* ============================================================
+   纯 SVG 图表套件样式 —— 亮底白卡 + 黑主色 + 单一暖橙标点
+   与 frontend/src/styles/tokens.css 保持一致，全部动效在
+   prefers-reduced-motion: reduce 下立即呈现终态。
+   ============================================================ */
+.chart {
+  position: relative;
+  margin: 0;
+  width: 100%;
+  font-family: var(--font-body, system-ui, sans-serif);
+  color: var(--ink, #0a0a0b);
+}
+.chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+.chart--empty {
+  min-height: 96px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.chart-empty {
+  width: 100%;
+  padding: 34px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted, #6d6d73);
+  border: 1px dashed var(--line-2, rgba(10, 10, 11, 0.14));
+  border-radius: var(--radius-sm, 14px);
+  background: var(--surface-subtle, #fcfcfd);
+}
+
+/* ---------- SVG 文字与线条 ---------- */
+.chart text {
+  font-family: var(--font-body, system-ui, sans-serif);
+}
+.chart .chart-num {
+  font-family: var(--font-num, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+.chart-tick {
+  font-size: 11px;
+  fill: var(--muted, #6d6d73);
+}
+.chart-axis-title {
+  font-size: 10.5px;
+  fill: var(--faint, #a1a1a8);
+}
+.chart-label {
+  font-size: 12px;
+  fill: var(--ink, #0a0a0b);
+}
+.chart-label-muted {
+  font-size: 11px;
+  fill: var(--muted, #6d6d73);
+}
+.chart-note {
+  font-size: 10.5px;
+  fill: var(--muted, #6d6d73);
+}
+.chart-grid-line {
+  stroke: var(--line, rgba(10, 10, 11, 0.08));
+  stroke-width: 1;
+}
+.chart-axis-line {
+  stroke: var(--line-2, rgba(10, 10, 11, 0.14));
+  stroke-width: 1;
+}
+.chart-zero-line {
+  stroke: rgba(10, 10, 11, 0.3);
+  stroke-width: 1;
+}
+.chart-zero-line-strong {
+  stroke: rgba(10, 10, 11, 0.45);
+  stroke-width: 1.2;
+}
+.chart-threshold-line {
+  stroke: var(--accent, #ff6a3d);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 4;
+}
+.chart-threshold-label {
+  font-size: 11px;
+  font-weight: 600;
+  fill: #b45309;
+}
+.chart-line {
+  fill: none;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.chart-line-secondary {
+  stroke-width: 2;
+  stroke-dasharray: 5 4;
+}
+.chart-connector {
+  stroke: rgba(10, 10, 11, 0.18);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.chart-point {
+  cursor: pointer;
+  outline: none;
+}
+.chart-point:focus-visible,
+.chart-hit:focus-visible {
+  outline: none;
+  stroke: var(--accent, #ff6a3d);
+  stroke-width: 2.5;
+}
+.chart-hit {
+  fill: transparent;
+  cursor: pointer;
+  outline: none;
+}
+/* 仅透明热区（.chart-hit）与数据点（.chart-point）接收指针事件，避免文字/网格线遮挡悬停 */
+.chart-svg line,
+.chart-svg path,
+.chart-svg polygon,
+.chart-svg text,
+.chart-svg rect:not(.chart-hit),
+.chart-svg circle:not(.chart-point) {
+  pointer-events: none;
+}
+.chart-hit:hover {
+  fill: rgba(10, 10, 11, 0.025);
+}
+.chart-sector {
+  transition: fill 0.2s ease;
+}
+.chart-sector:hover {
+  fill: rgba(10, 10, 11, 0.05);
+}
+
+/* ---------- 中文交互 Tooltip ---------- */
+.chart-tip {
+  position: absolute;
+  z-index: 5;
+  transform: translate(-50%, calc(-100% - 12px));
+  min-width: 140px;
+  max-width: 270px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(10, 10, 11, 0.93);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.55;
+  box-shadow: 0 12px 32px rgba(10, 10, 11, 0.24);
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.chart-tip-title {
+  font-weight: 700;
+  font-size: 12.5px;
+}
+.chart-tip-sub {
+  color: rgba(255, 255, 255, 0.66);
+  font-size: 11px;
+}
+.chart-tip-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.chart-tip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.chart-tip-row-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: rgba(255, 255, 255, 0.74);
+  white-space: nowrap;
+}
+.chart-tip-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex: none;
+}
+.chart-tip-row-value {
+  font-family: var(--font-num, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
+  letter-spacing: -0.02em;
+}
+.chart-tip-note {
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+/* ---------- 进场动效：终态即基础样式，动画只做过渡 ---------- */
+@keyframes chart-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.chart-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  animation: chart-draw var(--dur-chart, 1200ms) var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+@keyframes chart-grow-x {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+.chart-grow-x {
+  transform-box: fill-box;
+  animation: chart-grow-x 900ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+@keyframes chart-grow-y {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+.chart-grow-y {
+  transform-box: fill-box;
+  animation: chart-grow-y 900ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+@keyframes chart-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.chart-fade {
+  animation: chart-fade 480ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+.chart-fade-delayed {
+  animation-delay: 700ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chart-draw,
+  .chart-grow-x,
+  .chart-grow-y,
+  .chart-fade {
+    animation: none !important;
+  }
+  .chart-draw {
+    stroke-dasharray: none;
+    stroke-dashoffset: 0;
+  }
+  .chart-grow-x,
+  .chart-grow-y {
+    transform: none !important;
+  }
+}

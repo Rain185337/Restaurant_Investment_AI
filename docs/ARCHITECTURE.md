@@ -86,10 +86,10 @@
 | `ria/agent/` | T4 | 中文槽位抽取（规则 + 可选 LLM 增强）、多轮追问、默认建议、确认/拒绝门禁 | `new_state`、`handle_message`、`next_question`、`confirm_fields`、`reject_fields`、`suggest_defaults` |
 | `ria/plans/` | T5 | SQLite 方案库、版本号自增、确认审计、对比、回退（复制为新版本）、确认后应用；**P2-3 `store_actuals` 投后实绩表**（仅存储/校验/存取，不 import revenue/report/calc） | `PlanService`：`create_plan / list_plans / get_plan / save_version / list_versions / get_version / confirm_version / compare / rollback / apply_version / list_confirmations / record_actual / list_actuals / delete_actual` |
 | `ria/report/` | T6 | 画像规则（`AppliedRule`）、风险规则库（`RiskItem`，P1 26 类 → P2 后 30 类含 `COST_DEFAULTS_USED` 与 P0/P1/P2 新增 14 类）、三层决策门禁（`classify_risk_tiers`）、逆向保本/现金存活月数/招商话术核验（`reverse_stress.py`）、**P2-1 多候选点位四维加权排序与帕累托前沿**（`ranking.py`：`score_candidate / rank_candidates`）、条件式建议、最坏现金需求、中文报告模板（P2-2 生命周期表/P2-1 排序表/P2-3 投后复盘表）、措辞软化（含对比表，D6 修复）、标题回退（品牌占位 → 品类，D5 修复）、`defaults_used` 参数来源声明 | `apply_profile_rules()`、`evaluate_risks()`、`classify_risk_tiers()`、`defaults_used_flag()`、`evaluate_reverse_stress()`、`evaluate_franchise_claim()`、`score_candidate()`、`rank_candidates()`、`build_report()`、`to_markdown()`、`render_markdown()` |
-| `app.py` + `ria/ui/` | T7 | 中文 5 视图：对话开户、点位与位置数据、测算与方案对比、报告、版本历史；`ria/ui/` 11 个模块：`main`（装配/导航）、`charts`（含帕累托/雷达/归因瀑布图）、`display`、`flows`（纯编排/参数与状态，`screen_sites` 批量筛选、`lifecycle_for`、`actuals_review_for`）、`sections`、`widgets`、`views_dialogue`、`views_location`、`views_calc`（P2-1/P2-2 折叠面板）、`views_report`、`views_history`（P2-3 实绩回填与复盘） | `app.py` → `ria.ui.main.run_app()`；`streamlit run app.py`；`tests/ui` 43 条 AppTest（含 P0/P1/P2 AppTest） |
+| `app.py` + `ria/api/` + `frontend/` | F0–F11 | 独立 Web 前端（React 19 + TypeScript 5 + Vite 6，`frontend/src/`：5 视图 / 11 个纯 SVG 中文动效图表 / Design Tokens）与 FastAPI + Uvicorn REST API（`ria/api/`：app / schemas / errors / session_store / routers/*）；`app.py` 单命令启动并托管 `frontend/dist`；纯 Python 编排保留 `ria/ui/flows.py` 与 `ria/ui/display.py` | `uv run python app.py`（FastAPI `StaticFiles` + SPA fallback）；开发期 Vite `npm run dev` 代理 `/api`；Playwright E2E + Vitest |
 | `scripts/demo.py` | T8 | 纯命令行离线全流程演示（12 步：对话→确认→位置→营收→规则→测算→风险→P0/P1→保存/对比/回退/应用→报告）；与界面同一口径；P0/P1 展示多点位对比、位置特征、三层门禁/逆向/招商核验、双渠道/淡旺季/蒙特卡洛/实地踩点；**P2 展示多候选点位排序与帕累托、36 个月租约生命周期 NPV/IRR/合同风险、投后实绩四维归因/贝叶斯/参考店反哺** | `python scripts/demo.py [--db/--report/--no-report/--month]` |
 | `scripts/record_fixtures.py` | T2 | 可选：用真实 MCP 取数写夹具（需 `RIA_REAL_MCP=1`，默认拒绝联网） | `python scripts/record_fixtures.py` |
-| `scripts/smoke.sh` | T9 | 一键离线冒烟（6 步：环境 → 全量 pytest → `main.py` 基线 → `demo.py --no-report` → AppTest 冒烟 → 密钥扫描；中文分节 + PASS/FAIL 汇总） | `bash scripts/smoke.sh` |
+| `scripts/smoke.sh` | T9/F11 | 一键离线冒烟（6 步：环境 → 全量 pytest → `main.py` 基线 → `demo.py --no-report` → 前端构建 + FastAPI/SPA `/api/v1/health` 与 `/` 探测 + Playwright 无头冒烟 → 密钥扫描；中文分节 + PASS/FAIL 汇总） | `bash scripts/smoke.sh` |
 | `main.py` | T8 | 旧 CLI 基线示例（输出数值与改造前一致） | `python3 main.py` |
 
 > 契约细节（字段/返回形状/序列化约定）见 `docs/notes/T0.md` 与 `ria/contracts.py`；
@@ -232,3 +232,30 @@
 - Python 版本要求：`requires-python = ">=3.11"`（本项目在 Python 3.12 上验证；`pandas==3.1.2` 等依赖不支持 3.10）。
 - 系统 Python 无 `pip`/`ensurepip`：纯标准库路径（`main.py`、`ria.contracts`、`ria.calc`、`ria.agent` 等）可直接 `python3` 运行；
   其余命令走 `uv run` 或 `.venv/bin/python`。
+
+
+---
+
+## 9. 前端换栈架构（F0–F11，2027-01）
+
+### 9.1 运行时拓扑
+
+```text
+Browser
+  └─ React 19 + TypeScript 5 SPA (frontend/src/, Vite 6 build → frontend/dist/)
+        └─ fetch /api/v1/*（类型安全 client + 中文错误解析）
+              └─ FastAPI (ria/api/app.py) + Uvicorn
+                    ├─ routers: meta / dialogue / location / calc / plans / reports
+                    ├─ 编排层: ria/ui/flows.py + ria/ui/display.py（纯 Python，零 UI 框架依赖）
+                    └─ 领域层: ria/agent · location · revenue · scenarios · calc · report · plans
+                          └─ SQLite（ria/plans/service.py） + 位置缓存（ria/location/cache.py）
+```
+
+- **单命令入口**：`app.py` 检查 `frontend/dist/index.html` 后调用 `uvicorn.run("ria.api.app:app", host=RIA_HOST, port=RIA_PORT)`（默认 `127.0.0.1:8000`）；FastAPI 通过 `StaticFiles` / SPA fallback 托管构建产物。
+- **开发模式**：`uv run uvicorn ria.api.app:app --reload` + `cd frontend && npm run dev`（Vite 代理 `/api` → `127.0.0.1:8000`）。
+- **契约冻结**：`ria/api/schemas.py`（Pydantic v2 请求/响应模型）与 `frontend/src/types/api.ts` 一一对应；错误统一为 `{error:{code,message,hint,field}}`，`RiaValidationError→422`、`RiaNotFoundError→404`、`RiaUnavailableError→503`、未确认 apply→`409 CONFIRMATION_REQUIRED`、重复实绩→`409 DUPLICATE_RECORD`。
+- **零业务重写红线**：`ria/contracts.py` 与 `ria/{calc,revenue,report,plans,location,agent,scenarios}` 全程只读不改；API 与前端不写财务公式、不直连 SQLite、不绕过 `ria.location` 发网络请求；`ria/ui/flows.py`、`ria/ui/display.py` 保留并被 API 与评测脚本复用。
+- **前端结构**：`frontend/src/styles/tokens.css` + `global.css`（亮底 `#f7f7f8`、白卡、黑药丸唯一重物、暖橙 `#ff6a3d` 标点、`prefers-reduced-motion` 完整降级）；`store/workspace.tsx` 跨 5 视图共享状态；`components/ui` / `shared` / `charts`；`views/{dialogue,location,calc,report,history}`。
+- **图表套件**：11 个纯 SVG 中文交互图表（现金流时间轴、三情景、24h 客流、日型客流、分布占比、TGI、龙卷风、蒙特卡洛直方图、帕累托散点、雷达、归因瀑布），`role="img"` + 中文 `aria-label` + 悬浮/键盘 Tooltip。
+- **测试与门禁**：pytest（单元/API/UI 纯函数/集成/HTTP E2E/验收）+ Vitest（组件/图表/视图）+ Playwright（full-flow、p0-p1-p2、errors、visual-motion-gates：1440×900 与 390×844、0 横向溢出、0 console error、0 外网请求、reduced-motion 全可见、首屏 JS gzip < 200KB）。
+- **视觉原型**：`frontend/prototype/index.html` 保留为视觉对照基准（不参与构建）。

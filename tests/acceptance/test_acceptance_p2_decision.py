@@ -392,13 +392,44 @@ def test_p2_ac7_layering_imports_and_contracts_unchanged():
 
 
 def test_p2_ac8_ui_demo_end_to_end_offline():
-    calc_src = (ROOT / "ria/ui/views_calc.py").read_text(encoding="utf-8")
-    hist_src = (ROOT / "ria/ui/views_history.py").read_text(encoding="utf-8")
-    for token in ("calc_batch_run_btn", "calc_lease_enabled", "calc_fr_enabled", "租约与加盟合同生命周期", "多候选点位一键批量筛选"):
-        assert token in calc_src
-    for token in ("hist_actual_record_btn", "hist_apply_ref_btn", "hist_empirical_confirm", "四维利润偏差归因", "实绩转「我的真实参考店」"):
-        assert token in hist_src
-    assert (ROOT / "tests/ui/test_app_p2.py").is_file()
+    """P2-AC-8：UI（React+FastAPI 新栈）与 Demo 端到端闭环（离线）。
+
+    旧 Streamlit 视图（`ria/ui/views_calc.py` / `views_history.py`）与 `tests/ui/test_app_p2.py`
+    已于 W3 退役；本用例迁移为检查新栈对应产物，业务数值与 demo 输出断言保持不变。
+    """
+    assert (ROOT / "frontend/e2e/p0-p1-p2.spec.ts").is_file(), "缺少 P1/P2 Playwright E2E 规格"
+    assert (ROOT / "frontend/e2e/full-flow.spec.ts").is_file(), "缺少全流程 Playwright E2E 规格"
+    assert (ROOT / "frontend/playwright.config.ts").is_file()
+
+    screening = (ROOT / "frontend/src/views/calc/ScreeningTab.tsx").read_text(encoding="utf-8")
+    for token in ("运行多候选点位批量筛选", "帕累托前沿", "雷达", "实地踩点优先级清单", "谈判筹码"):
+        assert token in screening, f"ScreeningTab.tsx 缺少 P2-1 端点：{token}"
+    advanced = (ROOT / "frontend/src/views/calc/AdvancedTab.tsx").read_text(encoding="utf-8")
+    for token in (
+        "租约与加盟合同生命周期",
+        "启用租约生命周期（lease_contract）",
+        "启用加盟合同体检（franchise_contract）",
+        "NPV（净现值）",
+        "年化 IRR",
+        "租期覆盖比",
+        "开业前空烧",
+        "峰值资金需求",
+    ):
+        assert token in advanced, f"AdvancedTab.tsx 缺少 P2-2 端点：{token}"
+    actuals = (ROOT / "frontend/src/views/history/ActualsPanel.tsx").read_text(encoding="utf-8")
+    for token in (
+        "录入月度实绩",
+        "录入该月实绩",
+        "实绩转「我的真实参考店」",
+        "四维利润偏差归因",
+        "经验贝叶斯自校准建议",
+        "hist-empirical-confirm",
+    ):
+        assert token in actuals, f"ActualsPanel.tsx 缺少 P2-3 端点：{token}"
+    charts_index = (ROOT / "frontend/src/components/charts/index.ts").read_text(encoding="utf-8")
+    for token in ("WaterfallChart", "ParetoScatterChart", "RankingRadarChart"):
+        assert token in charts_index, f"charts/index.ts 缺少 P2 图表：{token}"
+
     result = subprocess.run(
         [sys.executable, "scripts/demo.py", "--no-report"],
         cwd=str(ROOT), capture_output=True, text=True, timeout=180,
@@ -519,7 +550,7 @@ def test_p2_ac11_legacy_main_baseline_zero_drift():
         "tests/unit/test_report_ranking.py",
         "tests/unit/test_plans_actuals.py",
         "tests/unit/test_revenue_calibration_feedback.py",
-        "tests/ui/test_app_p2.py",
+        "frontend/e2e/p0-p1-p2.spec.ts",
         "tests/acceptance/test_acceptance_p2_decision.py",
     ):
         assert (ROOT / rel).is_file()

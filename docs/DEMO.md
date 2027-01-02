@@ -3,7 +3,7 @@
 > 覆盖清单 **24（商场店 / 社区店两场景演示）**，并为 **25（典型场景演示说明）** 提供操作脚本；P0/P1/P2 决策链路升级演示要点见 §8 / §9 / §10。
 > 两条路径（均已交付并验证）：
 > 1. **纯命令行离线复现**：`scripts/demo.py`（不依赖 Streamlit、不联网；本文件数字来自该脚本实测输出）；
-> 2. **Streamlit 中文界面**：`.venv/bin/python -m streamlit run app.py`（`app.py` → `ria/ui/main.py::run_app()`，中文 5 视图；见第 5 节）。
+> 2. **独立 Web 前端（React + TypeScript + Vite）+ FastAPI 中文界面**：`uv run python app.py`（Uvicorn 托管 FastAPI + `frontend/dist`，中文 5 视图；见第 5 节；历史 Streamlit 前端已于 W3 退役）。
 >
 > 所有数字来自 **mock 示例点位 + 示例场景模板**，只用于演示「口径、来源、风险如何呈现」，**不是真实经营预测、不构成投资建议**。
 > 指数是相对指数（不是人数），月级数据不是实时数据；默认未校准时相对热度 = 1.0 并给出警告。
@@ -175,18 +175,22 @@ cd /home/behd/projects/Restaurant_Investment_AI/Restaurant_Investment_AI
 
 ---
 
-## 5. Streamlit 中文界面路径（已交付：`app.py` → `ria/ui/main.py::run_app()`）
+## 5. Web 前端 + FastAPI 中文界面路径（`app.py` → `ria/api/app.py:app` + `frontend/dist`）
 
 ```bash
 cd /home/behd/projects/Restaurant_Investment_AI/Restaurant_Investment_AI
-LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none .venv/bin/python -m streamlit run app.py
-# 打开 http://localhost:8501（短时无头启动：--server.headless true --server.port 8599）
-# 本机若设置了 HTTP(S)_PROXY，健康检查用：curl --noproxy '*' http://127.0.0.1:8599/_stcore/health
+uv sync --frozen
+cd frontend && npm ci && npm run build && cd ..
+LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none uv run python app.py
+# 打开 http://127.0.0.1:8000（可用 RIA_HOST / RIA_PORT 覆盖）
+# 本机若设置了 HTTP(S)_PROXY，健康检查用：curl --noproxy '*' http://127.0.0.1:8000/api/v1/health
+# 开发期热更新：uv run uvicorn ria.api.app:app --reload + cd frontend && npm run dev（Vite :5173 代理 /api）
 ```
 
-界面结构：侧边栏「功能导航」单选 5 视图（对话开户 / 点位与位置数据 / 测算与方案对比 / 报告 / 版本历史）+ 当前状态（位置数据模式、
-抽取模式、当前方案）+ 固定提示（默认离线示例数据、指数不是人数/月均非实时、不构成投资建议）；顶部标题与说明为全中文。
-`tests/ui` 38 条 AppTest 覆盖启动、5 视图、mock 全流程、参考店校准、`defaults_used` 勾选、规则表一致性、错误路径。
+界面结构：顶部 5 步药丸导航（01 对话开户 / 02 点位数据 / 03 测算对比 / 04 报告 / 05 版本历史）+ 模式状态 +
+固定页脚合规提示（示例数据、指数不是人数/月均非实时、不构成投资建议）；工作台采用 Sticky KPI、分段 Tab、渐进折叠抽屉与
+报告目录 Scroll-Spy。前端单测由 Vitest 覆盖，真实浏览器 E2E 与视觉/动效门禁由 Playwright 覆盖
+（`cd frontend && npx playwright test`；一键冒烟 `bash scripts/smoke.sh` 6/6 PASS）。
 
 **7 步界面演示（mock，离线）**：
 
@@ -200,11 +204,12 @@ LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none .venv/bin/python -m streamlit run a
 | 6 | 测算与方案对比 | 选模板「社区店」→「套用模板参数」（重置为未核对示例默认值）→ 查看重算结果 → 按需勾选核对 → 取消「保存时即确认版本」→「保存为新版本」（v2 草稿）→ 选 2 个版本「生成对比」 | 模板切换后 `defaults_used=True` 横幅重新出现；参数/成本/回本随店型变化；对比表（投入/营收区间/净利区间/回本/保本/关键风险 + 较基准差值 + highlights/warnings） |
 | 7 | 版本历史 / 报告 | 版本历史选 v2 点「确认后应用该版本」（草稿被中文拒绝 → 确认 → 应用成功）→ 选 v1「回退到该版本」（生成 v3，历史保留、父子链可见）→ 切「报告」选 v3 →「生成报告」→「下载 Markdown 报告」 | 版本列表（v1/v2/v3、状态中文、父版本、来源）、确认审计（确认/编辑确认/拒绝/应用）；报告 12 章节 + 来源 `[S#]` 附录 + 「不构成投资建议」+「参数来源声明」/`COST_DEFAULTS_USED`（若未核对）；下载文件名 `开店投资分析报告_<站点>_<日期>.md` |
 
-> AppTest 限制：`st.download_button` 的浏览器端下载内容与 Plotly 悬浮交互不在 AppTest 覆盖内；已用
-> `st.session_state["ria_download_markdown"] == report.markdown`、中文文件名正则与 T7 纯函数单测补强（见 `docs/notes/T7.md`、`docs/notes/T9.md`）。
+> 真实浏览器验收：Playwright `full-flow.spec.ts` 验证真实下载事件与中文 Markdown 内容（`download.suggestedFilename()` 与
+> `Content-Disposition` 文件名一致，正文含免责声明且绝对化禁词 0 命中）；`p0-p1-p2.spec.ts` 覆盖 P0/P1/P2 决策链路；
+> `errors.spec.ts` 覆盖 409/422/503 中文错误；`visual-motion-gates.spec.ts` 覆盖 1440×900 / 390×844、reduced-motion 与 gzip 门禁。
 
 真实 MCP 切换（界面显示「实时 MCP · 统计月份」）：在 `.env` 配好 `AMAP_MCP_URL` / `AMAP_MCP_TOKEN` 后，
-用 `LOCATION_PROVIDER=mcp .venv/bin/python -m streamlit run app.py` 启动（确认进程环境未设 `RIA_REAL_MCP=0`）；
+用 `LOCATION_PROVIDER=mcp uv run python app.py` 启动（确认进程环境未设 `RIA_REAL_MCP=0`）；
 配额/凭证问题按 `docs/SECURITY.md` 处理，失败时中文报错并可在位置页切回「示例数据（mock）」。
 
 ---
@@ -293,7 +298,7 @@ LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none .venv/bin/python -m streamlit run a
 - **安全合规**：全部新增文案经 `soften_absolute_wording` 软化（禁用词 0 命中），保留「不构成投资建议」与「指数不是人数/非实时」提示。
 - **P1 默认衔接**：报告默认开启蒙特卡洛（`meta["monte_carlo"]` 与「概率压力测试（蒙特卡洛 2,000 次模拟）」表），并在风险清单中追加 `HIGH_LOSS_PROBABILITY` / `CASH_CRUNCH_PROB_HIGH`（阈值 25%/40%、30%/50%）；演示正文案例的确定性数值与 P0 保持一致（`channel_model` / `seasonality` / `field_audit` 默认关闭）。
 
-### 8.5 界面路径（Streamlit）
+### 8.5 界面路径（Web 前端 + FastAPI）
 
 1. 对话开户 → 生成方案 →「点位与位置数据」查询示例点 → 进入「测算与方案对比」；
 2. 位置特征诊断（客群匹配 / 价格带 / 竞争供需 / 同品牌蚕食）显示在「营收预估」下方；
@@ -370,7 +375,7 @@ LOCATION_PROVIDER=mock RIA_LLM_PROVIDER=none .venv/bin/python -m streamlit run a
   不再重复乘竞争/可达修正；来源 `kind="user"`；
 - 物业必检项不可整改硬伤 → `PROPERTY_COMPLIANCE_BLOCK(high)` → 三层门禁强制 🔴 红线拦截（不因租金低/营收高绕过）。
 
-### 9.5 界面路径（Streamlit，P1 新增）
+### 9.5 界面路径（Web 前端 + FastAPI，P1 新增）
 
 1. 「点位与位置数据」查询示例快照后，展开「实地踩点回填（可选：物业红线 / 微观曝光 / 实测客流）」：
    填写物业检查/4 项曝光评分（0~5）/过路客流或竞品日单量 → 点击「保存实地踩点回填并应用到当前快照」→ 预览物业红线/曝光系数/实地日客流区间；
@@ -454,7 +459,7 @@ NPV ¥-17,877 ｜ 年化 IRR 2.7% ｜ 峰值总资金需求 ¥237,347
 - 实绩转参考店：取近 3 个稳态月实绩均值（日客流/客单价/月营收）+ 原快照日均指数生成 `ReferenceStore`，可直接传入
   `estimate(..., reference_store=ref)` 走最高优先级 `reference_store` 校准（演示反哺后校准方式由 uncalibrated 变为 reference_store）。
 
-### 10.4 界面路径（Streamlit，P2 新增）
+### 10.4 界面路径（Web 前端 + FastAPI，P2 新增）
 
 1. 「测算与方案对比」：
    - 折叠面板「租约与加盟合同生命周期（P2-2）」勾选启用租约/加盟合同体检，修改租期/装修期/免租期/递增/抽成/续约费/翻新/押金/供应链加价等 →
